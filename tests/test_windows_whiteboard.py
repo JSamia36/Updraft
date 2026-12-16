@@ -11,7 +11,7 @@ from PIL import Image
 
 from freefall import instant
 from freefall.brain.mode_router import route_mode
-from freefall.brain.prompt import system_prompt
+from freefall.brain.prompt import build_context, system_prompt
 from freefall.commands import (
     COORD_VERBS,
     GUIDE_VERBS,
@@ -21,15 +21,18 @@ from freefall.commands import (
     VERBS,
     WB_COLORS,
     WB_MAX_PLOT_POINTS,
+    WB_MAX_TITLE_CHARS,
     WB_SIZES,
     WB_VERBS,
     Command,
     LineParser,
     Rejected,
+    format_command,
     grid_to_frame,
     parse_line,
     wb_wire_args,
 )
+from freefall.types import DisplayGeometry, Frame
 from freefall.config import Config
 from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
@@ -78,6 +81,7 @@ def _make_session(
 def test_wb_verb_membership_and_command_defaults():
     expected = {
         "wb_open",
+        "wb_clarify",
         "wb_clear",
         "wb_text",
         "wb_ellipse",
@@ -112,6 +116,18 @@ def test_parse_all_wb_verbs_and_optional_args():
     # Unquoted title also accepted
     c_open_unq = parse_line("wb_open IPv4 Subnetting /26")
     assert isinstance(c_open_unq, Command) and c_open_unq.args == {"text": "IPv4 Subnetting /26"}
+
+    # 1b. wb_clarify
+    c_clarify = parse_line('wb_clarify "Why 256 - 248?"')
+    assert isinstance(c_clarify, Command)
+    assert c_clarify.verb == "wb_clarify"
+    assert c_clarify.args == {"text": "Why 256 - 248?"}
+    assert format_command(c_clarify) == 'wb_clarify "Why 256 - 248?"'
+    assert wb_wire_args(c_clarify) == {"text": "Why 256 - 248?"}
+    c_clarify_unq = parse_line("wb_clarify: Binary place values")
+    assert isinstance(c_clarify_unq, Command)
+    assert c_clarify_unq.args == {"text": "Binary place values"}
+    assert c_clarify_unq.raw == 'wb_clarify "Binary place values"'
 
     # 2. wb_clear
     c_clear = parse_line("wb_clear")
@@ -258,6 +274,10 @@ def test_parse_all_wb_verbs_and_optional_args():
         'wb_open ""',
         'wb_open "unterminated',
         "wb_open",
+        'wb_clarify ""',
+        'wb_clarify "unterminated',
+        "wb_clarify",
+        f'wb_clarify "{"x" * (WB_MAX_TITLE_CHARS + 1)}"',
         "wb_clear extra",
         'wb_text 100 100 ""',
         "wb_text 100 100 unquoted",
@@ -304,6 +324,7 @@ def test_norm1000_does_not_mangle_wb_coordinates():
     parser = LineParser(width=1920, height=1080, space=NORM1000)
     script = (
         'wb_open "Sample Population"\n'
+        'wb_clarify "Why 256 - 248?"\n'
         'wb_text 60 40 "Sample Population" cyan xl\n'
         'wb_ellipse 350 280 220 140 cyan "150m Men"\n'
         'wb_box 620 420 300 90 yellow "Mean = 5 ft 9 in"\n'
@@ -332,6 +353,8 @@ def test_norm1000_does_not_mangle_wb_coordinates():
     }
     assert by_verb["wb_line"].args == {"x1": 80, "y1": 560, "x2": 920, "y2": 560, "color": "white"}
     assert by_verb["wb_plot"].args == {"points": [[100, 450], [400, 200], [700, 220]], "color": "pink", "text": "Curve"}
+    assert by_verb["wb_clarify"].args == {"text": "Why 256 - 248?"}
+    assert grid_to_frame(by_verb["wb_clarify"], 1920, 1080) is by_verb["wb_clarify"]
     assert grid_to_frame(by_verb["wb_ellipse"], 1920, 1080) is by_verb["wb_ellipse"]
 
     # Meanwhile normal screen overlay ink (`circle`) STILL scales to 1920x1080 as expected!
@@ -351,6 +374,7 @@ def test_norm1000_does_not_mangle_wb_coordinates():
 def test_safety_gate_allows_all_wb_verbs_unconditionally(live, mode, confirmations):
     wb_lines = [
         'wb_open "rm -rf / sudo delete payment"',  # even scary words in a lesson title never block/confirm
+        'wb_clarify "rm -rf / sudo delete payment"',
         "wb_clear",
         'wb_text 50 50 "delete password send payment" red xl',
         'wb_ellipse 350 280 200 120 cyan "Population"',
@@ -563,13 +587,347 @@ def test_mode_router_routes_whiteboard_and_khan_academy_prompts_to_guide(prompt)
 
 def test_prompts_include_blackboard_commands_and_drive_say_before_done():
     guide_p = system_prompt("norm1000", guide=True)
-    for verb in ("wb_open", "wb_clear", "wb_text", "wb_ellipse", "wb_box", "wb_arrow", "wb_line", "wb_plot"):
+    for verb in (
+        "wb_open",
+        "wb_clarify",
+        "wb_clear",
+        "wb_text",
+        "wb_ellipse",
+        "wb_box",
+        "wb_arrow",
+        "wb_line",
+        "wb_plot",
+    ):
         assert verb in guide_p, f"{verb} missing from guide system prompt"
     assert "1000x600" in guide_p
     assert "Updraft Board" in guide_p
     assert "Interactive Chalkboard" in guide_p
+    assert "Step Clarification" in guide_p
+    assert "Do NOT call wb_open or restart from Step 1!" in guide_p
     assert "4 to 6" in guide_p
     assert "Khan Academy" not in guide_p
 
     drive_p = system_prompt("pixels", guide=False)
     assert 'Always emit say "clear concise answer" BEFORE done "summary"' in drive_p
+
+
+# ------------------------------------------------------------------ Step Clarification: board_context & routing
+def test_build_context_renders_board_context_and_clarification_mode():
+    buf = BytesIO()
+    Image.new("RGB", (640, 360), "black").save(buf, "JPEG")
+    frame = Frame(
+        buf.getvalue(),
+        640,
+        360,
+        1.0,
+        display=DisplayGeometry(1, 0, 0, 1920, 1080, 1.0),
+    )
+
+    # Omitted, None, or inactive -> no visual tutor block
+    for inactive in (None, {}, {"active": False, "title": "Old Lesson", "step_index": 1, "step_total": 3}):
+        ctx = build_context(
+            task="explain this",
+            frame=frame,
+            turn=1,
+            max_turns=4,
+            held="none",
+            confirmed=[],
+            feedback=[],
+            guide=True,
+            board_context=inactive,
+        )
+        assert "Active visual tutor step:" not in ctx
+        assert "Clarification mode:" not in ctx
+
+    # Active non-clarifying step renders step header, narration, and board notes
+    ctx_active = build_context(
+        task="why 256?",
+        frame=frame,
+        turn=1,
+        max_turns=4,
+        held="none",
+        confirmed=[],
+        feedback=[],
+        guide=True,
+        board_context={
+            "active": True,
+            "kind": "board",
+            "title": "Subnetting 65.109.92.5/21",
+            "step_index": 2,
+            "step_total": 5,
+            "step_narration": "The third octet is where the subnet changes. Subtract its mask value from 256 to get your block size.",
+            "step_drawings": ["Block size = 256 - 248 = 8"],
+            "clarifying": False,
+        },
+    )
+    assert 'Active visual tutor step: Step 2 of 5 ("Subnetting 65.109.92.5/21")' in ctx_active
+    assert (
+        "Current step explanation: The third octet is where the subnet changes. "
+        "Subtract its mask value from 256 to get your block size."
+    ) in ctx_active
+    assert "Current step board notes: Block size = 256 - 248 = 8" in ctx_active
+    assert "Clarification mode:" not in ctx_active
+
+    # Clarifying flag appends explicit clarification mode instruction
+    ctx_clarify = build_context(
+        task="where did 248 come from?",
+        frame=frame,
+        turn=1,
+        max_turns=4,
+        held="none",
+        confirmed=[],
+        feedback=[],
+        guide=True,
+        board_context={
+            "active": True,
+            "kind": "board",
+            "title": "Subnetting 65.109.92.5/21",
+            "step_index": 2,
+            "step_total": 5,
+            "step_narration": "Subtract the mask octet from 256.",
+            "step_drawings": ["Mask = 255.255.248.0", "Block size = 256 - 248 = 8"],
+            "clarifying": True,
+        },
+    )
+    assert "Current step board notes: Mask = 255.255.248.0 | Block size = 256 - 248 = 8" in ctx_clarify
+    assert (
+        "Clarification mode: the user paused on this exact step to ask a clarifying question — "
+        "explain ONLY what confused them without restarting the whole lesson."
+    ) in ctx_clarify
+
+
+def test_session_client_state_board_context_validation_sanitization_and_clearing():
+    async def run():
+        s, _ws = _make_session()
+        valid_ctx = {
+            "active": True,
+            "kind": "board",
+            "title": "  Subnetting\t65.109.92.5/21\n",
+            "step_index": 2,
+            "step_total": 5,
+            "step_narration": "Line 1\nLine 2\x00with control char",
+            "step_drawings": [f"Note {i}\ttext" for i in range(12)],
+            "clarifying": True,
+        }
+        await s.receive(json.dumps({"type": "client.state", "data": {"held": [], "board_context": valid_ctx}}))
+        stored = s.state["board_context"]
+        assert stored["active"] is True
+        assert stored["kind"] == "board"
+        assert stored["title"] == "Subnetting 65.109.92.5/21"
+        assert stored["step_index"] == 2
+        assert stored["step_total"] == 5
+        assert stored["step_narration"] == "Line 1 Line 2 with control char"
+        assert len(stored["step_drawings"]) == 8
+        assert stored["step_drawings"][0] == "Note 0 text"
+        assert stored["clarifying"] is True
+
+        # SessionBrain exposes board_context() and does NOT leak raw board_context JSON in state_hint
+        b = s.brain(planning=False)
+        assert b.board_context() == stored
+        assert not any("board_context" in h for h in b.hints)
+
+        # Total character budget stays <= 1200 even with huge strings
+        oversized = {
+            "active": True,
+            "kind": "guide",
+            "title": "T" * 500,
+            "step_index": 1,
+            "step_total": 3,
+            "step_narration": "N" * 1000,
+            "step_drawings": ["D" * 300 for _ in range(10)],
+            "clarifying": False,
+        }
+        await s.receive(json.dumps({"type": "client.state", "data": {"held": [], "board_context": oversized}}))
+        capped = s.state["board_context"]
+        total_chars = (
+            len(capped["title"])
+            + len(capped["step_narration"])
+            + sum(len(d) for d in capped["step_drawings"])
+        )
+        assert total_chars <= 1200
+        assert len(capped["step_drawings"]) <= 8
+
+        # Malformed payloads raise ValueError without corrupting existing valid board_context
+        for bad in (
+            "not-a-dict",
+            123,
+            {"active": "yes"},
+            {"active": True, "kind": "unknown"},
+            {"active": True, "step_index": -1},
+            {"active": True, "step_index": True},
+            {"active": True, "step_total": "5"},
+            {"active": True, "title": 99},
+            {"active": True, "step_narration": ["list"]},
+            {"active": True, "step_drawings": "not-a-list"},
+            {"active": True, "step_drawings": [42]},
+            {"active": True, "clarifying": "true"},
+        ):
+            with pytest.raises(ValueError):
+                await s.receive(json.dumps({"type": "client.state", "data": {"held": [], "board_context": bad}}))
+        assert s.state["board_context"] == capped
+
+        # active=False clears board_context
+        await s.receive(
+            json.dumps({"type": "client.state", "data": {"held": [], "board_context": {"active": False}}})
+        )
+        assert "board_context" not in s.state
+        assert s.brain(planning=False).board_context() is None
+
+        # Restore then clear via null
+        await s.receive(json.dumps({"type": "client.state", "data": {"held": [], "board_context": valid_ctx}}))
+        assert "board_context" in s.state
+        await s.receive(json.dumps({"type": "client.state", "data": {"held": [], "board_context": None}}))
+        assert "board_context" not in s.state
+
+    asyncio.run(run())
+
+
+def test_session_end_to_end_step_clarification_emits_wb_clarify(monkeypatch):
+    clarify_script = "\n".join(
+        [
+            'wb_clarify "Why 256 - 248?"',
+            'say "248 comes from adding the five network bits in the third octet: 128 + 64 + 32 + 16 + 8 equals 248."',
+            'wb_text 80 120 "128 + 64 + 32 + 16 + 8 = 248" cyan lg',
+            'wb_text 80 220 "256 total values - 248 = block size 8" yellow lg',
+        ]
+    ) + "\n"
+
+    planner = FakeProvider(script=[clarify_script])
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        s, ws = _make_session(
+            mode="dry-run",
+            auto_mode=True,
+            drive_consent=True,
+            coordinate_space="norm1000",
+            frame_size=(1920, 1080),
+        )
+        await s.receive(
+            json.dumps(
+                {
+                    "type": "client.state",
+                    "data": {
+                        "held": [],
+                        "frontmost_app": "Google Chrome",
+                        "board_context": {
+                            "active": True,
+                            "kind": "board",
+                            "title": "Subnetting 65.109.92.5/21",
+                            "step_index": 2,
+                            "step_total": 5,
+                            "step_narration": (
+                                "The third octet is where the subnet changes. "
+                                "Subtract its mask value from 256 to get your block size."
+                            ),
+                            "step_drawings": ["Block size = 256 - 248 = 8"],
+                            "clarifying": True,
+                        },
+                    },
+                }
+            )
+        )
+
+        await s.start("where did 248 come from?")
+
+        routed = [e for e in ws.sent if e["type"] == "mode.routed"]
+        assert len(routed) == 1 and routed[0]["data"]["mode"] == "guide"
+
+        cmds: list[dict] = []
+        seen_ids: set[str] = set()
+        for _ in range(200):
+            for ev in ws.sent:
+                if ev["type"] == "computer.commands":
+                    for item in ev["data"]["cmds"]:
+                        if item["cmd_id"] not in seen_ids:
+                            seen_ids.add(item["cmd_id"])
+                            cmds.append(item)
+                            s.resolve(item["cmd_id"], dict(cmd_id=item["cmd_id"], ok=True, at=1.0))
+            if s.job.done():
+                break
+            await asyncio.sleep(0.01)
+
+        await asyncio.wait_for(s.job, 3)
+
+        # Planner prompt received exact Active visual tutor step + Clarification mode context
+        assert len(planner.calls) == 1
+        ctx_sent = planner.calls[0]["messages"][1].content
+        assert 'Active visual tutor step: Step 2 of 5 ("Subnetting 65.109.92.5/21")' in ctx_sent
+        assert "Current step explanation: The third octet is where the subnet changes." in ctx_sent
+        assert "Current step board notes: Block size = 256 - 248 = 8" in ctx_sent
+        assert "Clarification mode:" in ctx_sent
+
+        # Zero mutating actions, zero confirmations, resting mode restored
+        assert s.acted == []
+        assert not [e for e in ws.sent if e["type"] == "confirm.request"]
+        assert s.mode == "dry-run"
+
+        # Wire payloads: wb_clarify + 2 unscaled wb_text commands, no target, plus say event
+        says = [e["data"]["text"] for e in ws.sent if e["type"] == "say"]
+        assert len(says) == 1 and "128 + 64 + 32 + 16 + 8" in says[0]
+
+        wb_cmds = [c for c in cmds if c.get("verb") in WB_VERBS]
+        assert [c["verb"] for c in wb_cmds] == ["wb_clarify", "wb_text", "wb_text"]
+        assert all("target" not in c for c in wb_cmds)
+        assert all(c["mode"] == "guide" for c in wb_cmds)
+        assert wb_cmds[0]["args"] == {"text": "Why 256 - 248?"}
+        assert wb_cmds[1]["args"] == {
+            "x": 80,
+            "y": 120,
+            "text": "128 + 64 + 32 + 16 + 8 = 248",
+            "color": "cyan",
+            "size": "lg",
+        }
+        assert wb_cmds[2]["args"] == {
+            "x": 80,
+            "y": 220,
+            "text": "256 total values - 248 = block size 8",
+            "color": "yellow",
+            "size": "lg",
+        }
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "clarify step 2",
+        "Clarify step 2 please",
+        "why 256?",
+        "why 256",
+        "where did 248 come from?",
+        "where did 248 come from",
+        "break this down slower",
+        "Break down this step slower and simpler.",
+        "break it down slower",
+        "explain that simpler",
+        "Explain why we do this step in more detail.",
+        "explain step 2 slower",
+        "give me an example",
+        "give me a quick example",
+        "show an example",
+        "show me an example",
+        "Show a quick concrete example of this step.",
+        "make this simpler",
+        "Can you make this simpler?",
+        "Can you give me an example?",
+        "Can you show an example?",
+        "Could you break this down slower?",
+        "simplify step 2",
+        "slow down",
+        "go slower",
+        "walk through an example",
+        "work through a quick example",
+    ],
+)
+def test_mode_router_routes_step_clarification_phrases_to_guide(prompt):
+    assert instant.match(prompt) is None
+    assert instant.match_walkthrough(prompt) is None
+    mode, reason = route_mode(
+        prompt,
+        frontmost_app="Google Chrome",
+        drive_consent=True,
+        available_modes=ALL_MODES,
+    )
+    assert mode == "guide", f"{prompt!r} routed to {(mode, reason)!r} instead of guide"

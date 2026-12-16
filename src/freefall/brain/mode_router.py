@@ -84,6 +84,23 @@ _WHITEBOARD_TUTOR = re.compile(
     re.I,
 )
 
+# Follow-up step clarification / slower / simpler / example requests -> always Guide.
+_CLARIFY_FOLLOWUP = re.compile(
+    r"^(?:"
+    r"clarify\b"
+    r"|break\s+(?:down\s+(?:this|that|it|step\b)|(?:this|that|it)\s+down)\b"
+    r"|(?:explain|say|walk\s+(?:me\s+)?through|go\s+over)\s+(?:this|that|it|step\s+\d+)\s+(?:again|slower|more\s+slowly|simpler|more\s+simply|in\s+more\s+detail)\b"
+    r"|explain\s+(?:why|where)\b"
+    r"|(?:make|keep|put)\s+(?:this|that|it)\s+(?:simpler|easier|clearer)\b"
+    r"|simplify\s+(?:this|that|it|step\b|the\s+(?:explanation|math|steps?))\b"
+    r"|(?:slow\s+down|go\s+slower)\b"
+    r"|(?:give(?:\s+(?:me|us))?|show(?:\s+(?:me|us))?|walk(?:\s+(?:me|us))?\s+through|work\s+through)\s+(?:a\s+|an\s+|another\s+|one\s+|one\s+more\s+)?(?:quick\s+|short\s+|simple\s+|concrete\s+|mini\s+|worked\s+)*example\b"
+    r"|where\s+did\s+.+?\s+come\s+from\b"
+    r"|why\s+(?:is|are|was|were|do|does|did|would|should|\d+)\b"
+    r")",
+    re.I,
+)
+
 # 2. How-to / hypothetical guide leads whose subordinate "and <verb>" stays an explanation.
 _HOW_TO_GUIDE_LEAD = re.compile(
     r"^(?:how\s+(?:do|does|did|can|could|would|should|to)\b"
@@ -99,7 +116,7 @@ _GUIDE_LEAD = re.compile(
     r"|what(?:'s|s)\b"
     r"|why\b"
     r"|how\s+(?:do|does|did|can|could|would|should|to|is|are|'s)\b"
-    r"|where(?:'s|s|\s+(?:is|are|do|can))\b"
+    r"|where(?:'s|s|\s+(?:is|are|do|does|did|was|were|can))\b"
     r"|which\b|who\b|when\b"
     r"|(?:is|are|was|were|does|do|did|should|has|have|am)\s+(?:this|that|there|these|those|it|i|we|my|the)\b"
     r"|show\s+(?:me|us|where|how)\b"
@@ -148,7 +165,7 @@ _OFFICE_NEW_IMPERATIVE = re.compile(
 # not a mixed command (e.g. "what is the difference between copy and paste").
 _PURE_INFO_LEAD = re.compile(
     r"^(?:what\s+(?:is|does|do|are|was|were)\b"
-    r"|where(?:'s|s|\s+(?:is|are|do|can))\b"
+    r"|where(?:'s|s|\s+(?:is|are|do|does|did|was|were|can))\b"
     r"|which\b|who\b|tell\s+(?:me|us)\s+about\b)",
     re.I,
 )
@@ -259,7 +276,12 @@ def route_mode(
         if not _POLITE_QUESTION_LEAD.match(body):
             return _resolve_guide(modes)
         q_body = stripped.rstrip("? ").strip()
-        if not q_body or _HOW_TO_GUIDE_LEAD.match(q_body) or _WHITEBOARD_TUTOR.search(q_body):
+        if (
+            not q_body
+            or _HOW_TO_GUIDE_LEAD.match(q_body)
+            or _WHITEBOARD_TUTOR.search(q_body)
+            or _CLARIFY_FOLLOWUP.match(q_body)
+        ):
             return _resolve_guide(modes)
         if _DIRECT_DO_IT.match(q_body) or _ACTIVE_DEVTOOLS_INSPECT.match(q_body):
             return _resolve_action(drive_consent, modes, "action requested")
@@ -278,9 +300,14 @@ def route_mode(
             return _resolve_action(drive_consent, modes, "action requested")
         return _resolve_guide(modes)
 
-    # 2b. Updraft Board / Chalkboard / Whiteboard visual tutoring always routes to Guide
-    #     (wb_* commands run directly in Guide mode without touching mouse/keyboard).
-    if _WHITEBOARD_TUTOR.search(body) or _WHITEBOARD_TUTOR.search(stripped):
+    # 2b. Updraft Board / Chalkboard / Whiteboard visual tutoring and step clarifications
+    #     always route to Guide (wb_* commands run directly in Guide mode without touching mouse/keyboard).
+    if (
+        _WHITEBOARD_TUTOR.search(body)
+        or _WHITEBOARD_TUTOR.search(stripped)
+        or _CLARIFY_FOLLOWUP.match(body)
+        or _CLARIFY_FOLLOWUP.match(stripped)
+    ):
         return _resolve_guide(modes)
 
     # 3. Zero-ms instant commands (excluding guide-only intents) -> Action.

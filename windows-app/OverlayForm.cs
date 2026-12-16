@@ -159,7 +159,8 @@ namespace FreefallWindows
         NextArrow,
         Check,
         Speaker,
-        Copy
+        Copy,
+        Clarify
     }
 
     /// <summary>
@@ -503,6 +504,20 @@ namespace FreefallWindows
                             g.DrawPath(pen, back);
                             g.DrawPath(pen, front);
                         }
+                        break;
+                    }
+                    case OverlayIconKind.Clarify:
+                    {
+                        // Crisp rounded speech bubble with question mark dot
+                        using (var bubble = MonitorOverlayWindow.RoundedRectF(new RectangleF(x + w * 0.10f, y + h * 0.14f, w * 0.80f, h * 0.58f), 2.4f))
+                        {
+                            g.DrawPath(pen, bubble);
+                        }
+                        g.DrawLine(pen, x + w * 0.30f, y + h * 0.72f, x + w * 0.22f, y + h * 0.90f);
+                        g.DrawLine(pen, x + w * 0.22f, y + h * 0.90f, x + w * 0.48f, y + h * 0.72f);
+                        g.FillEllipse(fill, x + w * 0.34f, y + h * 0.38f, 1.8f, 1.8f);
+                        g.FillEllipse(fill, x + w * 0.50f, y + h * 0.38f, 1.8f, 1.8f);
+                        g.FillEllipse(fill, x + w * 0.66f, y + h * 0.38f, 1.8f, 1.8f);
                         break;
                     }
                 }
@@ -4787,6 +4802,9 @@ namespace FreefallWindows
     /// </summary>
     public sealed class ExplanationCard : Form
     {
+        private const int CollapsedHeight = 250;
+        private const int ExpandedHeight = 324;
+
         private readonly Panel _header;
         private readonly Panel _topSep;
         private readonly Panel _footerSep;
@@ -4797,13 +4815,26 @@ namespace FreefallWindows
         private readonly OverlayPillButton _closeBtn;
         private readonly OverlayPillButton _backBtn;
         private readonly OverlayPillButton _replayBtn;
+        private readonly OverlayPillButton _clarifyBtn;
         private readonly OverlayPillButton _primaryBtn;
         private readonly Label _hintLabel;
+        private readonly Panel _clarifyPanel;
+        private readonly Panel _clarifyInputWrap;
+        private readonly TextBox _clarifyInput;
+        private readonly Label _clarifyPlaceholder;
+        private readonly OverlayPillButton _clarifyAskBtn;
+        private readonly OverlayPillButton _chipWhyBtn;
+        private readonly OverlayPillButton _chipSimplerBtn;
+        private readonly Label _clarifyBusyLabel;
         private readonly Timer _copiedTimer;
+        private readonly object _contextLock = new object();
+        private BoardStepContext _cachedContext;
         private string _copyAllText = "";
         private bool _hasNextStep = false;
         private bool _userDragged = false;
         private bool _dwmRounded = false;
+        private bool _clarifyExpanded = false;
+        private bool _clarifyBusy = false;
         private int _stepIndex = 0;
         private int _stepTotal = 1;
 
@@ -4812,6 +4843,10 @@ namespace FreefallWindows
         public event Action ReplayRequested;
         public event Action DismissRequested;
         public event Action ClearRequested;
+        public event Action<string> ClarifyRequested;
+
+        public bool IsClarifyExpanded { get { return _clarifyExpanded; } }
+        public bool IsClarifyBusy { get { return _clarifyBusy; } }
 
         public ExplanationCard()
         {
@@ -4822,7 +4857,7 @@ namespace FreefallWindows
             StartPosition = FormStartPosition.Manual;
             BackColor = FreefallTheme.Surface;
             DoubleBuffered = true;
-            Size = new Size(466, 250);
+            Size = new Size(466, CollapsedHeight);
 
             _copiedTimer = new Timer { Interval = 1300 };
             _copiedTimer.Tick += delegate
@@ -4911,7 +4946,7 @@ namespace FreefallWindows
 
             _footerSep = new Panel { Location = new Point(0, 182), Size = new Size(Width, 1), BackColor = FreefallTheme.Hairline };
 
-            _backBtn = MakeMiniButton(OverlayIconKind.BackArrow, "Back", new Point(16, 192), 76);
+            _backBtn = MakeMiniButton(OverlayIconKind.BackArrow, "Back", new Point(16, 192), 70);
             _backBtn.Height = 30;
             _backBtn.DisabledBack = FreefallTheme.SurfaceSunken;
             _backBtn.DisabledFore = FreefallTheme.Ink3;
@@ -4921,7 +4956,7 @@ namespace FreefallWindows
                 if (ev != null) ev();
             };
 
-            _replayBtn = MakeMiniButton(OverlayIconKind.Speaker, "Replay", new Point(98, 192), 88);
+            _replayBtn = MakeMiniButton(OverlayIconKind.Speaker, "Replay", new Point(92, 192), 80);
             _replayBtn.Height = 30;
             _replayBtn.Click += delegate
             {
@@ -4929,13 +4964,17 @@ namespace FreefallWindows
                 if (ev != null) ev();
             };
 
+            _clarifyBtn = MakeMiniButton(OverlayIconKind.Clarify, "Clarify", new Point(178, 192), 78);
+            _clarifyBtn.Height = 30;
+            _clarifyBtn.Click += delegate { ToggleClarifyBar(); };
+
             _primaryBtn = new OverlayPillButton
             {
                 IconKind = OverlayIconKind.Check,
                 IconOnRight = true,
                 Text = "Got it",
-                Location = new Point(Width - 16 - 134, 192),
-                Size = new Size(134, 30),
+                Location = new Point(Width - 16 - 126, 192),
+                Size = new Size(126, 30),
                 NormalBack = FreefallTheme.Landed,
                 HoverBack = Color.FromArgb(255, 0x45, 0xD6, 0x99),
                 PressBack = Color.FromArgb(255, 0x2C, 0xB3, 0x7A),
@@ -4970,21 +5009,201 @@ namespace FreefallWindows
             };
             _hintLabel.MouseDown += DragCardMouseDown;
 
+            // Inline Follow-Up / Clarify Bar (collapsed by default)
+            _clarifyPanel = new Panel
+            {
+                Location = new Point(0, 248),
+                Size = new Size(Width, ExpandedHeight - 248),
+                BackColor = FreefallTheme.Surface,
+                Visible = false
+            };
+            _clarifyPanel.Paint += delegate(object s, PaintEventArgs pe)
+            {
+                using (var pen = new Pen(Color.FromArgb(95, FreefallTheme.Sky), 1f))
+                {
+                    pe.Graphics.DrawLine(pen, 16, 0, _clarifyPanel.Width - 16, 0);
+                }
+            };
+
+            _clarifyInputWrap = new Panel
+            {
+                Location = new Point(16, 8),
+                Size = new Size(Width - 32 - 60, 28),
+                BackColor = FreefallTheme.SurfaceElevated
+            };
+            _clarifyInputWrap.Paint += delegate(object s, PaintEventArgs pe)
+            {
+                Graphics g = pe.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.Clear(FreefallTheme.Surface);
+                bool focused = (_clarifyInput != null && _clarifyInput.Focused);
+                Color bcol = focused ? FreefallTheme.Sky : FreefallTheme.Hairline;
+                RectangleF r = new RectangleF(0.5f, 0.5f, _clarifyInputWrap.Width - 1.5f, _clarifyInputWrap.Height - 1.5f);
+                using (var path = MonitorOverlayWindow.RoundedRectF(r, 7f))
+                using (var br = new SolidBrush(_clarifyInputWrap.BackColor))
+                using (var pen = new Pen(bcol, focused ? 1.3f : 1.0f))
+                {
+                    g.FillPath(br, path);
+                    g.DrawPath(pen, path);
+                }
+            };
+            _clarifyInputWrap.Click += delegate { FocusClarifyInput(); };
+
+            _clarifyInput = new TextBox
+            {
+                BorderStyle = BorderStyle.None,
+                BackColor = FreefallTheme.SurfaceElevated,
+                ForeColor = FreefallTheme.Ink,
+                Font = new Font("Segoe UI", 8.8f),
+                Location = new Point(9, 6),
+                Size = new Size(_clarifyInputWrap.Width - 18, 17),
+                Visible = false
+            };
+            _clarifyInput.HandleCreated += delegate
+            {
+                Win32.SetCueBanner(_clarifyInput.Handle, "Ask a follow-up about this step...");
+            };
+            _clarifyInput.TextChanged += delegate { UpdateClarifyPlaceholderVisibility(); };
+            _clarifyInput.GotFocus += delegate
+            {
+                UpdateClarifyPlaceholderVisibility();
+                _clarifyInputWrap.Invalidate();
+            };
+            _clarifyInput.LostFocus += delegate
+            {
+                UpdateClarifyPlaceholderVisibility();
+                _clarifyInputWrap.Invalidate();
+            };
+            _clarifyInput.KeyDown += delegate(object s, KeyEventArgs ke)
+            {
+                if (ke.KeyCode == Keys.Enter)
+                {
+                    ke.Handled = true;
+                    ke.SuppressKeyPress = true;
+                    SubmitClarifyInput();
+                }
+                else if (ke.KeyCode == Keys.Escape)
+                {
+                    ke.Handled = true;
+                    ke.SuppressKeyPress = true;
+                    SetClarifyExpanded(false);
+                }
+            };
+
+            _clarifyPlaceholder = new Label
+            {
+                Text = "Ask a follow-up about this step...",
+                ForeColor = FreefallTheme.Ink3,
+                BackColor = FreefallTheme.SurfaceElevated,
+                Font = new Font("Segoe UI", 8.6f),
+                AutoSize = false,
+                AutoEllipsis = true,
+                UseMnemonic = false,
+                Cursor = Cursors.IBeam,
+                Location = new Point(9, 6),
+                Size = new Size(_clarifyInputWrap.Width - 18, 17)
+            };
+            _clarifyPlaceholder.Click += delegate { FocusClarifyInput(); };
+
+            _clarifyInputWrap.Controls.Add(_clarifyInput);
+            _clarifyInputWrap.Controls.Add(_clarifyPlaceholder);
+            _clarifyPlaceholder.BringToFront();
+
+            _clarifyAskBtn = new OverlayPillButton
+            {
+                Text = "Ask",
+                Location = new Point(Width - 16 - 54, 8),
+                Size = new Size(54, 28),
+                NormalBack = Color.FromArgb(255, 0x02, 0x84, 0xC7),
+                HoverBack = Color.FromArgb(255, 0x03, 0x9B, 0xE5),
+                PressBack = Color.FromArgb(255, 0x03, 0x69, 0xA1),
+                NormalFore = Color.White,
+                Font = new Font("Segoe UI Semibold", 8.4f),
+                CornerRadius = 7
+            };
+            _clarifyAskBtn.Click += delegate { SubmitClarifyInput(); };
+
+            _chipWhyBtn = MakeMiniButton(OverlayIconKind.None, "Why?", new Point(16, 42), 56);
+            _chipWhyBtn.Height = 22;
+            _chipWhyBtn.Font = new Font("Segoe UI Semibold", 7.9f);
+            _chipWhyBtn.Click += delegate { SubmitClarifyQuestion("Explain why we do this step in more detail."); };
+
+            _chipSimplerBtn = MakeMiniButton(OverlayIconKind.None, "Simpler", new Point(78, 42), 68);
+            _chipSimplerBtn.Height = 22;
+            _chipSimplerBtn.Font = new Font("Segoe UI Semibold", 7.9f);
+            _chipSimplerBtn.Click += delegate { SubmitClarifyQuestion("Break down this step slower and simpler."); };
+
+            _clarifyBusyLabel = new Label
+            {
+                Text = "",
+                ForeColor = FreefallTheme.Sky,
+                BackColor = FreefallTheme.Surface,
+                Font = new Font("Segoe UI Semibold", 7.8f, FontStyle.Italic),
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleRight,
+                UseMnemonic = false,
+                Visible = false,
+                Location = new Point(156, 42),
+                Size = new Size(Width - 172, 22)
+            };
+
+            _clarifyPanel.Controls.Add(_clarifyInputWrap);
+            _clarifyPanel.Controls.Add(_clarifyAskBtn);
+            _clarifyPanel.Controls.Add(_chipWhyBtn);
+            _clarifyPanel.Controls.Add(_chipSimplerBtn);
+            _clarifyPanel.Controls.Add(_clarifyBusyLabel);
+
             Controls.Add(_header);
             Controls.Add(_topSep);
             Controls.Add(_bodyBox);
             Controls.Add(_footerSep);
             Controls.Add(_backBtn);
             Controls.Add(_replayBtn);
+            Controls.Add(_clarifyBtn);
             Controls.Add(_primaryBtn);
             Controls.Add(_hintLabel);
+            Controls.Add(_clarifyPanel);
+
+            StyleClarifyControls();
 
             KeyDown += (s, e) =>
             {
+                bool typingInClarify = (_clarifyInput != null && _clarifyInput.Focused);
+                if (typingInClarify)
+                {
+                    if (e.KeyCode == Keys.Escape)
+                    {
+                        e.Handled = true;
+                        e.SuppressKeyPress = true;
+                        SetClarifyExpanded(false);
+                    }
+                    else if (e.KeyCode == Keys.Enter)
+                    {
+                        e.Handled = true;
+                        e.SuppressKeyPress = true;
+                        SubmitClarifyInput();
+                    }
+                    return;
+                }
+
                 if (e.KeyCode == Keys.Escape)
                 {
                     e.Handled = true;
-                    RaiseDismiss();
+                    if (_clarifyExpanded)
+                    {
+                        SetClarifyExpanded(false);
+                    }
+                    else
+                    {
+                        RaiseDismiss();
+                    }
+                }
+                else if ((e.KeyCode == Keys.OemQuestion || e.KeyCode == Keys.Divide || e.KeyCode == Keys.C) && !e.Control && !e.Alt && !e.Shift)
+                {
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                    ToggleClarifyBar();
                 }
                 else if (e.KeyCode == Keys.Right || e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space)
                 {
@@ -5129,10 +5348,221 @@ namespace FreefallWindows
             catch { }
         }
 
+        public void ToggleClarifyBar()
+        {
+            SetClarifyExpanded(!_clarifyExpanded);
+        }
+
+        public void SetClarifyExpanded(bool expanded)
+        {
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action<bool>(SetClarifyExpanded), expanded); } catch { }
+                return;
+            }
+            if (_clarifyExpanded == expanded)
+            {
+                if (expanded && _clarifyInput != null && !_clarifyInput.IsDisposed)
+                {
+                    FocusClarifyInput();
+                }
+                return;
+            }
+            _clarifyExpanded = expanded;
+            _clarifyPanel.Visible = expanded;
+            Height = expanded ? ExpandedHeight : CollapsedHeight;
+            if (!_dwmRounded && IsHandleCreated)
+            {
+                using (var path = MonitorOverlayWindow.RoundedRectF(new RectangleF(0f, 0f, Width, Height), 8f))
+                {
+                    var old = Region;
+                    Region = new Region(path);
+                    if (old != null) old.Dispose();
+                }
+            }
+            StyleClarifyControls();
+            ClampToWorkingArea();
+            UpdateClarifyPlaceholderVisibility();
+            Invalidate(true);
+            if (expanded && Visible && _clarifyInput != null && !_clarifyInput.IsDisposed)
+            {
+                FocusClarifyInput();
+            }
+        }
+
+        private void FocusClarifyInput()
+        {
+            if (_clarifyInput == null || _clarifyInput.IsDisposed) return;
+            _clarifyInput.Visible = true;
+            if (_clarifyPlaceholder != null) _clarifyPlaceholder.Visible = false;
+            try { _clarifyInput.Focus(); } catch { }
+            _clarifyInputWrap.Invalidate();
+        }
+
+        public void SetClarifyBusy(bool busy)
+        {
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action<bool>(SetClarifyBusy), busy); } catch { }
+                return;
+            }
+            _clarifyBusy = busy;
+            if (_clarifyBusyLabel != null && !_clarifyBusyLabel.IsDisposed)
+            {
+                _clarifyBusyLabel.Text = busy ? ("Explaining Step " + (_stepIndex + 1) + "...") : "";
+                _clarifyBusyLabel.Visible = busy;
+            }
+            if (_clarifyAskBtn != null && !_clarifyAskBtn.IsDisposed)
+            {
+                _clarifyAskBtn.Enabled = !busy;
+                _clarifyAskBtn.Text = busy ? "..." : "Ask";
+            }
+            if (_chipWhyBtn != null && !_chipWhyBtn.IsDisposed) _chipWhyBtn.Enabled = !busy;
+            if (_chipSimplerBtn != null && !_chipSimplerBtn.IsDisposed) _chipSimplerBtn.Enabled = !busy;
+            if (_clarifyInput != null && !_clarifyInput.IsDisposed) _clarifyInput.Enabled = !busy;
+            Invalidate(true);
+        }
+
+        public BoardStepContext GetActiveStepContext(bool clarifying)
+        {
+            lock (_contextLock)
+            {
+                if (_cachedContext == null)
+                {
+                    return new BoardStepContext
+                    {
+                        Active = false,
+                        Kind = "guide",
+                        Title = "Updraft Guide",
+                        StepIndex = 1,
+                        StepTotal = 1,
+                        StepNarration = "",
+                        StepDrawings = new List<string>(),
+                        Clarifying = clarifying
+                    };
+                }
+                return new BoardStepContext
+                {
+                    Active = _cachedContext.Active,
+                    Kind = "guide",
+                    Title = _cachedContext.Title,
+                    StepIndex = _cachedContext.StepIndex,
+                    StepTotal = _cachedContext.StepTotal,
+                    StepNarration = _cachedContext.StepNarration,
+                    StepDrawings = new List<string>(),
+                    Clarifying = clarifying
+                };
+            }
+        }
+
+        private void RefreshCachedStepContext()
+        {
+            var snap = new BoardStepContext
+            {
+                Active = Visible && !string.IsNullOrWhiteSpace(_bodyBox != null ? _bodyBox.Text : ""),
+                Kind = "guide",
+                Title = (_titleLabel != null && !string.IsNullOrWhiteSpace(_titleLabel.Text)) ? _titleLabel.Text : "Updraft Guide",
+                StepIndex = Math.Max(1, _stepIndex + 1),
+                StepTotal = Math.Max(1, _stepTotal),
+                StepNarration = _bodyBox != null ? (_bodyBox.Text ?? "").Trim() : "",
+                StepDrawings = new List<string>(),
+                Clarifying = _clarifyBusy
+            };
+            lock (_contextLock)
+            {
+                _cachedContext = snap;
+            }
+        }
+
+        private void UpdateClarifyPlaceholderVisibility()
+        {
+            if (_clarifyPlaceholder == null || _clarifyInput == null) return;
+            bool showPlaceholder = string.IsNullOrEmpty(_clarifyInput.Text) && !_clarifyInput.Focused;
+            _clarifyPlaceholder.Visible = showPlaceholder;
+            _clarifyInput.Visible = !showPlaceholder;
+        }
+
+        private void SubmitClarifyInput()
+        {
+            if (_clarifyInput == null || _clarifyBusy) return;
+            string q = (_clarifyInput.Text ?? "").Trim();
+            if (string.IsNullOrEmpty(q)) return;
+            _clarifyInput.Clear();
+            UpdateClarifyPlaceholderVisibility();
+            SubmitClarifyQuestion(q);
+        }
+
+        private void SubmitClarifyQuestion(string question)
+        {
+            if (_clarifyBusy || string.IsNullOrWhiteSpace(question)) return;
+            string trimmed = question.Trim();
+            SetClarifyBusy(true);
+            var ev = ClarifyRequested;
+            if (ev != null)
+            {
+                try { ev(trimmed); } catch { }
+            }
+        }
+
+        private void StyleClarifyControls()
+        {
+            Color sky = FreefallTheme.Sky;
+            Color skyFill = FreefallTheme.IsLight
+                ? Color.FromArgb(255, 0xE6, 0xF4, 0xFE)
+                : Color.FromArgb(255, 0x16, 0x29, 0x3A);
+            Color skyFillActive = FreefallTheme.IsLight
+                ? Color.FromArgb(255, 0xD2, 0xEC, 0xFD)
+                : Color.FromArgb(255, 0x1A, 0x38, 0x4F);
+            Color skyFore = FreefallTheme.IsLight
+                ? Color.FromArgb(255, 0x03, 0x69, 0xA1)
+                : sky;
+            Color skyBorder = Color.FromArgb(_clarifyExpanded ? 210 : 135, sky);
+
+            if (_clarifyBtn != null)
+            {
+                _clarifyBtn.NormalBack = _clarifyExpanded ? skyFillActive : skyFill;
+                _clarifyBtn.NormalFore = skyFore;
+                _clarifyBtn.BorderColor = skyBorder;
+                _clarifyBtn.Invalidate();
+            }
+            if (_clarifyPanel != null) _clarifyPanel.BackColor = FreefallTheme.Surface;
+            if (_clarifyInputWrap != null) _clarifyInputWrap.BackColor = FreefallTheme.SurfaceElevated;
+            if (_clarifyInput != null)
+            {
+                _clarifyInput.BackColor = FreefallTheme.SurfaceElevated;
+                _clarifyInput.ForeColor = FreefallTheme.Ink;
+            }
+            if (_clarifyPlaceholder != null)
+            {
+                _clarifyPlaceholder.BackColor = FreefallTheme.SurfaceElevated;
+                _clarifyPlaceholder.ForeColor = FreefallTheme.Ink3;
+            }
+            if (_chipWhyBtn != null)
+            {
+                _chipWhyBtn.NormalBack = skyFill;
+                _chipWhyBtn.NormalFore = skyFore;
+                _chipWhyBtn.BorderColor = Color.FromArgb(120, sky);
+                _chipWhyBtn.Invalidate();
+            }
+            if (_chipSimplerBtn != null)
+            {
+                _chipSimplerBtn.NormalBack = skyFill;
+                _chipSimplerBtn.NormalFore = skyFore;
+                _chipSimplerBtn.BorderColor = Color.FromArgb(120, sky);
+                _chipSimplerBtn.Invalidate();
+            }
+            if (_clarifyBusyLabel != null)
+            {
+                _clarifyBusyLabel.BackColor = FreefallTheme.Surface;
+                _clarifyBusyLabel.ForeColor = skyFore;
+            }
+        }
+
         protected override void OnVisibleChanged(EventArgs e)
         {
             base.OnVisibleChanged(e);
             if (Visible) ClampToWorkingArea();
+            RefreshCachedStepContext();
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -5212,6 +5642,7 @@ namespace FreefallWindows
             _replayBtn.NormalBack = FreefallTheme.SurfaceElevated;
             _replayBtn.NormalFore = FreefallTheme.Ink;
             _replayBtn.BorderColor = lightBorder;
+            StyleClarifyControls();
             StyleCardCloseButton();
 
             if (_hasNextStep)
@@ -5257,6 +5688,8 @@ namespace FreefallWindows
             }
             _userDragged = false;
             _copyAllText = "";
+            if (_clarifyBusy) SetClarifyBusy(false);
+            if (_clarifyExpanded) SetClarifyExpanded(false);
         }
 
         public void ShowStep(GuideViewSnapshot snap, Point? anchorTopLeft = null)
@@ -5302,8 +5735,11 @@ namespace FreefallWindows
             _backBtn.Visible = showBack;
             _backBtn.Enabled = (snap.Index > 0);
             _replayBtn.Left = showBack ? (_backBtn.Right + 6) : 16;
+            _clarifyBtn.Left = _replayBtn.Right + 6;
             _backBtn.Invalidate();
             _replayBtn.Invalidate();
+            _clarifyBtn.Invalidate();
+            if (_clarifyBusy) SetClarifyBusy(false);
 
             if (_hasNextStep)
             {
@@ -5334,6 +5770,7 @@ namespace FreefallWindows
 
             List<Rectangle> avoidRects = snap.Step.GetHighlightBounds();
             PositionNearAnchor(anchorTopLeft, avoidRects);
+            RefreshCachedStepContext();
             Invalidate();
             if (!Visible) Show();
             BringToFront();

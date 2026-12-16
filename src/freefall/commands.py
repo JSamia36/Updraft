@@ -19,7 +19,7 @@ One command per line; a line is executed as soon as its newline arrives.
     circle X Y R    arrow X1 Y1 X2 Y2    highlight X Y W H    clear
                                                     (ink on the overlay; an
                                                      `ink ` prefix is accepted)
-    wb_open "Title" | wb_clear | wb_text X Y "text" [color] [size]
+    wb_open "Title" | wb_clarify "Title" | wb_clear | wb_text X Y "text" [color] [size]
     wb_ellipse X Y RX RY [color] ["label"] | wb_box X Y W H [color] ["label"]
     wb_arrow X1 Y1 X2 Y2 [color] [curved|straight] ["label"]
     wb_line X1 Y1 X2 Y2 [color] | wb_plot "x1,y1;x2,y2;..." [color] ["label"]
@@ -42,7 +42,7 @@ from .act.keys import MODIFIERS, normalize_key, parse_combo
 
 INK_VERBS = {"circle", "arrow", "highlight", "clear"}
 WB_VERBS = {
-    "wb_open", "wb_clear", "wb_text", "wb_ellipse", "wb_box", "wb_arrow", "wb_line", "wb_plot",
+    "wb_open", "wb_clarify", "wb_clear", "wb_text", "wb_ellipse", "wb_box", "wb_arrow", "wb_line", "wb_plot",
 }
 WB_WIDTH = 1000
 WB_HEIGHT = 600
@@ -404,7 +404,7 @@ def _wb_optional_color_label(
 
 
 def _wb_line(verb: str, rest: str, raw: str, index: int) -> Parsed:
-    """Parse the 8 Khan Academy blackboard verbs on the virtual 1000x600 canvas."""
+    """Parse the Updraft Board blackboard verbs on the virtual 1000x600 canvas."""
 
     def bad(reason: str) -> Rejected:
         return Rejected(raw=raw, reason=reason, index=index)
@@ -422,15 +422,15 @@ def _wb_line(verb: str, rest: str, raw: str, index: int) -> Parsed:
             return bad("wb_clear takes no arguments")
         return make({})
 
-    if verb == "wb_open":
+    if verb in {"wb_open", "wb_clarify"}:
         body = rest[1:].strip() if rest.startswith(":") else rest
         if _unterminated_quote(body):
             return bad("unterminated quoted string")
         title = " ".join(_unquote(body).split())
         if not title:
-            return bad('wb_open needs a title: wb_open "Title"')
+            return bad(f'{verb} needs a title: {verb} "Title"')
         if len(title) > WB_MAX_TITLE_CHARS or not _wb_printable(title):
-            return bad(f"wb_open title must be printable and at most {WB_MAX_TITLE_CHARS} chars")
+            return bad(f"{verb} title must be printable and at most {WB_MAX_TITLE_CHARS} chars")
         return make({"text": title})
 
     tokens = _tokenize_wb(rest)
@@ -572,7 +572,7 @@ def _wb_line(verb: str, rest: str, raw: str, index: int) -> Parsed:
 def wb_wire_args(cmd: Command) -> dict[str, Any]:
     """Exact JSON-serializable wire `args` dict for a `wb_*` command."""
     a = cmd.args
-    if cmd.verb == "wb_open":
+    if cmd.verb in {"wb_open", "wb_clarify"}:
         return {"text": str(a.get("text", ""))}
     if cmd.verb == "wb_clear":
         return {}
@@ -874,8 +874,8 @@ def format_command(cmd: Command) -> str:
         return f"circle {a['x']} {a['y']} {a['r']}"
     if cmd.verb == "arrow":
         return f"arrow {a['x1']} {a['y1']} {a['x2']} {a['y2']}"
-    if cmd.verb == "wb_open":
-        return f"wb_open {quote(a['text'])}"
+    if cmd.verb in {"wb_open", "wb_clarify"}:
+        return f"{cmd.verb} {quote(a['text'])}"
     if cmd.verb == "wb_clear":
         return "wb_clear"
     if cmd.verb == "wb_text":

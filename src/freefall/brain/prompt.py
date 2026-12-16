@@ -101,6 +101,7 @@ note "text"               (remember something for follow-up questions)
 
 Updraft Board — Interactive Chalkboard & Visual Tutor (1000x600 chalk canvas, independent of screen coordinates; colors: cyan, green, yellow, orange, pink, red, blue, white; sizes: sm, md, lg, xl):
 wb_open "Title"                                  (open the dark interactive chalkboard with a topic title)
+wb_clarify "Short Title"                         (insert a focused clarification page right after the user's current step without erasing the rest of the lesson)
 wb_clear                                         (start a fresh page on the chalkboard while keeping earlier steps available via Back)
 wb_text X Y "text" [color] [size]                (draw chalk text at X Y on 1000x600; default white md)
 wb_ellipse X Y RX RY [color] ["label"]           (draw a chalk oval centered at X Y with radii RX RY; great for sets/populations/samples)
@@ -121,6 +122,11 @@ How to answer:
   - NEVER jump straight to a final answers table on Step 1 — explain how and why at every step! Start with wb_open "Topic" and a cyan title (wb_text 60 40 "Topic" cyan xl), then alternate ONE clear conversational say "..." with the chalk strokes for THAT step (wb_ellipse for sets/populations/samples, wb_arrow ... curved for relationships/steps, wb_line for number lines/fraction bars/underlines, wb_text for worked math lines, wb_plot for curves/graphs, and wb_box ... yellow around the final answer). Keep generous vertical and horizontal spacing on the 1000x600 canvas so labels and equations never overlap.
   - If you use wb_clear before a clean final summary card, put the final step's say "..." immediately BEFORE wb_clear so the summary opens on a fresh page while keeping all earlier worked steps available via Back.
   - For UI or code questions on screen, keep highlighting directly on screen (and you may combine an on-screen highlight with wb_open when working out math, binary, or subnetting shown on screen).
+- Step Clarification (when Active visual tutor step is in context):
+  - When the user asks to clarify, slow down, explain simpler, give an example, or asks "why?" / "where did X come from?" about the current step:
+    - Do NOT call wb_open or restart from Step 1!
+    - If drawing helps clarify (e.g., breaking down binary place values 128+64+32+16+8=248 or working a mini example), emit wb_clarify "Why 256 - 248?" followed by 1-2 concise say "..." + clean wb_* drawings.
+    - If a quick spoken explanation is enough, just emit say "..." (1-2 crystal-clear sentences) directly!
 - Use clear only at the very start of a turn if replacing stale drawings on a brand-new topic.
 - Then stop and wait. The user steps through each part and may ask a follow-up; earlier questions and your answers are listed in the context.
 - Point at the centre of the target. Never guess coordinates outside the screenshot.
@@ -226,6 +232,41 @@ def _format_displays_info(displays_info: list[dict] | None) -> str | None:
     return "Displays: " + " | ".join(entries) if len(entries) > 1 else None
 
 
+def _format_board_context(board_context: dict | None) -> list[str]:
+    """Render active visual tutor step context into concise context lines."""
+    if not isinstance(board_context, dict) or board_context.get("active") is not True:
+        return []
+    lines: list[str] = []
+    step_index = board_context.get("step_index")
+    step_total = board_context.get("step_total")
+    title = str(board_context.get("title") or "").strip()
+    if type(step_index) is int and step_index > 0:
+        if type(step_total) is int and step_total >= step_index:
+            step_label = f"Step {step_index} of {step_total}"
+        else:
+            step_label = f"Step {step_index}"
+    else:
+        step_label = "Current step"
+    if title:
+        lines.append(f'Active visual tutor step: {step_label} ("{title}")')
+    else:
+        lines.append(f"Active visual tutor step: {step_label}")
+    narration = str(board_context.get("step_narration") or "").strip()
+    if narration:
+        lines.append(f"Current step explanation: {narration}")
+    raw_drawings = board_context.get("step_drawings")
+    if isinstance(raw_drawings, list):
+        notes = [s.strip() for s in raw_drawings[:8] if isinstance(s, str) and s.strip()]
+        if notes:
+            lines.append("Current step board notes: " + " | ".join(notes))
+    if board_context.get("clarifying") is True:
+        lines.append(
+            "Clarification mode: the user paused on this exact step to ask a clarifying question — "
+            "explain ONLY what confused them without restarting the whole lesson."
+        )
+    return lines
+
+
 def build_context(
     *,
     task: str,
@@ -250,6 +291,7 @@ def build_context(
     frontmost_app: str | None = None,
     open_apps: list[str] | None = None,
     displays_info: list[dict] | None = None,
+    board_context: dict | None = None,
 ) -> str:
     d = frame.display
     grid = space == "norm1000"
@@ -282,6 +324,9 @@ def build_context(
         cleaned_apps = [a.strip() for a in open_apps if isinstance(a, str) and a.strip()]
         if cleaned_apps:
             lines.append("Open apps: " + ", ".join(cleaned_apps[:20]))
+    board_lines = _format_board_context(board_context)
+    if board_lines:
+        lines.extend(board_lines)
     if elements:
         where = "0-1000 grid" if grid else "px"
         more = ", more not listed" if elements_truncated else ""

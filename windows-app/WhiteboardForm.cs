@@ -30,6 +30,33 @@ namespace FreefallWindows
         public List<PointF> Points = new List<PointF>();
     }
 
+    public sealed class BoardStepContext
+    {
+        public bool Active;
+        public string Kind = "board";
+        public string Title = "";
+        public int StepIndex = 1;
+        public int StepTotal = 1;
+        public string StepNarration = "";
+        public List<string> StepDrawings = new List<string>();
+        public bool Clarifying;
+
+        public Dictionary<string, object> ToWireDict()
+        {
+            return new Dictionary<string, object>
+            {
+                { "active", Active },
+                { "kind", string.IsNullOrWhiteSpace(Kind) ? "board" : Kind.Trim().ToLowerInvariant() },
+                { "title", Title ?? "" },
+                { "step_index", Math.Max(1, StepIndex) },
+                { "step_total", Math.Max(1, StepTotal) },
+                { "step_narration", StepNarration ?? "" },
+                { "step_drawings", StepDrawings != null ? StepDrawings.ToArray() : new string[0] },
+                { "clarifying", Clarifying }
+            };
+        }
+    }
+
     /// <summary>
     /// Updraft interactive dark chalkboard / light whiteboard visual tutor with
     /// progressive 60 FPS hand-drawn chalk animation, step-by-step narration sync,
@@ -42,6 +69,7 @@ namespace FreefallWindows
 
         private const int HeaderHeight = 38;
         private const int NarrationHeight = 56;
+        private const int ClarifyBarHeight = 44;
         private const int ToolbarHeight = 44;
         private const int ResizeGripMargin = 7;
 
@@ -85,6 +113,10 @@ namespace FreefallWindows
             public string Narration = "";
             public List<ChalkStroke> Strokes = new List<ChalkStroke>();
             public bool StartsFreshPage;
+            public bool IsClarification;
+            public string StepBadgeLabel = "";
+            public string ClarificationTitle = "";
+            public int ParentLessonStepNumber;
         }
 
         private sealed class UserChalkStroke
@@ -152,6 +184,7 @@ namespace FreefallWindows
             public Color DisabledTextColor = Color.FromArgb(255, 0x5A, 0x65, 0x7A);
             public Color DisabledBorderColor = Color.FromArgb(255, 0x20, 0x26, 0x34);
             public int CornerRadius = 7;
+            public bool ShowMicIcon;
             private bool _hover;
             private bool _pressed;
 
@@ -243,10 +276,38 @@ namespace FreefallWindows
                         }
                     }
                 }
-                using (var br = new SolidBrush(text))
-                using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, HotkeyPrefix = HotkeyPrefix.None })
+                if (ShowMicIcon)
                 {
-                    g.DrawString(Text ?? "", Font, br, new RectangleF(0f, 0f, Width, Height), sf);
+                    DrawMicGlyph(g, new RectangleF((Width - 12f) * 0.5f, (Height - 14f) * 0.5f, 12f, 14f), text);
+                }
+                else
+                {
+                    using (var br = new SolidBrush(text))
+                    using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, HotkeyPrefix = HotkeyPrefix.None })
+                    {
+                        g.DrawString(Text ?? "", Font, br, new RectangleF(0f, 0f, Width, Height), sf);
+                    }
+                }
+            }
+
+            private static void DrawMicGlyph(Graphics g, RectangleF r, Color color)
+            {
+                using (var pen = new Pen(color, 1.55f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                {
+                    float cx = r.X + r.Width * 0.5f;
+                    float capW = r.Width * 0.44f;
+                    float capH = r.Height * 0.50f;
+                    using (var capPath = RoundedRectPath(new RectangleF(cx - capW * 0.5f, r.Y + 0.5f, capW, capH), capW * 0.5f))
+                    {
+                        g.DrawPath(pen, capPath);
+                    }
+                    float arcW = r.Width * 0.80f;
+                    float arcH = r.Height * 0.48f;
+                    g.DrawArc(pen, cx - arcW * 0.5f, r.Y + r.Height * 0.24f, arcW, arcH, 0f, 180f);
+                    float stemTop = r.Y + r.Height * 0.72f;
+                    float stemBot = r.Y + r.Height * 0.94f;
+                    g.DrawLine(pen, cx, stemTop, cx, stemBot);
+                    g.DrawLine(pen, cx - r.Width * 0.26f, stemBot, cx + r.Width * 0.26f, stemBot);
                 }
             }
 
@@ -277,6 +338,7 @@ namespace FreefallWindows
         private readonly Stopwatch _animClock = Stopwatch.StartNew();
         private readonly Timer _animTimer;
         private readonly Timer _copiedTimer;
+        private readonly Timer _micPulseTimer;
         private readonly ToolTip _toolTip = new ToolTip();
 
         private readonly List<BoardStep> _steps = new List<BoardStep>();
@@ -286,6 +348,18 @@ namespace FreefallWindows
         private int _strokeSeedCounter = 1;
         private bool _sessionActive = false;
         private bool _showAllMode = false;
+
+        // Non-destructive mid-lesson clarification state
+        private bool _awaitingClarification = false;
+        private bool _clarificationInserted = false;
+        private int _clarificationInsertIndex = -1;
+        private int _clarificationParentStepNum = 1;
+        private bool _clarifyBarVisible = false;
+        private bool _clarifyBusy = false;
+        private bool _clarifyMicRecording = false;
+        private double _micPulsePhase = 0.0;
+        private readonly object _contextLock = new object();
+        private BoardStepContext _cachedContext;
 
         // Board preferences
         private bool _darkBoard = true;
@@ -308,7 +382,19 @@ namespace FreefallWindows
         private readonly BoardCanvasPanel _canvasPanel;
         private readonly Panel _narrationPanel;
         private readonly Label _narrationStepTag;
+        private readonly Label _clarifyStatusLabel;
         private readonly Label _narrationLabel;
+
+        // Inline Follow-Up / Clarify Bar
+        private readonly Panel _clarifyPanel;
+        private readonly Panel _clarifyInputWrap;
+        private readonly TextBox _clarifyInput;
+        private readonly Label _clarifyPlaceholder;
+        private readonly BoardPillButton _clarifyAskBtn;
+        private readonly BoardPillButton _clarifyMicBtn;
+        private readonly BoardPillButton _chipWhyBtn;
+        private readonly BoardPillButton _chipSimplerBtn;
+        private readonly BoardPillButton _chipExampleBtn;
 
         private readonly Panel _toolbarPanel;
         private readonly BoardPillButton _backBtn;
@@ -316,6 +402,7 @@ namespace FreefallWindows
         private readonly BoardPillButton _replayBtn;
         private readonly BoardPillButton _nextBtn;
         private readonly BoardPillButton _allBtn;
+        private readonly BoardPillButton _clarifyBtn;
         private readonly BoardPillButton _chalkBtn;
         private readonly List<SwatchButton> _swatches = new List<SwatchButton>();
         private readonly BoardPillButton _undoBtn;
@@ -326,6 +413,9 @@ namespace FreefallWindows
         public event Action<int, string> StepActivated;
         public event Action LessonDismissed;
         public event Action VisibilityChanged;
+        public event Action<string> ClarifySubmitted;
+        public event Action ClarifyMicDown;
+        public event Action ClarifyMicUp;
 
         public bool IsDarkBoard { get { return _darkBoard; } }
         public bool IsSessionActive { get { return _sessionActive && Visible; } }
@@ -333,6 +423,24 @@ namespace FreefallWindows
         public int StepCount { get { return _steps.Count; } }
         public int CurrentStepIndex { get { return _currentStepIndex; } }
         public int CurrentPageStartStepIndex { get { return ComputePageStart(_currentStepIndex); } }
+        public bool IsClarifyBarVisible { get { return _clarifyBarVisible; } }
+        public bool IsClarifyBusy { get { return _clarifyBusy; } }
+        public bool IsAwaitingClarification { get { return _awaitingClarification; } }
+        public bool IsCurrentStepClarification
+        {
+            get
+            {
+                return _steps.Count > 0 && _currentStepIndex >= 0 && _currentStepIndex < _steps.Count && _steps[_currentStepIndex].IsClarification;
+            }
+        }
+        public string CurrentStepBadgeLabel
+        {
+            get
+            {
+                if (_steps.Count == 0 || _currentStepIndex < 0 || _currentStepIndex >= _steps.Count) return "";
+                return _steps[_currentStepIndex].StepBadgeLabel ?? "";
+            }
+        }
         public string CurrentNarration
         {
             get
@@ -349,13 +457,11 @@ namespace FreefallWindows
 
         public int GetVisibleStrokeCount(int stepIdx)
         {
-            if (_steps.Count == 0) return 0;
-            int clamped = Math.Max(0, Math.Min(stepIdx, _steps.Count - 1));
-            int start = ComputePageStart(clamped);
+            List<int> vis = GetVisibleStepIndices(stepIdx);
             int total = 0;
-            for (int s = start; s <= clamped; s++)
+            for (int i = 0; i < vis.Count; i++)
             {
-                total += _steps[s].Strokes.Count;
+                total += _steps[vis[i]].Strokes.Count;
             }
             return total;
         }
@@ -397,6 +503,19 @@ namespace FreefallWindows
                     _copyPngBtn.Text = "Copy PNG";
                     ApplyBoardChromeColors();
                 }
+            };
+
+            _micPulseTimer = new Timer { Interval = 55 };
+            _micPulseTimer.Tick += delegate
+            {
+                if (IsDisposed || !_clarifyMicRecording)
+                {
+                    _micPulseTimer.Stop();
+                    return;
+                }
+                _micPulsePhase += 0.34;
+                if (_micPulsePhase > Math.PI * 2.0) _micPulsePhase -= Math.PI * 2.0;
+                ApplyClarifyMicStyle();
             };
 
             // =================================================================
@@ -464,6 +583,7 @@ namespace FreefallWindows
             // 3. Bottom Narration Strip (BELOW canvas — never covers drawings!)
             // =================================================================
             _narrationPanel = new Panel { Height = NarrationHeight };
+            _narrationPanel.Paint += OnNarrationPanelPaint;
             _narrationStepTag = new Label
             {
                 Text = "UPDRAFT TUTOR",
@@ -471,6 +591,16 @@ namespace FreefallWindows
                 AutoSize = true,
                 UseMnemonic = false,
                 Location = new Point(14, 7)
+            };
+            _clarifyStatusLabel = new Label
+            {
+                Text = "",
+                Font = new Font("Segoe UI Semibold", 7.5f, FontStyle.Italic),
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleRight,
+                UseMnemonic = false,
+                Visible = false,
+                Size = new Size(165, 16)
             };
             _narrationLabel = new Label
             {
@@ -483,12 +613,111 @@ namespace FreefallWindows
                 Size = new Size(780, 32)
             };
             _narrationPanel.Controls.Add(_narrationStepTag);
+            _narrationPanel.Controls.Add(_clarifyStatusLabel);
             _narrationPanel.Controls.Add(_narrationLabel);
+
+            // =================================================================
+            // 3b. Inline Follow-Up / Clarify Bar (between narration & toolbar)
+            // =================================================================
+            _clarifyPanel = new Panel { Height = ClarifyBarHeight, Visible = false };
+            _clarifyPanel.Paint += OnClarifyPanelPaint;
+
+            _clarifyInputWrap = new Panel { Height = 28 };
+            _clarifyInputWrap.Paint += OnClarifyInputWrapPaint;
+            _clarifyInputWrap.Click += delegate { if (_clarifyInput != null) _clarifyInput.Focus(); };
+
+            _clarifyInput = new TextBox
+            {
+                BorderStyle = BorderStyle.None,
+                Font = new Font("Segoe UI", 8.8f),
+                Location = new Point(10, 6),
+                Size = new Size(340, 17),
+                Visible = false
+            };
+            _clarifyInput.HandleCreated += delegate
+            {
+                Win32.SetCueBanner(_clarifyInput.Handle, _clarifyPlaceholder != null ? _clarifyPlaceholder.Text : "");
+            };
+            _clarifyInput.TextChanged += delegate { UpdateClarifyPlaceholderVisibility(); };
+            _clarifyInput.GotFocus += delegate
+            {
+                UpdateClarifyPlaceholderVisibility();
+                _clarifyInputWrap.Invalidate();
+            };
+            _clarifyInput.LostFocus += delegate
+            {
+                UpdateClarifyPlaceholderVisibility();
+                _clarifyInputWrap.Invalidate();
+            };
+            _clarifyInput.KeyDown += OnClarifyInputKeyDown;
+
+            _clarifyPlaceholder = new Label
+            {
+                Text = "Ask about Step 1 (e.g. 'why 256?', 'where did 248 come from?')...",
+                Font = new Font("Segoe UI", 8.6f),
+                AutoSize = false,
+                AutoEllipsis = true,
+                UseMnemonic = false,
+                Cursor = Cursors.IBeam,
+                Location = new Point(10, 6),
+                Size = new Size(340, 17)
+            };
+            _clarifyPlaceholder.Click += delegate { FocusClarifyInput(); };
+            _clarifyInputWrap.Click += delegate { FocusClarifyInput(); };
+
+            _clarifyInputWrap.Controls.Add(_clarifyInput);
+            _clarifyInputWrap.Controls.Add(_clarifyPlaceholder);
+            _clarifyPlaceholder.BringToFront();
+
+            _clarifyAskBtn = MakeToolbarPill("Ask", 44, 28);
+            _clarifyAskBtn.Click += delegate { SubmitClarifyInput(); };
+            _toolTip.SetToolTip(_clarifyAskBtn, "Ask Updraft to clarify the current step (Enter)");
+
+            _clarifyMicBtn = MakeToolbarPill("", 30, 28);
+            _clarifyMicBtn.ShowMicIcon = true;
+            _clarifyMicBtn.MouseDown += delegate(object s, MouseEventArgs me)
+            {
+                if (me.Button != MouseButtons.Left || _clarifyBusy) return;
+                SetClarifyMicRecording(true);
+                var ev = ClarifyMicDown;
+                if (ev != null) { try { ev(); } catch { } }
+            };
+            _clarifyMicBtn.MouseUp += delegate(object s, MouseEventArgs me)
+            {
+                if (me.Button != MouseButtons.Left) return;
+                if (_clarifyMicRecording)
+                {
+                    SetClarifyMicRecording(false);
+                    var ev = ClarifyMicUp;
+                    if (ev != null) { try { ev(); } catch { } }
+                }
+            };
+            _toolTip.SetToolTip(_clarifyMicBtn, "Hold to talk and ask a follow-up question about this step");
+
+            _chipWhyBtn = MakeToolbarPill("Why?", 46, 26);
+            _chipWhyBtn.Click += delegate { SubmitClarifyQuestion("Explain why we do this step in more detail."); };
+            _toolTip.SetToolTip(_chipWhyBtn, "Ask why we do this step in more detail");
+
+            _chipSimplerBtn = MakeToolbarPill("Simpler", 56, 26);
+            _chipSimplerBtn.Click += delegate { SubmitClarifyQuestion("Break down this step slower and simpler."); };
+            _toolTip.SetToolTip(_chipSimplerBtn, "Break down this step slower and simpler");
+
+            _chipExampleBtn = MakeToolbarPill("Example", 60, 26);
+            _chipExampleBtn.Click += delegate { SubmitClarifyQuestion("Show a quick concrete example of this step."); };
+            _toolTip.SetToolTip(_chipExampleBtn, "Show a quick concrete example of this step");
+
+            _clarifyPanel.Controls.Add(_clarifyInputWrap);
+            _clarifyPanel.Controls.Add(_clarifyAskBtn);
+            _clarifyPanel.Controls.Add(_clarifyMicBtn);
+            _clarifyPanel.Controls.Add(_chipWhyBtn);
+            _clarifyPanel.Controls.Add(_chipSimplerBtn);
+            _clarifyPanel.Controls.Add(_chipExampleBtn);
 
             // =================================================================
             // 4. Compact Bottom Toolbar
             // =================================================================
             _toolbarPanel = new Panel { Height = ToolbarHeight };
+            _toolbarPanel.Paint += OnToolbarPanelPaint;
 
             _backBtn = MakeToolbarPill("\u25C0 Back", 62, 26);
             _backBtn.Click += delegate { StepBack(speakNarration: true); };
@@ -527,6 +756,10 @@ namespace FreefallWindows
             _allBtn = MakeToolbarPill("All", 36, 26);
             _allBtn.Click += delegate { ShowAllStepsInstant(); };
             _toolTip.SetToolTip(_allBtn, "Jump to final step with all strokes drawn");
+
+            _clarifyBtn = MakeToolbarPill("Clarify", 56, 26);
+            _clarifyBtn.Click += delegate { ToggleClarifyBar(true); };
+            _toolTip.SetToolTip(_clarifyBtn, "Ask a follow-up question about this step without losing upcoming steps (C or /)");
 
             _chalkBtn = MakeToolbarPill("Chalk", 52, 26);
             _chalkBtn.Click += delegate
@@ -576,6 +809,7 @@ namespace FreefallWindows
             _toolbarPanel.Controls.Add(_replayBtn);
             _toolbarPanel.Controls.Add(_nextBtn);
             _toolbarPanel.Controls.Add(_allBtn);
+            _toolbarPanel.Controls.Add(_clarifyBtn);
             _toolbarPanel.Controls.Add(_chalkBtn);
             _toolbarPanel.Controls.Add(_undoBtn);
             _toolbarPanel.Controls.Add(_clearMineBtn);
@@ -584,6 +818,7 @@ namespace FreefallWindows
             Controls.Add(_headerPanel);
             Controls.Add(_canvasPanel);
             Controls.Add(_narrationPanel);
+            Controls.Add(_clarifyPanel);
             Controls.Add(_toolbarPanel);
 
             // Seed empty Step 0 so UI controls always have valid state
@@ -752,6 +987,411 @@ namespace FreefallWindows
         }
 
         // =====================================================================
+        // Inline Clarify Bar & Non-Destructive Step Clarification API
+        // =====================================================================
+
+        public void SetClarifyBarVisible(bool visible, bool focusInput = true)
+        {
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action<bool, bool>(SetClarifyBarVisible), visible, focusInput); } catch { }
+                return;
+            }
+            if (_clarifyBarVisible == visible)
+            {
+                if (visible && focusInput && _clarifyInput != null && !_clarifyInput.IsDisposed)
+                {
+                    FocusClarifyInput();
+                }
+                return;
+            }
+            _clarifyBarVisible = visible;
+            _clarifyPanel.Visible = visible;
+            UpdateClarifyPlaceholderText();
+            ApplyBoardChromeColors();
+            LayoutSubControls();
+            _canvasPanel.Invalidate();
+            if (visible && focusInput && _clarifyInput != null && !_clarifyInput.IsDisposed)
+            {
+                FocusClarifyInput();
+            }
+            else if (!visible)
+            {
+                UpdateClarifyPlaceholderVisibility();
+                try { Focus(); } catch { }
+            }
+            else
+            {
+                UpdateClarifyPlaceholderVisibility();
+            }
+        }
+
+        public void ToggleClarifyBar(bool focusInput = true)
+        {
+            SetClarifyBarVisible(!_clarifyBarVisible, focusInput);
+        }
+
+        public void SetClarifyBusy(bool busy)
+        {
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action<bool>(SetClarifyBusy), busy); } catch { }
+                return;
+            }
+            _clarifyBusy = busy;
+            if (_clarifyStatusLabel != null && !_clarifyStatusLabel.IsDisposed)
+            {
+                if (busy)
+                {
+                    int stepNum = GetCurrentLessonStepNumber();
+                    _clarifyStatusLabel.Text = "Explaining Step " + stepNum.ToString(CultureInfo.InvariantCulture) + "...";
+                    _clarifyStatusLabel.Visible = true;
+                }
+                else
+                {
+                    _clarifyStatusLabel.Text = "";
+                    _clarifyStatusLabel.Visible = false;
+                }
+            }
+            if (_clarifyAskBtn != null && !_clarifyAskBtn.IsDisposed)
+            {
+                _clarifyAskBtn.Enabled = !busy;
+                _clarifyAskBtn.Text = busy ? "..." : "Ask";
+            }
+            if (_chipWhyBtn != null && !_chipWhyBtn.IsDisposed) _chipWhyBtn.Enabled = !busy;
+            if (_chipSimplerBtn != null && !_chipSimplerBtn.IsDisposed) _chipSimplerBtn.Enabled = !busy;
+            if (_chipExampleBtn != null && !_chipExampleBtn.IsDisposed) _chipExampleBtn.Enabled = !busy;
+            if (_clarifyMicBtn != null && !_clarifyMicBtn.IsDisposed) _clarifyMicBtn.Enabled = !busy;
+            if (_clarifyInput != null && !_clarifyInput.IsDisposed) _clarifyInput.Enabled = !busy;
+            LayoutSubControls();
+            _narrationPanel.Invalidate(true);
+        }
+
+        public void SetClarifyMicRecording(bool recording)
+        {
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action<bool>(SetClarifyMicRecording), recording); } catch { }
+                return;
+            }
+            _clarifyMicRecording = recording;
+            if (recording)
+            {
+                _micPulsePhase = 0.0;
+                if (!_micPulseTimer.Enabled) _micPulseTimer.Start();
+            }
+            else
+            {
+                _micPulseTimer.Stop();
+            }
+            ApplyClarifyMicStyle();
+        }
+
+        public void ArmClarificationInsert()
+        {
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action(ArmClarificationInsert)); } catch { }
+                return;
+            }
+            _awaitingClarification = true;
+            _clarificationInserted = false;
+            _clarificationParentStepNum = GetCurrentLessonStepNumber();
+            _clarificationInsertIndex = Math.Max(0, Math.Min(_steps.Count, _currentStepIndex + 1));
+            _sessionActive = true;
+            RefreshCachedStepContext();
+        }
+
+        public void DisarmClarificationInsert()
+        {
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action(DisarmClarificationInsert)); } catch { }
+                return;
+            }
+            _awaitingClarification = false;
+            _clarificationInserted = false;
+            _clarificationInsertIndex = -1;
+            if (_clarifyBusy) SetClarifyBusy(false);
+            RefreshCachedStepContext();
+        }
+
+        public void InsertClarification(string title, string narration, bool startsFreshPage)
+        {
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action<string, string, bool>(InsertClarification), title, narration, startsFreshPage); } catch { }
+                return;
+            }
+            int parentNum = _awaitingClarification ? _clarificationParentStepNum : GetCurrentLessonStepNumber();
+            int insertAt = (_awaitingClarification && !_clarificationInserted)
+                ? Math.Max(0, Math.Min(_steps.Count, _clarificationInsertIndex))
+                : (_clarificationInserted && _clarificationInsertIndex >= 0
+                    ? Math.Max(0, Math.Min(_steps.Count, _clarificationInsertIndex + 1))
+                    : Math.Max(0, Math.Min(_steps.Count, _currentStepIndex + 1)));
+
+            var step = new BoardStep
+            {
+                IsClarification = true,
+                StartsFreshPage = startsFreshPage,
+                ParentLessonStepNumber = parentNum,
+                ClarificationTitle = (title ?? "").Trim(),
+                StepBadgeLabel = "CLARIFICATION \u00B7 STEP " + parentNum.ToString(CultureInfo.InvariantCulture),
+                Narration = (narration ?? "").Trim()
+            };
+            bool wasFirst = !_clarificationInserted;
+            _steps.Insert(insertAt, step);
+            _clarificationParentStepNum = parentNum;
+            _clarificationInsertIndex = insertAt;
+            _clarificationInserted = true;
+            _awaitingClarification = true;
+            _showAllMode = false;
+            _sessionActive = true;
+            if (wasFirst)
+            {
+                _currentStepIndex = insertAt;
+            }
+            if (_clarifyBusy) SetClarifyBusy(false);
+            UpdateStepControls();
+            _canvasPanel.Invalidate();
+        }
+
+        public void AddClarificationNarration(string text, out bool isCurrentStep)
+        {
+            isCurrentStep = false;
+            if (string.IsNullOrWhiteSpace(text)) return;
+            string trimmed = text.Trim();
+
+            if (!_clarificationInserted)
+            {
+                int parentNum = _clarificationParentStepNum > 0 ? _clarificationParentStepNum : GetCurrentLessonStepNumber();
+                int insertAt = (_clarificationInsertIndex >= 0 && _clarificationInsertIndex <= _steps.Count)
+                    ? _clarificationInsertIndex
+                    : Math.Max(0, Math.Min(_steps.Count, _currentStepIndex + 1));
+
+                var step = new BoardStep
+                {
+                    IsClarification = true,
+                    StartsFreshPage = false, // Say-only clarification keeps Step k's diagram visible!
+                    ParentLessonStepNumber = parentNum,
+                    StepBadgeLabel = "CLARIFICATION \u00B7 STEP " + parentNum.ToString(CultureInfo.InvariantCulture),
+                    Narration = trimmed
+                };
+                _steps.Insert(insertAt, step);
+                _clarificationParentStepNum = parentNum;
+                _clarificationInsertIndex = insertAt;
+                _clarificationInserted = true;
+                _showAllMode = false;
+                _currentStepIndex = insertAt;
+                isCurrentStep = true;
+            }
+            else
+            {
+                int idx = Math.Max(0, Math.Min(_steps.Count - 1, _clarificationInsertIndex));
+                BoardStep curClar = _steps[idx];
+                if (string.IsNullOrWhiteSpace(curClar.Narration))
+                {
+                    curClar.Narration = trimmed;
+                    isCurrentStep = (_currentStepIndex == idx);
+                }
+                else
+                {
+                    int nextAt = Math.Min(_steps.Count, idx + 1);
+                    int parentNum = curClar.ParentLessonStepNumber > 0 ? curClar.ParentLessonStepNumber : _clarificationParentStepNum;
+                    var nextStep = new BoardStep
+                    {
+                        IsClarification = true,
+                        StartsFreshPage = false,
+                        ParentLessonStepNumber = parentNum,
+                        ClarificationTitle = curClar.ClarificationTitle ?? "",
+                        StepBadgeLabel = "CLARIFICATION \u00B7 STEP " + parentNum.ToString(CultureInfo.InvariantCulture),
+                        Narration = trimmed
+                    };
+                    _steps.Insert(nextAt, nextStep);
+                    _clarificationInsertIndex = nextAt;
+                    isCurrentStep = false;
+                }
+            }
+
+            if (_clarifyBusy) SetClarifyBusy(false);
+            UpdateStepControls();
+            _canvasPanel.Invalidate();
+        }
+
+        public BoardStepContext GetActiveStepContext(bool clarifying)
+        {
+            lock (_contextLock)
+            {
+                if (_cachedContext == null)
+                {
+                    return new BoardStepContext
+                    {
+                        Active = false,
+                        Kind = "board",
+                        Title = _lessonTitle ?? "Updraft Board",
+                        StepIndex = 1,
+                        StepTotal = 1,
+                        StepNarration = "",
+                        StepDrawings = new List<string>(),
+                        Clarifying = clarifying
+                    };
+                }
+                return new BoardStepContext
+                {
+                    Active = _cachedContext.Active,
+                    Kind = "board",
+                    Title = _cachedContext.Title,
+                    StepIndex = _cachedContext.StepIndex,
+                    StepTotal = _cachedContext.StepTotal,
+                    StepNarration = _cachedContext.StepNarration,
+                    StepDrawings = new List<string>(_cachedContext.StepDrawings),
+                    Clarifying = clarifying
+                };
+            }
+        }
+
+        private void RefreshCachedStepContext()
+        {
+            var drawings = new List<string>();
+            List<int> vis = GetVisibleStepIndices(_currentStepIndex);
+            for (int v = 0; v < vis.Count && drawings.Count < 24; v++)
+            {
+                List<ChalkStroke> strokes = _steps[vis[v]].Strokes;
+                for (int i = 0; i < strokes.Count && drawings.Count < 24; i++)
+                {
+                    string desc = DescribeCommandForContext(strokes[i].Cmd);
+                    if (!string.IsNullOrEmpty(desc)) drawings.Add(desc);
+                }
+            }
+            var snap = new BoardStepContext
+            {
+                Active = Visible && HasLessonContent(),
+                Kind = "board",
+                Title = _lessonTitle ?? "Updraft Board",
+                StepIndex = GetCurrentLessonStepNumber(),
+                StepTotal = GetLessonStepTotal(),
+                StepNarration = CurrentNarration,
+                StepDrawings = drawings,
+                Clarifying = _awaitingClarification
+            };
+            lock (_contextLock)
+            {
+                _cachedContext = snap;
+            }
+        }
+
+        private static string DescribeCommandForContext(WhiteboardCommand cmd)
+        {
+            if (cmd == null) return "";
+            string verb = (cmd.Verb ?? "").Trim().ToLowerInvariant();
+            string txt = (cmd.Text ?? "").Replace("\r", " ").Replace("\n", " / ").Trim();
+            if (!string.IsNullOrEmpty(txt))
+            {
+                if (txt.Length > 96) txt = txt.Substring(0, 95) + "\u2026";
+                return verb + ": " + txt;
+            }
+            return verb;
+        }
+
+        private int GetLessonStepTotal()
+        {
+            int count = 0;
+            for (int i = 0; i < _steps.Count; i++)
+            {
+                if (!_steps[i].IsClarification) count++;
+            }
+            return Math.Max(1, count);
+        }
+
+        private int GetLessonStepNumber(int idx)
+        {
+            if (_steps.Count == 0) return 1;
+            int clamped = Math.Max(0, Math.Min(idx, _steps.Count - 1));
+            if (_steps[clamped].IsClarification)
+            {
+                if (_steps[clamped].ParentLessonStepNumber > 0) return _steps[clamped].ParentLessonStepNumber;
+            }
+            int count = 0;
+            for (int i = 0; i <= clamped; i++)
+            {
+                if (!_steps[i].IsClarification) count++;
+            }
+            return Math.Max(1, count);
+        }
+
+        private int GetCurrentLessonStepNumber()
+        {
+            return GetLessonStepNumber(_currentStepIndex);
+        }
+
+        private void FocusClarifyInput()
+        {
+            if (_clarifyInput == null || _clarifyInput.IsDisposed) return;
+            _clarifyInput.Visible = true;
+            if (_clarifyPlaceholder != null) _clarifyPlaceholder.Visible = false;
+            try { _clarifyInput.Focus(); } catch { }
+            _clarifyInputWrap.Invalidate();
+        }
+
+        private void UpdateClarifyPlaceholderVisibility()
+        {
+            if (_clarifyPlaceholder == null || _clarifyInput == null) return;
+            bool showPlaceholder = string.IsNullOrEmpty(_clarifyInput.Text) && !_clarifyInput.Focused;
+            _clarifyPlaceholder.Visible = showPlaceholder;
+            _clarifyInput.Visible = !showPlaceholder;
+        }
+
+        private void UpdateClarifyPlaceholderText()
+        {
+            if (_clarifyPlaceholder == null) return;
+            int stepNum = GetCurrentLessonStepNumber();
+            string ph = "Ask about Step " + stepNum.ToString(CultureInfo.InvariantCulture) + " (e.g. 'why 256?', 'where did 248 come from?')...";
+            _clarifyPlaceholder.Text = ph;
+            if (_clarifyInput != null && _clarifyInput.IsHandleCreated)
+            {
+                Win32.SetCueBanner(_clarifyInput.Handle, ph);
+            }
+        }
+
+        private void SubmitClarifyInput()
+        {
+            if (_clarifyInput == null || _clarifyBusy) return;
+            string q = (_clarifyInput.Text ?? "").Trim();
+            if (string.IsNullOrEmpty(q)) return;
+            _clarifyInput.Clear();
+            UpdateClarifyPlaceholderVisibility();
+            SubmitClarifyQuestion(q);
+        }
+
+        private void SubmitClarifyQuestion(string question)
+        {
+            if (_clarifyBusy || string.IsNullOrWhiteSpace(question)) return;
+            string trimmed = question.Trim();
+            SetClarifyBusy(true);
+            var ev = ClarifySubmitted;
+            if (ev != null)
+            {
+                try { ev(trimmed); } catch { }
+            }
+        }
+
+        private void OnClarifyInputKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                SubmitClarifyInput();
+            }
+            else if (e.KeyCode == Keys.Escape)
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                SetClarifyBarVisible(false, false);
+            }
+        }
+
+        // =====================================================================
         // Protocol / AI Lesson Execution API
         // =====================================================================
 
@@ -767,6 +1407,10 @@ namespace FreefallWindows
             string verb = cmd.Verb.Trim().ToLowerInvariant();
             if (verb == "wb_open")
             {
+                _awaitingClarification = false;
+                _clarificationInserted = false;
+                _clarificationInsertIndex = -1;
+                if (_clarifyBusy) SetClarifyBusy(false);
                 _lessonTitle = string.IsNullOrWhiteSpace(cmd.Text) ? "Updraft Board" : cmd.Text.Trim();
                 _titleLabel.Text = _lessonTitle;
                 Text = "Updraft Board \u2014 " + _lessonTitle;
@@ -785,8 +1429,47 @@ namespace FreefallWindows
                 return;
             }
 
+            if (verb == "wb_clarify")
+            {
+                if (!_awaitingClarification && !_clarificationInserted)
+                {
+                    ArmClarificationInsert();
+                }
+                InsertClarification(cmd.Text, "", startsFreshPage: true);
+                if (!Visible)
+                {
+                    ClampToWorkingArea();
+                    Show();
+                    BringToFront();
+                }
+                return;
+            }
+
             if (verb == "wb_clear")
             {
+                if (_awaitingClarification || _clarificationInserted)
+                {
+                    if (!_clarificationInserted)
+                    {
+                        InsertClarification("", "", startsFreshPage: true);
+                    }
+                    else
+                    {
+                        int cIdx = Math.Max(0, Math.Min(_steps.Count - 1, _clarificationInsertIndex));
+                        if (_steps[cIdx].Strokes.Count == 0)
+                        {
+                            _steps[cIdx].StartsFreshPage = true;
+                        }
+                        else
+                        {
+                            InsertClarification(_steps[cIdx].ClarificationTitle, "", startsFreshPage: true);
+                        }
+                    }
+                    UpdateStepControls();
+                    _canvasPanel.Invalidate();
+                    return;
+                }
+
                 if (_steps.Count == 0 ||
                     (_steps.Count == 1 && _steps[0].Strokes.Count == 0 && string.IsNullOrWhiteSpace(_steps[0].Narration)))
                 {
@@ -832,7 +1515,26 @@ namespace FreefallWindows
                 _currentStepIndex = 0;
             }
 
-            int targetStepIdx = _steps.Count - 1;
+            int targetStepIdx;
+            if (_awaitingClarification || _clarificationInserted)
+            {
+                if (!_clarificationInserted)
+                {
+                    InsertClarification("", "", startsFreshPage: true);
+                }
+                targetStepIdx = Math.Max(0, Math.Min(_steps.Count - 1, _clarificationInsertIndex));
+                // First wb_* stroke arriving on a clarification sub-step starts a clean mini-diagram page
+                if (_steps[targetStepIdx].Strokes.Count == 0 &&
+                    (targetStepIdx == 0 || !_steps[targetStepIdx - 1].IsClarification))
+                {
+                    _steps[targetStepIdx].StartsFreshPage = true;
+                }
+            }
+            else
+            {
+                targetStepIdx = _steps.Count - 1;
+            }
+
             BoardStep activeStep = _steps[targetStepIdx];
             bool drawingOnVisibleStep = (targetStepIdx == _currentStepIndex);
             double now = _animClock.Elapsed.TotalSeconds;
@@ -894,6 +1596,12 @@ namespace FreefallWindows
             }
             if (!_sessionActive && !Visible) return;
 
+            if (_awaitingClarification || _clarificationInserted)
+            {
+                AddClarificationNarration(text, out isCurrentStep);
+                return;
+            }
+
             string trimmed = text.Trim();
             if (_steps.Count == 0)
             {
@@ -941,18 +1649,56 @@ namespace FreefallWindows
             return false;
         }
 
-        private int ComputePageStart(int stepIdx)
+        private List<int> GetVisibleStepIndices(int stepIdx)
         {
-            if (_steps.Count == 0) return 0;
+            var result = new List<int>();
+            if (_steps.Count == 0) return result;
             int clamped = Math.Max(0, Math.Min(stepIdx, _steps.Count - 1));
+            BoardStep target = _steps[clamped];
+
+            if (target.IsClarification)
+            {
+                int firstClar = clamped;
+                while (firstClar > 0 && !_steps[firstClar].StartsFreshPage && _steps[firstClar - 1].IsClarification)
+                {
+                    firstClar--;
+                }
+                if (_steps[firstClar].StartsFreshPage)
+                {
+                    for (int i = firstClar; i <= clamped; i++) result.Add(i);
+                    return result;
+                }
+                int parentIdx = firstClar - 1;
+                while (parentIdx >= 0 && _steps[parentIdx].IsClarification) parentIdx--;
+                if (parentIdx >= 0)
+                {
+                    result.AddRange(GetVisibleStepIndices(parentIdx));
+                }
+                for (int i = firstClar; i <= clamped; i++) result.Add(i);
+                return result;
+            }
+
+            int start = 0;
             for (int i = clamped; i >= 0; i--)
             {
+                if (_steps[i].IsClarification) continue;
                 if (_steps[i].StartsFreshPage)
                 {
-                    return i;
+                    start = i;
+                    break;
                 }
             }
-            return 0;
+            for (int i = start; i <= clamped; i++)
+            {
+                if (!_steps[i].IsClarification) result.Add(i);
+            }
+            return result;
+        }
+
+        private int ComputePageStart(int stepIdx)
+        {
+            List<int> vis = GetVisibleStepIndices(stepIdx);
+            return vis.Count > 0 ? vis[0] : 0;
         }
 
         public void StepBack(bool speakNarration = false)
@@ -1421,11 +2167,12 @@ namespace FreefallWindows
                 g.DrawRectangle(framePen, vp.Left, vp.Top, vp.Width, vp.Height);
             }
 
-            // Render cumulative steps for the active page: pageStart .. _currentStepIndex
+            // Render cumulative steps for the active page (skipping unrelated clarification sub-pages)
             int maxStep = Math.Min(_currentStepIndex, _steps.Count - 1);
-            int pageStart = ComputePageStart(maxStep);
-            for (int s = pageStart; s <= maxStep; s++)
+            List<int> visSteps = GetVisibleStepIndices(maxStep);
+            for (int vi = 0; vi < visSteps.Count; vi++)
             {
+                int s = visSteps[vi];
                 List<ChalkStroke> list = _steps[s].Strokes;
                 bool isCurrent = (s == maxStep);
                 for (int i = 0; i < list.Count; i++)
@@ -1946,16 +2693,36 @@ namespace FreefallWindows
             _narrationPanel.BackColor = narr;
             _narrationStepTag.BackColor = narr;
             _narrationStepTag.ForeColor = cyan;
+            _clarifyStatusLabel.BackColor = narr;
+            _clarifyStatusLabel.ForeColor = cyan;
             _narrationLabel.BackColor = narr;
             _narrationLabel.ForeColor = ink;
+
+            Color clarifyBg = _darkBoard ? Color.FromArgb(255, 0x10, 0x16, 0x22) : Color.FromArgb(255, 0xEC, 0xF2, 0xFA);
+            Color inputBg = _darkBoard ? Color.FromArgb(255, 0x18, 0x1F, 0x2E) : Color.FromArgb(255, 0xFF, 0xFF, 0xFF);
+            _clarifyPanel.BackColor = clarifyBg;
+            _clarifyInputWrap.BackColor = inputBg;
+            _clarifyInput.BackColor = inputBg;
+            _clarifyInput.ForeColor = ink;
+            _clarifyPlaceholder.BackColor = inputBg;
+            _clarifyPlaceholder.ForeColor = ink2;
+
+            Color skyFill = Color.FromArgb(_darkBoard ? 44 : 26, cyan);
+            Color skyTxt = _darkBoard ? cyan : Color.FromArgb(255, 0x03, 0x69, 0xA1);
+            StylePill(_clarifyAskBtn, _darkBoard ? Color.FromArgb(255, 0x02, 0x84, 0xC7) : Color.FromArgb(255, 0x02, 0x84, 0xC7), Color.White, cyan);
+            ApplyClarifyMicStyle();
+            StylePill(_chipWhyBtn, skyFill, skyTxt, Color.FromArgb(130, cyan));
+            StylePill(_chipSimplerBtn, skyFill, skyTxt, Color.FromArgb(130, cyan));
+            StylePill(_chipExampleBtn, skyFill, skyTxt, Color.FromArgb(130, cyan));
 
             _toolbarPanel.BackColor = chrome;
             StylePill(_backBtn, pillFill, ink, border);
             _stepCountLabel.BackColor = chrome;
-            _stepCountLabel.ForeColor = ink2;
+            _stepCountLabel.ForeColor = IsCurrentStepClarification ? cyan : ink2;
             StylePill(_replayBtn, pillFill, ink, border);
             UpdateNextButtonStyle();
             StylePill(_allBtn, pillFill, ink2, border);
+            StylePill(_clarifyBtn, _clarifyBarVisible ? Color.FromArgb(_darkBoard ? 68 : 42, cyan) : skyFill, skyTxt, _clarifyBarVisible ? cyan : Color.FromArgb(135, cyan));
 
             Color activeChalk = ResolveChalkColor(_userChalkColor, _darkBoard);
             StylePill(_chalkBtn, _chalkPenEnabled ? Color.FromArgb(_darkBoard ? 42 : 26, activeChalk) : pillFill, _chalkPenEnabled ? activeChalk : ink2, _chalkPenEnabled ? activeChalk : border);
@@ -1972,6 +2739,89 @@ namespace FreefallWindows
                 Win32.SetCaptureVisibility(Handle, _visibleToAi);
             }
             Invalidate(true);
+        }
+
+        private void ApplyClarifyMicStyle()
+        {
+            if (_clarifyMicBtn == null || _clarifyMicBtn.IsDisposed) return;
+            Color canopy = Color.FromArgb(255, 0xFF, 0x62, 0x33);
+            if (_clarifyMicRecording)
+            {
+                double pulse = 0.5 + 0.5 * Math.Sin(_micPulsePhase);
+                int r = 255;
+                int g = (int)Math.Round(78 + pulse * 44);
+                int b = (int)Math.Round(36 + pulse * 40);
+                Color pulseFill = Color.FromArgb(255, r, g, b);
+                Color pulseBorder = Color.FromArgb(255, 255, (int)Math.Round(135 + pulse * 60), (int)Math.Round(94 + pulse * 60));
+                StylePill(_clarifyMicBtn, pulseFill, Color.White, pulseBorder);
+            }
+            else
+            {
+                StylePill(_clarifyMicBtn, Color.FromArgb(_darkBoard ? 36 : 22, canopy), canopy, Color.FromArgb(135, canopy));
+            }
+        }
+
+        private void OnNarrationPanelPaint(object sender, PaintEventArgs e)
+        {
+            using (var pen = new Pen(ChromeBorderColor, 1f))
+            {
+                e.Graphics.DrawLine(pen, 0, 0, _narrationPanel.Width, 0);
+            }
+            if (IsCurrentStepClarification)
+            {
+                Color cyan = ResolveChalkColor("cyan", _darkBoard);
+                using (var br = new SolidBrush(cyan))
+                {
+                    e.Graphics.FillRectangle(br, 0, 1, 3, _narrationPanel.Height - 1);
+                }
+            }
+        }
+
+        private void OnClarifyPanelPaint(object sender, PaintEventArgs e)
+        {
+            Color cyan = ResolveChalkColor("cyan", _darkBoard);
+            using (var pen = new Pen(Color.FromArgb(_darkBoard ? 85 : 95, cyan), 1f))
+            {
+                e.Graphics.DrawLine(pen, 0, 0, _clarifyPanel.Width, 0);
+            }
+        }
+
+        private void OnClarifyInputWrapPaint(object sender, PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            Color parentBg = _clarifyPanel != null ? _clarifyPanel.BackColor : ChromeBgColor;
+            g.Clear(parentBg);
+            bool focused = (_clarifyInput != null && _clarifyInput.Focused);
+            Color cyan = ResolveChalkColor("cyan", _darkBoard);
+            Color borderCol = focused ? cyan : ChromeBorderColor;
+            RectangleF r = new RectangleF(0.5f, 0.5f, _clarifyInputWrap.Width - 1.5f, _clarifyInputWrap.Height - 1.5f);
+            using (var path = new GraphicsPath())
+            {
+                float d = 14f;
+                path.AddArc(r.Left, r.Top, d, d, 180f, 90f);
+                path.AddArc(r.Right - d, r.Top, d, d, 270f, 90f);
+                path.AddArc(r.Right - d, r.Bottom - d, d, d, 0f, 90f);
+                path.AddArc(r.Left, r.Bottom - d, d, d, 90f, 90f);
+                path.CloseFigure();
+                using (var br = new SolidBrush(_clarifyInputWrap.BackColor))
+                {
+                    g.FillPath(br, path);
+                }
+                using (var pen = new Pen(borderCol, focused ? 1.3f : 1.0f))
+                {
+                    g.DrawPath(pen, path);
+                }
+            }
+        }
+
+        private void OnToolbarPanelPaint(object sender, PaintEventArgs e)
+        {
+            using (var pen = new Pen(ChromeBorderColor, 1f))
+            {
+                e.Graphics.DrawLine(pen, 0, 0, _toolbarPanel.Width, 0);
+            }
         }
 
         private void StylePill(BoardPillButton btn, Color fill, Color text, Color border)
@@ -2005,14 +2855,36 @@ namespace FreefallWindows
             _titleLabel.Location = new Point(titleLeft, 9);
             _titleLabel.Size = new Size(Math.Max(80, _aiSeeBtn.Left - titleLeft - 10), 20);
 
+            int clarifyH = _clarifyBarVisible ? ClarifyBarHeight : 0;
             int canvasTop = HeaderHeight + 1;
-            int canvasH = Math.Max(120, h - HeaderHeight - NarrationHeight - ToolbarHeight - 2);
+            int canvasH = Math.Max(110, h - HeaderHeight - NarrationHeight - clarifyH - ToolbarHeight - 2);
             _canvasPanel.Bounds = new Rectangle(1, canvasTop, w - 2, canvasH);
 
             _narrationPanel.Bounds = new Rectangle(1, _canvasPanel.Bottom, w - 2, NarrationHeight);
             _narrationLabel.Size = new Size(Math.Max(100, _narrationPanel.Width - 28), 32);
+            _clarifyStatusLabel.Location = new Point(Math.Max(160, _narrationPanel.Width - _clarifyStatusLabel.Width - 14), 6);
 
-            _toolbarPanel.Bounds = new Rectangle(1, _narrationPanel.Bottom, w - 2, ToolbarHeight);
+            int toolbarTop = _narrationPanel.Bottom;
+            if (_clarifyBarVisible)
+            {
+                _clarifyPanel.Bounds = new Rectangle(1, _narrationPanel.Bottom, w - 2, ClarifyBarHeight);
+                int cy = 8;
+                int crx = _clarifyPanel.Width - 10;
+                _chipExampleBtn.Location = new Point(crx - _chipExampleBtn.Width, cy + 1); crx = _chipExampleBtn.Left - 4;
+                _chipSimplerBtn.Location = new Point(crx - _chipSimplerBtn.Width, cy + 1); crx = _chipSimplerBtn.Left - 4;
+                _chipWhyBtn.Location = new Point(crx - _chipWhyBtn.Width, cy + 1); crx = _chipWhyBtn.Left - 8;
+                _clarifyMicBtn.Location = new Point(crx - _clarifyMicBtn.Width, cy); crx = _clarifyMicBtn.Left - 5;
+                _clarifyAskBtn.Location = new Point(crx - _clarifyAskBtn.Width, cy); crx = _clarifyAskBtn.Left - 6;
+
+                int inputW = Math.Max(140, crx - 12);
+                _clarifyInputWrap.Bounds = new Rectangle(12, cy, inputW, 28);
+                int innerW = Math.Max(80, inputW - 18);
+                _clarifyInput.Bounds = new Rectangle(9, 6, innerW, 17);
+                _clarifyPlaceholder.Bounds = new Rectangle(9, 6, innerW, 17);
+                toolbarTop = _clarifyPanel.Bottom;
+            }
+
+            _toolbarPanel.Bounds = new Rectangle(1, toolbarTop, w - 2, ToolbarHeight);
 
             int ty = 9;
             int lx = 10;
@@ -2020,7 +2892,8 @@ namespace FreefallWindows
             _stepCountLabel.Location = new Point(lx, ty); lx = _stepCountLabel.Right + 4;
             _replayBtn.Location = new Point(lx, ty); lx = _replayBtn.Right + 4;
             _nextBtn.Location = new Point(lx, ty); lx = _nextBtn.Right + 4;
-            _allBtn.Location = new Point(lx, ty); lx = _allBtn.Right + 10;
+            _allBtn.Location = new Point(lx, ty); lx = _allBtn.Right + 6;
+            _clarifyBtn.Location = new Point(lx, ty); lx = _clarifyBtn.Right + 8;
 
             int rx = _toolbarPanel.Width - 10;
             _copyPngBtn.Location = new Point(rx - _copyPngBtn.Width, ty); rx = _copyPngBtn.Left - 6;
@@ -2054,13 +2927,26 @@ namespace FreefallWindows
             int cur = Math.Max(0, Math.Min(_currentStepIndex, total - 1));
             bool hasMore = (cur + 1 < total);
             bool hasLesson = HasLessonContent();
+            int prevW = _nextBtn.Width;
 
             if (hasMore)
             {
                 // Prominent Canopy Orange (#FF6233) CTA when more teaching steps are queued!
                 Color canopy = Color.FromArgb(255, 0xFF, 0x62, 0x33);
                 Color canopyBorder = Color.FromArgb(255, 0xFF, 0x85, 0x5E);
-                _nextBtn.Text = "Next \u25B6";
+                bool curIsClar = _steps.Count > 0 && _steps[cur].IsClarification;
+                bool nextIsMain = _steps.Count > cur + 1 && !_steps[cur + 1].IsClarification;
+                if (curIsClar && nextIsMain)
+                {
+                    int resumeNum = GetLessonStepNumber(cur + 1);
+                    _nextBtn.Text = "Resume Step " + resumeNum.ToString(CultureInfo.InvariantCulture) + " \u25B6";
+                    _nextBtn.Width = 108;
+                }
+                else
+                {
+                    _nextBtn.Text = "Next \u25B6";
+                    _nextBtn.Width = 66;
+                }
                 _nextBtn.Enabled = true;
                 StylePill(_nextBtn, canopy, Color.White, canopyBorder);
             }
@@ -2071,6 +2957,7 @@ namespace FreefallWindows
                 Color fill = _darkBoard ? Color.FromArgb(46, green) : Color.FromArgb(28, green);
                 Color txt = _darkBoard ? green : Color.FromArgb(255, 0x15, 0x80, 0x3D);
                 _nextBtn.Text = "Done \u2713";
+                _nextBtn.Width = 66;
                 _nextBtn.Enabled = true;
                 StylePill(_nextBtn, fill, txt, green);
             }
@@ -2078,8 +2965,14 @@ namespace FreefallWindows
             {
                 Color cyan = ResolveChalkColor("cyan", _darkBoard);
                 _nextBtn.Text = "Next \u25B6";
+                _nextBtn.Width = 66;
                 _nextBtn.Enabled = false;
                 StylePill(_nextBtn, Color.FromArgb(_darkBoard ? 36 : 24, cyan), _darkBoard ? cyan : Color.FromArgb(255, 0x03, 0x69, 0xA1), cyan);
+            }
+
+            if (_nextBtn.Width != prevW)
+            {
+                LayoutSubControls();
             }
         }
 
@@ -2087,30 +2980,62 @@ namespace FreefallWindows
         {
             int total = Math.Max(1, _steps.Count);
             int cur = Math.Max(0, Math.Min(_currentStepIndex, total - 1));
-            _stepCountLabel.Text = "Step " + (cur + 1).ToString(CultureInfo.InvariantCulture) + " / " + total.ToString(CultureInfo.InvariantCulture);
+            BoardStep curStep = (_steps.Count > 0 && cur < _steps.Count) ? _steps[cur] : null;
+            bool isClar = curStep != null && curStep.IsClarification;
+            int lessonTotal = GetLessonStepTotal();
+            int lessonNum = GetLessonStepNumber(cur);
+            Color cyan = ResolveChalkColor("cyan", _darkBoard);
+
+            if (isClar)
+            {
+                _stepCountLabel.Text = "Clarify " + lessonNum.ToString(CultureInfo.InvariantCulture);
+                _stepCountLabel.ForeColor = cyan;
+            }
+            else
+            {
+                _stepCountLabel.Text = "Step " + lessonNum.ToString(CultureInfo.InvariantCulture) + " / " + lessonTotal.ToString(CultureInfo.InvariantCulture);
+                _stepCountLabel.ForeColor = SecondaryInkColor;
+            }
 
             _backBtn.Enabled = (cur > 0);
             UpdateNextButtonStyle();
             _undoBtn.Enabled = (_userStrokes.Count > 0);
             _clearMineBtn.Enabled = (_userStrokes.Count > 0);
 
-            string narr = (_steps.Count > 0 && cur < _steps.Count) ? (_steps[cur].Narration ?? "").Trim() : "";
+            string narr = curStep != null ? (curStep.Narration ?? "").Trim() : "";
             bool hasLesson = HasLessonContent();
-            if (!string.IsNullOrEmpty(narr))
+            if (isClar)
             {
-                _narrationStepTag.Text = "UPDRAFT TUTOR \u00B7 STEP " + (cur + 1).ToString(CultureInfo.InvariantCulture) + " OF " + total.ToString(CultureInfo.InvariantCulture);
+                string badge = !string.IsNullOrWhiteSpace(curStep.StepBadgeLabel)
+                    ? curStep.StepBadgeLabel
+                    : ("CLARIFICATION \u00B7 STEP " + lessonNum.ToString(CultureInfo.InvariantCulture));
+                string title = (curStep.ClarificationTitle ?? "").Trim();
+                _narrationStepTag.Text = string.IsNullOrEmpty(title) ? badge : (badge + " \u2014 " + title);
+                _narrationStepTag.ForeColor = cyan;
+                _narrationLabel.Text = !string.IsNullOrEmpty(narr) ? narr : (!string.IsNullOrEmpty(title) ? title : _lessonTitle);
+            }
+            else if (!string.IsNullOrEmpty(narr))
+            {
+                _narrationStepTag.Text = "UPDRAFT TUTOR \u00B7 STEP " + lessonNum.ToString(CultureInfo.InvariantCulture) + " OF " + lessonTotal.ToString(CultureInfo.InvariantCulture);
+                _narrationStepTag.ForeColor = cyan;
                 _narrationLabel.Text = narr;
             }
             else if (hasLesson)
             {
-                _narrationStepTag.Text = "UPDRAFT TUTOR \u00B7 STEP " + (cur + 1).ToString(CultureInfo.InvariantCulture) + " OF " + total.ToString(CultureInfo.InvariantCulture);
+                _narrationStepTag.Text = "UPDRAFT TUTOR \u00B7 STEP " + lessonNum.ToString(CultureInfo.InvariantCulture) + " OF " + lessonTotal.ToString(CultureInfo.InvariantCulture);
+                _narrationStepTag.ForeColor = cyan;
                 _narrationLabel.Text = _lessonTitle;
             }
             else
             {
                 _narrationStepTag.Text = "UPDRAFT TUTOR";
+                _narrationStepTag.ForeColor = cyan;
                 _narrationLabel.Text = "Ask Updraft to break down any problem step by step, or sketch on the board with chalk.";
             }
+
+            UpdateClarifyPlaceholderText();
+            RefreshCachedStepContext();
+            _narrationPanel.Invalidate();
         }
 
         private void PositionDefaultOnWorkingArea()
@@ -2167,10 +3092,41 @@ namespace FreefallWindows
 
         private void OnFormKeyDown(object sender, KeyEventArgs e)
         {
+            bool typingInClarify = (_clarifyInput != null && _clarifyInput.Focused);
+            if (typingInClarify)
+            {
+                if (e.KeyCode == Keys.Escape)
+                {
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                    SetClarifyBarVisible(false, false);
+                }
+                else if (e.KeyCode == Keys.Enter)
+                {
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                    SubmitClarifyInput();
+                }
+                return;
+            }
+
             if (e.KeyCode == Keys.Escape)
             {
                 e.Handled = true;
-                Hide();
+                if (_clarifyBarVisible)
+                {
+                    SetClarifyBarVisible(false, false);
+                }
+                else
+                {
+                    Hide();
+                }
+            }
+            else if ((e.KeyCode == Keys.OemQuestion || e.KeyCode == Keys.Divide || e.KeyCode == Keys.C) && !e.Control && !e.Alt && !e.Shift)
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                ToggleClarifyBar(true);
             }
             else if (e.KeyCode == Keys.Left)
             {
@@ -2213,7 +3169,10 @@ namespace FreefallWindows
             else
             {
                 _animTimer.Stop();
+                _micPulseTimer.Stop();
+                _clarifyMicRecording = false;
             }
+            RefreshCachedStepContext();
             var ev = VisibilityChanged;
             if (ev != null)
             {
@@ -2262,6 +3221,7 @@ namespace FreefallWindows
             {
                 try { _animTimer.Stop(); _animTimer.Dispose(); } catch { }
                 try { _copiedTimer.Stop(); _copiedTimer.Dispose(); } catch { }
+                try { _micPulseTimer.Stop(); _micPulseTimer.Dispose(); } catch { }
                 try { _toolTip.Dispose(); } catch { }
             }
             base.Dispose(disposing);

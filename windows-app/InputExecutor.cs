@@ -256,7 +256,7 @@ namespace FreefallWindows
         private static readonly HashSet<string> GuideAllowedVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "say", "done", "note", "task", "wait", "inspect", "switch_display", "point", "circle", "arrow", "highlight", "clear",
-            "wb_open", "wb_clear", "wb_text", "wb_ellipse", "wb_box", "wb_arrow", "wb_line", "wb_plot"
+            "wb_open", "wb_clear", "wb_clarify", "wb_text", "wb_ellipse", "wb_box", "wb_arrow", "wb_line", "wb_plot"
         };
 
         private static readonly HashSet<string> PrimaryActionableRoles = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -4209,6 +4209,11 @@ namespace FreefallWindows
             {
                 string title = args != null ? ReadDictString(args, "text", "") : Unquote(rest);
                 return new WhiteboardCommand { Verb = "wb_open", Text = (title ?? "").Trim() };
+            }
+            if (v == "wb_clarify")
+            {
+                string title = args != null ? ReadDictString(args, "text", "") : Unquote(rest);
+                return new WhiteboardCommand { Verb = "wb_clarify", Text = (title ?? "").Trim() };
             }
             if (v == "wb_clear")
             {

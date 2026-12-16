@@ -165,6 +165,7 @@ class Brain:
         elements=None,
         open_apps: list[str] | None = None,
         displays_info: list[dict] | None = None,
+        board_context: dict | None = None,
     ):
         self.provider = provider
         # Pointer lane for `point "..."` lines; None = not available here.
@@ -216,6 +217,7 @@ class Brain:
         self._turn_verbs: set[str] = set()
         self._open_apps: list[str] | None = list(open_apps) if open_apps is not None else None
         self._displays_info: list[dict] | None = list(displays_info) if displays_info is not None else None
+        self._board_context: dict | None = dict(board_context) if isinstance(board_context, dict) else None
         # Stuck-loop detector: track unchanged frames & repeated mutating commands across turns.
         self._unchanged_turns: int = 0
         self._last_turn_actions: list[str] = []
@@ -648,6 +650,7 @@ class Brain:
             frontmost_app=self.frontmost_app(),
             open_apps=self.open_apps(),
             displays_info=self.displays_info(),
+            board_context=self.board_context(),
         )
         self.feedback = []
         images = list(frames) + self.extra_images
@@ -902,6 +905,19 @@ class Brain:
             if isinstance(info, list):
                 cleaned = [d for d in info if isinstance(d, dict)][:8]
                 return cleaned or None
+        return None
+
+    def board_context(self) -> dict | None:
+        """Active visual tutor step context, when the client reports it."""
+        if self._board_context is not None:
+            return dict(self._board_context) if self._board_context.get("active") is True else None
+        executor = getattr(self, "executor", None)
+        session = getattr(executor, "s", None)
+        state = getattr(session, "state", None)
+        if isinstance(state, dict):
+            ctx = state.get("board_context")
+            if isinstance(ctx, dict) and ctx.get("active") is True:
+                return dict(ctx)
         return None
 
     def _check_stuck_loop(self, turn: int) -> None:

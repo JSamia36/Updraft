@@ -33,6 +33,11 @@ GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 RECENT_HISTORY = 6  # rolling cross-mode turns: (mode, request, summary_or_actions)
 MAX_VOICE_MACROS = 50
 MAX_DISPLAYS_INFO = 8
+MAX_BOARD_DRAWINGS = 8
+MAX_BOARD_TITLE_CHARS = 160
+MAX_BOARD_NARRATION_CHARS = 480
+MAX_BOARD_DRAWING_CHARS = 120
+MAX_BOARD_CONTEXT_CHARS = 1200
 
 _MACRO_PUNCT_RE = re.compile(r"[^\w\s]+", re.UNICODE)
 _MACRO_SPACE_RE = re.compile(r"\s+")
@@ -117,6 +122,111 @@ def _sanitize_displays_info(raw) -> list[dict]:
                 a.strip()[:80] for a in item["apps"][:12] if isinstance(a, str) and a.strip()
             ]
         out.append(entry)
+    return out
+
+
+def _clean_board_text(val, max_chars: int, field_name: str) -> str:
+    if val is None:
+        return ""
+    if not isinstance(val, str):
+        raise ValueError(f"invalid board_context {field_name}")
+    cleaned = " ".join("".join(ch if ch.isprintable() else " " for ch in val).split())
+    return cleaned[:max_chars]
+
+
+def _sanitize_board_context(raw) -> dict | None:
+    """Validate and bound client-supplied active visual tutor step context (~1200 chars max).
+
+    Returns None when absent/inactive so callers clear Session.state["board_context"].
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("invalid board_context")
+    active = raw.get("active")
+    if "active" in raw and not isinstance(active, bool):
+        raise ValueError("invalid board_context active")
+    if active is not True:
+        return None
+
+    raw_kind = raw.get("kind", "board")
+    if raw_kind is None:
+        kind = "board"
+    elif not isinstance(raw_kind, str):
+        raise ValueError("invalid board_context kind")
+    else:
+        kind = raw_kind.strip().lower() or "board"
+        if kind not in ("board", "guide"):
+            raise ValueError("invalid board_context kind")
+
+    raw_clarifying = raw.get("clarifying", False)
+    if raw_clarifying is None:
+        clarifying = False
+    elif not isinstance(raw_clarifying, bool):
+        raise ValueError("invalid board_context clarifying")
+    else:
+        clarifying = raw_clarifying
+
+    step_index: int | None = None
+    if "step_index" in raw and raw["step_index"] is not None:
+        val = raw["step_index"]
+        if type(val) is not int or not (0 <= val <= 1000):
+            raise ValueError("invalid board_context step_index")
+        if val > 0:
+            step_index = val
+
+    step_total: int | None = None
+    if "step_total" in raw and raw["step_total"] is not None:
+        val = raw["step_total"]
+        if type(val) is not int or not (0 <= val <= 1000):
+            raise ValueError("invalid board_context step_total")
+        if val > 0:
+            step_total = val
+
+    if step_index is not None and step_total is not None and step_index > step_total:
+        step_total = step_index
+
+    title = _clean_board_text(raw.get("title"), MAX_BOARD_TITLE_CHARS, "title")
+    step_narration = _clean_board_text(
+        raw.get("step_narration"), MAX_BOARD_NARRATION_CHARS, "step_narration"
+    )
+
+    raw_drawings = raw.get("step_drawings")
+    drawings: list[str] = []
+    if raw_drawings is not None:
+        if not isinstance(raw_drawings, list):
+            raise ValueError("invalid board_context step_drawings")
+        for item in raw_drawings:
+            if not isinstance(item, str):
+                raise ValueError("invalid board_context step_drawings entry")
+            cleaned = _clean_board_text(item, MAX_BOARD_DRAWING_CHARS, "step_drawings")
+            if cleaned:
+                drawings.append(cleaned)
+                if len(drawings) >= MAX_BOARD_DRAWINGS:
+                    break
+
+    remaining = max(0, MAX_BOARD_CONTEXT_CHARS - len(title) - len(step_narration))
+    bounded_drawings: list[str] = []
+    for item in drawings:
+        if remaining <= 0:
+            break
+        clipped = item[:remaining].rstrip()
+        if clipped:
+            bounded_drawings.append(clipped)
+            remaining -= len(clipped)
+
+    out: dict = {
+        "active": True,
+        "kind": kind,
+        "title": title,
+        "step_narration": step_narration,
+        "step_drawings": bounded_drawings,
+        "clarifying": clarifying,
+    }
+    if step_index is not None:
+        out["step_index"] = step_index
+    if step_total is not None:
+        out["step_total"] = step_total
     return out
 
 
@@ -521,11 +631,20 @@ class Session:
                     raise ValueError("invalid held keys")
                 sanitized_macros = _sanitize_macros(d["macros"]) if "macros" in d else None
                 sanitized_displays = _sanitize_displays_info(d["displays_info"]) if "displays_info" in d else None
+                has_board_context = "board_context" in d
+                sanitized_board_context = (
+                    _sanitize_board_context(d["board_context"]) if has_board_context else None
+                )
                 self.state.update(d)
                 if sanitized_macros is not None:
                     self.state["macros"] = sanitized_macros
                 if sanitized_displays is not None:
                     self.state["displays_info"] = sanitized_displays
+                if has_board_context:
+                    if sanitized_board_context is None:
+                        self.state.pop("board_context", None)
+                    else:
+                        self.state["board_context"] = sanitized_board_context
                 if "drive_consent" in d:
                     self.consent = d["drive_consent"] is True
                     if not self.consent and self.mode == "drive":
@@ -666,7 +785,7 @@ class Session:
         )
         state_hint = {
             k: v for k, v in self.state.items()
-            if k not in ("drive_consent", "open_apps", "macros", "displays_info")
+            if k not in ("drive_consent", "open_apps", "macros", "displays_info", "board_context")
         }
         if state_hint:
             b.hints.append("Client state (untrusted): " + json.dumps(state_hint)[:1024])
@@ -726,22 +845,35 @@ class Session:
         frontmost = self.state.get("frontmost_app")
         if not isinstance(frontmost, str) or not frontmost.strip():
             frontmost = self.target_app
+        board_ctx = self.state.get("board_context")
+        clarifying_board = (
+            isinstance(board_ctx, dict)
+            and board_ctx.get("active") is True
+            and board_ctx.get("clarifying") is True
+        )
         restore_mode = None
         if self.auto_mode and mode is None and key is None:
-            routed_mode, reason = route_mode(
-                text,
-                frontmost_app=frontmost,
-                drive_consent=self.consent,
-                available_modes=self.modes,
-            )
+            if clarifying_board:
+                routed_mode, reason = (
+                    ("guide", "step clarification")
+                    if "guide" in self.modes
+                    else ("dry-run", "step clarification")
+                )
+            else:
+                routed_mode, reason = route_mode(
+                    text,
+                    frontmost_app=frontmost,
+                    drive_consent=self.consent,
+                    available_modes=self.modes,
+                )
             self.validate_mode(routed_mode)
             await self.emit("mode.routed", mode=routed_mode, reason=reason)
             restore_mode = self.mode
             effective_mode = routed_mode
         # Instant commands ("scroll down", "next tab", ...) run without a model.
-        # A task re-activated from the list or sent to a named provider is
-        # always planned by the model.
-        if key is None and provider is None:
+        # A task re-activated from the list, sent to a named provider, or asked
+        # while explicitly clarifying a visual tutor step always goes to the model.
+        if key is None and provider is None and not clarifying_board:
             intent = instant.match(
                 text,
                 last_scroll=self.last_scroll,
@@ -764,7 +896,13 @@ class Session:
                 decider,
                 planning=True,
                 task_text=text,
-                auto_escalate=(restore_mode is not None and self.auto_mode and self.consent and "drive" in self.modes),
+                auto_escalate=(
+                    restore_mode is not None
+                    and not clarifying_board
+                    and self.auto_mode
+                    and self.consent
+                    and "drive" in self.modes
+                ),
             )
         except Exception:
             self.mode = previous

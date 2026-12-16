@@ -145,6 +145,7 @@ namespace FreefallWindows
         public volatile bool WalkthroughActive;
         public volatile bool IsPaused;
         public IList<VoiceMacro> VoiceMacros;
+        public Func<BoardStepContext> BoardContextProvider;
 
         public bool IsPrivateMode
         {
@@ -483,7 +484,18 @@ namespace FreefallWindows
             return SendClientStateAsync();
         }
 
-        public async Task SendClientStateAsync()
+        public Task SendClientStateAsync()
+        {
+            return SendClientStateAsync(null);
+        }
+
+        public Task PushClientStateNowAsync(BoardStepContext boardContextOverride = null)
+        {
+            if (!IsConnected) return Task.FromResult(0);
+            return SendClientStateAsync(boardContextOverride);
+        }
+
+        public async Task SendClientStateAsync(BoardStepContext boardContextOverride)
         {
             if (!IsConnected) return;
             Win32.RecordForegroundExternalWindow(OwnPid);
@@ -542,6 +554,23 @@ namespace FreefallWindows
             if (!IsPrivateMode)
             {
                 data["displays_info"] = BuildDisplaysInfoPayload();
+            }
+            BoardStepContext bc = boardContextOverride;
+            if (bc == null)
+            {
+                var bcProvider = BoardContextProvider;
+                if (bcProvider != null)
+                {
+                    try { bc = bcProvider(); } catch { }
+                }
+            }
+            if (bc != null && bc.Active)
+            {
+                data["board_context"] = bc.ToWireDict();
+            }
+            else if (BoardContextProvider != null)
+            {
+                data["board_context"] = new Dictionary<string, object> { { "active", false } };
             }
             await SendEventAsync("client.state", data);
         }

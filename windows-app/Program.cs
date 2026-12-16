@@ -825,12 +825,25 @@ namespace FreefallWindows
                                 IntPtr dockHandle = penDock.Handle;
                                 IntPtr cardHandle = expCard.Handle;
                                 expCard.ShowAnswer("Found the issue: .directory-toolbar uses display: flex (home.css:582) without flex-wrap.", new Point(120, 120));
+                                int collapsedH = expCard.Height;
+                                expCard.SetClarifyExpanded(true);
+                                expCard.SetClarifyBusy(true);
+                                var cardCtx = expCard.GetActiveStepContext(true);
                                 Rectangle dockWork = Screen.FromControl(penDock).WorkingArea;
                                 Rectangle cardWork = Screen.FromControl(expCard).WorkingArea;
                                 if (dockHandle == IntPtr.Zero || cardHandle == IntPtr.Zero ||
-                                    penDock.Bottom > dockWork.Bottom || expCard.Bottom > cardWork.Bottom)
+                                    penDock.Bottom > dockWork.Bottom || expCard.Bottom > cardWork.Bottom ||
+                                    !expCard.IsClarifyExpanded || !expCard.IsClarifyBusy || expCard.Height <= collapsedH ||
+                                    cardCtx == null || !cardCtx.Active || cardCtx.Kind != "guide" || !cardCtx.Clarifying)
                                 {
-                                    Console.Error.WriteLine("FAIL: EpicPenDock or ExplanationCard taskbar clearance invalid (" + checkThemes[ti] + ")");
+                                    Console.Error.WriteLine("FAIL: EpicPenDock or ExplanationCard taskbar clearance / clarify bar invalid (" + checkThemes[ti] + ")");
+                                    return 81;
+                                }
+                                expCard.SetClarifyBusy(false);
+                                expCard.SetClarifyExpanded(false);
+                                if (expCard.IsClarifyExpanded || expCard.Height != collapsedH)
+                                {
+                                    Console.Error.WriteLine("FAIL: ExplanationCard clarify collapse did not restore height (" + checkThemes[ti] + ")");
                                     return 81;
                                 }
                                 expCard.Hide();
@@ -990,8 +1003,10 @@ namespace FreefallWindows
                             var rArrow = exec.Execute("wb_arrow 365 350 660 245 green curved \"Sample\"", "drive", frame.Seq, false, null, "wb_arrow", wbArrowArgs);
                             var rPlot = exec.Execute("wb_plot 100,500 300,320 550,260 pink \"f(x)\"", "dry-run", frame.Seq, false, null, "wb_plot", wbPlotArgs);
                             var rClear = exec.Execute("wb_clear", "background", frame.Seq, false, null, "wb_clear", new Dictionary<string, object>());
-                            if (!rOpen.Ok || !rEllipse.Ok || !rArrow.Ok || !rPlot.Ok || !rClear.Ok ||
-                                receivedWb.Count != 5 || !receivedWb[2].Curved || receivedWb[3].Points.Count != 3)
+                            var rClarify = exec.Execute("wb_clarify \"Why 256 - 248?\"", "guide", frame.Seq, false, null, "wb_clarify", new Dictionary<string, object> { { "text", "Why 256 - 248?" } });
+                            if (!rOpen.Ok || !rEllipse.Ok || !rArrow.Ok || !rPlot.Ok || !rClear.Ok || !rClarify.Ok ||
+                                receivedWb.Count != 6 || !receivedWb[2].Curved || receivedWb[3].Points.Count != 3 ||
+                                receivedWb[5].Verb != "wb_clarify" || receivedWb[5].Text != "Why 256 - 248?")
                             {
                                 Console.Error.WriteLine("FAIL: wb_* InputExecutor dispatch across modes invalid");
                                 return 85;
@@ -1160,6 +1175,87 @@ namespace FreefallWindows
                                 Console.Error.WriteLine("FAIL: Whiteboard Back from Page 2 -> Step 4 did not restore Page 1");
                                 return 98;
                             }
+
+                            // Non-destructive Mid-Lesson Step 2 Clarification Flow:
+                            // Jump back to Step 2 (index 1), expand Clarify bar, arm clarification, insert wb_clarify + say + wb_text,
+                            // and verify Steps 3, 4, 5 are 100% preserved!
+                            wb.StepBack(false); // Step 3 (idx 2)
+                            wb.StepBack(false); // Step 2 (idx 1)
+                            wb.SetClarifyBarVisible(true, false);
+                            var step2Ctx = wb.GetActiveStepContext(true);
+                            if (wb.CurrentStepIndex != 1 || !wb.IsClarifyBarVisible ||
+                                step2Ctx == null || !step2Ctx.Active || step2Ctx.Kind != "board" ||
+                                step2Ctx.StepIndex != 2 || step2Ctx.StepTotal != 5 || !step2Ctx.Clarifying ||
+                                step2Ctx.StepDrawings.Count == 0)
+                            {
+                                Console.Error.WriteLine("FAIL: Whiteboard Step 2 clarify bar / BoardStepContext invalid");
+                                return 99;
+                            }
+
+                            wb.ArmClarificationInsert();
+                            wb.ExecuteCommand(new WhiteboardCommand { Verb = "wb_clarify", Text = "Why 256 - 248?" });
+                            bool clarSpeakNow;
+                            wb.AddNarration("248 comes from 5 network bits: 128+64+32+16+8 = 248.", out clarSpeakNow);
+                            wb.ExecuteCommand(new WhiteboardCommand { Verb = "wb_text", X = 70, Y = 110, Text = "5 network bits: 128 + 64 + 32 + 16 + 8 = 248", ColorName = "cyan", SizeName = "lg" });
+                            wb.ExecuteCommand(new WhiteboardCommand { Verb = "wb_text", X = 70, Y = 178, Text = "256 total values (0..255) - 248 = 8 (block size)", ColorName = "yellow", SizeName = "md" });
+                            wb.DisarmClarificationInsert();
+
+                            if (!clarSpeakNow || wb.StepCount != 6 || wb.CurrentStepIndex != 2 ||
+                                !wb.IsCurrentStepClarification ||
+                                wb.NarrationHeaderText.IndexOf("CLARIFICATION", StringComparison.OrdinalIgnoreCase) < 0 ||
+                                wb.NarrationBodyText.IndexOf("128+64+32+16+8", StringComparison.Ordinal) < 0 ||
+                                wb.NextButtonText != "Resume Step 3 \u25B6" ||
+                                wb.GetVisibleStrokeCount(2) != 2)
+                            {
+                                Console.Error.WriteLine(
+                                    "FAIL: Whiteboard Step 2 clarification insertion invalid (steps=" + wb.StepCount +
+                                    ", cur=" + wb.CurrentStepIndex + ", isClar=" + wb.IsCurrentStepClarification +
+                                    ", hdr='" + wb.NarrationHeaderText + "', next='" + wb.NextButtonText +
+                                    "', strokes=" + wb.GetVisibleStrokeCount(2) + ")"
+                                );
+                                return 100;
+                            }
+
+                            // Next button must seamlessly resume original Step 3 (Number Line), with Steps 4 & 5 intact!
+                            wb.StepNext(true); // Original Step 3 -> index 3
+                            if (wb.CurrentStepIndex != 3 || wb.IsCurrentStepClarification ||
+                                !wb.NarrationBodyText.StartsWith("Count by eights", StringComparison.Ordinal) ||
+                                wb.GetVisibleStrokeCount(3) != 8)
+                            {
+                                Console.Error.WriteLine(
+                                    "FAIL: Whiteboard Resume Step 3 after clarification invalid (cur=" + wb.CurrentStepIndex +
+                                    ", body='" + wb.NarrationBodyText + "', strokes=" + wb.GetVisibleStrokeCount(3) + ")"
+                                );
+                                return 101;
+                            }
+                            wb.StepNext(false); // Original Step 4 -> index 4
+                            wb.StepNext(false); // Original Step 5 -> index 5 (Final Answers)
+                            if (wb.CurrentStepIndex != 5 || wb.NextButtonText != "Done \u2713" ||
+                                !wb.NarrationBodyText.StartsWith("Finally, add one", StringComparison.Ordinal) ||
+                                wb.GetVisibleStrokeCount(5) != 7)
+                            {
+                                Console.Error.WriteLine("FAIL: Whiteboard Steps 4-5 after mid-lesson clarification were not preserved intact");
+                                return 102;
+                            }
+
+                            // Verify say-only clarification keeps parent step's diagram visible (StartsFreshPage == false)
+                            wb.StepBack(false); // Step 4 (idx 4)
+                            wb.StepBack(false); // Step 3 (idx 3)
+                            wb.StepBack(false); // Clarify 2 (idx 2)
+                            wb.StepBack(false); // Step 2 (idx 1)
+                            int step2StrokesBeforeSayOnly = wb.GetVisibleStrokeCount(1);
+                            wb.ArmClarificationInsert();
+                            bool sayOnlySpeak;
+                            wb.AddNarration("Quick tip: an octet has 256 possible numbers from 0 through 255.", out sayOnlySpeak);
+                            wb.DisarmClarificationInsert();
+                            if (!sayOnlySpeak || !wb.IsCurrentStepClarification || wb.CurrentStepIndex != 2 ||
+                                wb.GetVisibleStrokeCount(2) != step2StrokesBeforeSayOnly)
+                            {
+                                Console.Error.WriteLine("FAIL: Say-only clarification did not preserve Step 2 diagram on canvas");
+                                return 103;
+                            }
+
+                            wb.SetClarifyBarVisible(false, false);
                             wb.Hide();
                         }
 
@@ -1236,7 +1332,7 @@ namespace FreefallWindows
                             "SELF-TEST OK: displays=" + displays.Count +
                             ", frame=" + frame.Width + "x" + frame.Height + " (" + frame.JpegBytes.Length + " B)" +
                             ", target=" + autoTarget +
-                            ", multimon-ui=ok, dpapi=ok, layered-alpha=ok, drop-flight=ok, epic-pen=ok, bubble-dismiss=ok, target-preview=ok, pause-resume=ok, follow-up=ok, voice-tab-dark-light=ok, action-effects=ok, handsfree-vad=ok, macros=ok, vk-pro=ok, typing-plan=ok, virt-coords=ok, auto-mode=ok, guide-steps=ok, icons=ok, ico=ok, sound-cues=ok, disclosure=ok, history=ok, slider=ok, darkfield=ok, waveform=ok, command-palette=ok, mini-hud=ok, wake-word=ok, cli-status=ok, single-instance=ok, dialogs=ok, mainform=380px, theme-light-dark=ok, acrylic=ok, app-launcher=ok, elevenlabs-tts=ok, taskbar-clearance=ok, overlay-nonfullscreen=ok, whiteboard=ok, done-answer=ok, remote-visibility=ok, updater=ok, guide-gate=enforced"
+                            ", multimon-ui=ok, dpapi=ok, layered-alpha=ok, drop-flight=ok, epic-pen=ok, bubble-dismiss=ok, target-preview=ok, pause-resume=ok, follow-up=ok, voice-tab-dark-light=ok, action-effects=ok, handsfree-vad=ok, macros=ok, vk-pro=ok, typing-plan=ok, virt-coords=ok, auto-mode=ok, guide-steps=ok, icons=ok, ico=ok, sound-cues=ok, disclosure=ok, history=ok, slider=ok, darkfield=ok, waveform=ok, command-palette=ok, mini-hud=ok, wake-word=ok, cli-status=ok, single-instance=ok, dialogs=ok, mainform=380px, theme-light-dark=ok, acrylic=ok, app-launcher=ok, elevenlabs-tts=ok, taskbar-clearance=ok, overlay-nonfullscreen=ok, whiteboard=ok, done-answer=ok, remote-visibility=ok, updater=ok, clarify-flow=ok, guide-gate=enforced"
                         );
                     }
                 }
