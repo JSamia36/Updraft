@@ -49,9 +49,10 @@ STUCK_RECOVERY_HINT = (
 )
 
 NAV_LOOP_HINT = (
-    "STOP navigating, scrolling, or toggling formatting marks (do NOT emit ctrl+home, ctrl+end, "
-    "ctrl+shift+8, pagedown, or scroll again!). You have spent multiple turns inspecting without editing. "
-    "IMMEDIATELY start making visible edits now using paste/type or formatting shortcuts, or emit say + done if blocked."
+    "STOP repeating navigation/scrolling/formatting-mark toggles without making progress "
+    "(do NOT emit ctrl+home, ctrl+end, ctrl+shift+8, or scroll back and forth again!). "
+    "Either start making the requested edits now (paste/type/format), record findings with note \"...\" "
+    "on each new section during a read-only review, or finish with say + done."
 )
 
 _NAV_KEYS = frozenset({
@@ -1059,7 +1060,10 @@ class Brain:
         self._recent_turn_actions.append(actions)
         del self._recent_turn_actions[:-4]
         nav_only = bool(actions) and all(_is_nav_only_action(a) for a in actions)
-        if nav_only:
+        made_review_progress = bool(
+            self._turn_verbs & {"note", "say", "highlight", "circle", "arrow", "point_at"}
+        )
+        if nav_only and not made_review_progress:
             self._nav_only_turns += 1
             if self._nav_only_turns >= 2 and NAV_LOOP_HINT not in self.feedback:
                 self.feedback.append(NAV_LOOP_HINT)

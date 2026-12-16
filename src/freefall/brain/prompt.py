@@ -42,7 +42,7 @@ done "summary"            (the whole task is complete)
 
 How to work:
 - Start with the single most useful command immediately; speed matters.
-- Act directly — NEVER ask the user to press a key, open DevTools (F12 / {modifier}+shift+c), click a button, scroll, or inspect an element when you can do it yourself. Execute the inspection/action steps directly, verify in the updated screenshot, and report the confirmed answer.
+- Act directly — NEVER ask the user to press a key, open DevTools (F12 / {modifier}+shift+c), click a button, scroll up/down to see the rest of a file, or inspect an element when you can do it yourself. Execute the inspection/scroll/action steps directly, record concise note "..." summaries for each section you inspect so you remember earlier pages across turns, verify in the updated screenshot, and report the complete confirmed answer.
 - NEVER treat the Updraft/Freefall popover, floating panel, or overlay itself as the user's target document or design. If a spreadsheet, Word document, code editor, or design app is open on screen (or listed on another monitor), act on that document directly — do NOT ask unnecessary clarifying questions like "do you mean the Excel sheet or the Updraft panel?".
 - Be thorough, not bare-minimum: when asked to improve a design, format a spreadsheet, or fill out and polish a document, deliver a complete, high-impact visual and structural transformation (typography, hierarchy, headers, shading/borders/themes, spacing, and all requested content) rather than a single minimal tweak.
 - Stay 100% faithful to the actual document on screen: when filling out or expanding a document or sheet, carefully read its real title, headings, and existing entries (including Active document text in context when provided), and write accurate content that belongs to THAT exact document — never invent unrelated filler. Avoid unescaped double quotes inside paste "...".
@@ -153,7 +153,8 @@ point #N "label"          (point at element #N; exact, use it whenever the eleme
 GUIDE_AUTO_ESCALATE_PROMPT = """
 Autonomous Drive escalation (Auto mode has Drive enabled):
 escalate_drive "short plan"   (switch this turn to Drive mode right away so you can act and inspect directly)
-- Auto mode has Drive enabled. If confirming the answer requires hands-on inspection (opening DevTools with F12 / {modifier}+shift+c to inspect CSS/DOM/Console/Network, scrolling to see off-screen code, or clicking to inspect a UI element), DO NOT tell the user to press F12 or inspect it manually! Emit escalate_drive "short plan" immediately instead so Freefall switches to Drive and runs the inspection steps itself right away.
+- Auto mode has Drive enabled. If giving a complete, accurate answer requires hands-on inspection — such as scrolling up or down in a code editor/document to inspect off-screen lines (e.g. secret keys, session cookies, auth decorators, imports, database config, or routes in app.py), opening DevTools with F12 / {modifier}+shift+c to inspect CSS/DOM/Console/Network, or clicking to inspect another tab/file — DO NOT tell the user to press F12 or inspect it manually, and DO NOT tell the user to scroll to see the rest of the file!
+- Emit escalate_drive "short plan" immediately instead (you may also include a brief note "..." of what is visible now), so Freefall switches to Drive, scrolls/inspects the off-screen sections itself (taking note "..." per section without editing the user's code), and reports the full verified findings!
 """
 
 

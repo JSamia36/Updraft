@@ -926,3 +926,22 @@ def test_format_spreadsheet_task_allows_clicks_while_format_disk_still_confirms(
     v_disk = asyncio.run(gate.check(cmd, frame=None, context="Task: format c: drive"))
     assert len(prompts) == 1
     assert "confirmed" in v_disk.reason
+
+
+def test_read_only_scroll_review_with_notes_never_triggers_nav_loop_abort():
+    """Multi-page code/security review that scrolls and records `note` per section must complete cleanly."""
+    from freefall.brain.loop import NAV_LOOP_HINT
+
+    scripts = [
+        'note "Lines 1-60: hardcoded secret key and missing Secure cookie flag"\npress ctrl+home\n',
+        'note "Lines 61-140: admin routes lack role check"\npress pagedown\n',
+        'note "Lines 141-220: SELECT * exposes user columns"\npress pagedown\n',
+        'note "Lines 221-300: parameterized LIMIT ok"\npress pagedown\n',
+        'say "Found 3 security issues across app.py: hardcoded secret key, missing role checks, and SELECT *."\ndone "Completed security review of app.py"\n',
+    ]
+    brain, provider, _, _ = _make_brain(scripts, dry_run=False, max_turns=8)
+    res = asyncio.run(brain.run("What are the security issues with my code?"))
+    assert res.status == "done"
+    assert brain._nav_loop_aborted is False
+    for call in provider.calls:
+        assert NAV_LOOP_HINT not in call["messages"][1].content

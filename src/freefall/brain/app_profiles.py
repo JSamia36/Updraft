@@ -23,8 +23,13 @@ _CAPCUT_PROFILE = """Active app profile — CapCut (Windows):
 - Timeline & export: ctrl+= / ctrl+- zoom timeline, ctrl+e or ctrl+m export, ctrl+s save, ctrl+z undo, ctrl+shift+z redo."""
 
 _VSCODE_PROFILE = """Active app profile — VS Code / Antigravity / Cursor (Windows):
-- Navigation: ctrl+p quick open file, ctrl+shift+p command palette, ctrl+g go to line, ctrl+` toggle terminal, ctrl+b toggle sidebar, ctrl+shift+f search across files.
-- Editing: ctrl+f find, ctrl+h find and replace, ctrl+/ toggle line comment, f2 rename symbol, ctrl+. quick fix, paste for multi-line code blocks, ctrl+s save, ctrl+z undo, ctrl+shift+z redo."""
+- Navigation: ctrl+p quick open file, ctrl+shift+p command palette, ctrl+g go to line, ctrl+home top of file, ctrl+end bottom of file, pagedown/pageup page through code, ctrl+` toggle terminal, ctrl+b toggle sidebar, ctrl+shift+f search across files.
+- Editing: ctrl+f find, ctrl+h find and replace, ctrl+/ toggle line comment, f2 rename symbol, ctrl+. quick fix, paste for multi-line code blocks, ctrl+s save, ctrl+z undo, ctrl+shift+z redo.
+- Full-file code & security reviews (when reviewing, auditing, or hunting bugs across a file that extends off-screen):
+  1. Do NOT modify the user's code during a review unless they asked to edit/fix it.
+  2. Click inside the code editor pane, jump to top (press ctrl+home) if lines above are hidden, and step downward with press pagedown (or scroll X Y 0 600) until you have inspected the relevant sections (imports, secret key, session cookies, auth checks, DB connections, SQL queries, routes).
+  3. Emit a brief note "Lines/Section: key findings" on EVERY section you inspect so earlier findings stay in context across turns — never scroll back up just to re-read.
+  4. When done reviewing, highlight any key visible line if helpful and finish with a clear, comprehensive say "..." covering all sections reviewed, followed by done "summary"."""
 
 _BROWSER_PROFILE = """Active app profile — Web Browser (Chrome / Edge / Firefox, Windows):
 - Navigation & tabs: ctrl+l focus address bar, ctrl+t new tab, ctrl+w close tab, ctrl+shift+t reopen closed tab, ctrl+tab next tab, ctrl+shift+tab previous tab, ctrl+f find on page, alt+left back, alt+right forward, ctrl+r reload, ctrl+=/ctrl+- zoom.
