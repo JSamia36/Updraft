@@ -883,3 +883,46 @@ def test_nav_loop_resets_when_real_edit_runs():
     res = asyncio.run(brain.run("fill out the document"))
     assert res.status == "done"
     assert brain._nav_loop_aborted is False
+
+
+def test_pasted_prose_with_payment_or_password_does_not_trigger_confirm_on_next_click():
+    """Pasting document prose containing 'payment'/'password' must never cause later clicks to ask confirmation."""
+    from freefall.decide.local import LocalDecider
+
+    prompts: list[str] = []
+
+    async def fake_confirm(cmd, verdict):
+        prompts.append(cmd.raw)
+        return False
+
+    gate = SafetyGate(LocalDecider(), live=True, confirmations=True, confirm=fake_confirm)
+    ctx_after_paste = (
+        "Task: Can you fill out more of the document and make it look nicer please?\n"
+        'Recent: paste "Protect tenant information, payment instructions, and passwords." (ok); press ctrl+home (ok)'
+    )
+    cmd = parse_line("click 758 806")
+    verdict = asyncio.run(gate.check(cmd, frame=None, context=ctx_after_paste))
+    assert verdict.action == "allow"
+    assert prompts == []
+
+
+def test_format_spreadsheet_task_allows_clicks_while_format_disk_still_confirms():
+    """'format this spreadsheet' must not falsely trigger risk=1.0, while 'format c:' still confirms."""
+    from freefall.decide.local import LocalDecider
+
+    prompts: list[str] = []
+
+    async def fake_confirm(cmd, verdict):
+        prompts.append(cmd.raw)
+        return True
+
+    gate = SafetyGate(LocalDecider(), live=True, confirmations=True, confirm=fake_confirm)
+    cmd = parse_line("click 300 200")
+
+    v_safe = asyncio.run(gate.check(cmd, frame=None, context="Task: format this Excel spreadsheet nicely"))
+    assert v_safe.action == "allow"
+    assert prompts == []
+
+    v_disk = asyncio.run(gate.check(cmd, frame=None, context="Task: format c: drive"))
+    assert len(prompts) == 1
+    assert "confirmed" in v_disk.reason

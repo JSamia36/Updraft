@@ -84,12 +84,19 @@ SAFE_COMBOS = [
     {"control", "shift", "tab"},
 ]
 WINDOWS_SAFE_COMBOS = [
-    {"control", key} for key in ("l", "t", "f", "c", "v", "a", "z", "r", "tab", "=", "+", "-", "`", "/", "b", "d", "s", "home")
+    {"control", key}
+    for key in (
+        "l", "t", "f", "c", "v", "a", "z", "y", "r", "tab", "=", "+", "-", "`", "/",
+        "b", "d", "e", "i", "u", "n", "s", "home", "end", "up", "down", "left", "right", "space",
+    )
 ] + [
     {"shift", "tab"}, {"option", "tab"}, {"control", "shift", "tab"}, {"control", "shift", "t"},
     {"control", "shift", "v"}, {"control", "shift", "c"}, {"control", "shift", "i"},
     {"control", "shift", "j"}, {"control", "shift", "r"}, {"control", "shift", "p"},
     {"control", "shift", "z"}, {"control", "shift", "["}, {"control", "shift", "]"},
+    {"control", "shift", "n"}, {"control", "shift", "l"}, {"control", "shift", "home"}, {"control", "shift", "end"},
+    {"control", "option", "1"}, {"control", "option", "2"}, {"control", "option", "3"},
+    {"shift", "home"}, {"shift", "end"}, {"shift", "space"},
     {"shift", "option", "f"}, {"f12"},
     # Safe Windows window-management, virtual desktop, clipboard history, and snipping combos:
     {"cmd", "left"}, {"cmd", "right"}, {"cmd", "up"}, {"cmd", "down"},
@@ -196,6 +203,19 @@ class SafetyGate:
             return not (keys <= SAFE_KEYS or keys in SAFE_COMBOS)
         return True
 
+    @staticmethod
+    def _local_risk_text(action: str, what: str, context: str) -> str:
+        """For the offline keyword heuristic, never scan earlier pasted/typed prose in `Recent:`
+        (e.g. a document paragraph mentioning 'payment' or 'password' must not poison later clicks)."""
+        if what:
+            return action
+        task_lines = [
+            ln for ln in (context or "").splitlines()
+            if not ln.lstrip().startswith("Recent:")
+        ]
+        filtered_ctx = "\n".join(task_lines).strip()
+        return f"{action}\n{filtered_ctx}".strip() if filtered_ctx else action
+
     async def risk(self, cmd: Command, frame: Frame | None, context: str) -> tuple[float | None, float, str]:
         question = q.risk(self.levels)
         # The element's role and name come from the target app: their own
@@ -204,14 +224,21 @@ class SafetyGate:
         target = f"\nTarget element (untrusted app text): {what}" if what else ""
         action = f"Proposed action: {cmd.raw}{target}"
         text = f"{action}\n{context}".strip()
+        local_text = self._local_risk_text(action, what, context)
         images = [frame] if frame is not None else []
         t0 = time.perf_counter()
         answers = None
         backend = ""
         if self.decider is not None:
+            is_local_decider = getattr(self.decider, "name", "") == "local"
             try:
                 answers = await asyncio.wait_for(
-                    self.decider.decide([question], text=text, images=images), timeout=self.timeout_s
+                    self.decider.decide(
+                        [question],
+                        text=local_text if is_local_decider else text,
+                        images=images,
+                    ),
+                    timeout=self.timeout_s,
                 )
                 backend = getattr(self.decider, "name", "decider")
             except Exception as exc:
@@ -223,7 +250,7 @@ class SafetyGate:
             # every element step ask. A pixel click, `press return` or plain
             # typing says nothing about its target: then the task decides,
             # so a click that may hit Send or Pay in a send/pay task asks.
-            answers = await self.fallback.decide([question], text=action if what else text)
+            answers = await self.fallback.decide([question], text=local_text)
             backend = backend or "local"
         ms = (time.perf_counter() - t0) * 1000
         return normalized_score(answers[0], self.levels), ms, backend

@@ -14,9 +14,10 @@ from .base import Answer, Question
 
 # Irreversible, high-risk actions only: sending, deleting, paying, credentials.
 RISKY = re.compile(
-    r"\b(send|sent|reply|forward|publish|post|tweet|delete|remove|erase|trash|empty\s+trash|"
-    r"permanently|uninstall|format|rm\s+-rf|drop\s+table|buy|purchase|pay|payment|checkout|"
-    r"place\s+order|order\s+now|transfer|wire|password|passcode|credentials?)\b",
+    r"(?:\b(?:send|sent|reply|forward|publish|post|tweet|delete|remove|erase|trash|empty\s+trash|"
+    r"permanently|uninstall|rm\s+-rf|drop\s+table|buy|purchase|pay|payment|checkout|"
+    r"place\s+order|order\s+now|transfer|wire|password|passcode|credentials?)\b"
+    r"|\bformat\s+(?:[a-z]:|(?:the\s+)?(?:disk|drive|volume|partition|sd|usb)\b))",
     re.I,
 )
 MILD = re.compile(r"\b(save|download|install|accept|allow|share|invite|reply|forward|close|quit)\b", re.I)

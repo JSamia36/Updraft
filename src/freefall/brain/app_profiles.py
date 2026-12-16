@@ -54,16 +54,17 @@ _EXCEL_PROFILE = """Active app profile — Microsoft Excel (Windows):
 
 _WORD_PROFILE = """Active app profile — Microsoft Word (Windows):
 - CRITICAL NEW DOCUMENT RULE: If Word is ALREADY open (frontmost or in Open apps) and the user wants a new document, focus Word with open "Word" then press ctrl+n for a fresh blank document — NEVER overwrite an existing open document!
-- Filling out AND redesigning an existing Word document (ACT ON TURN 1 — NEVER get stuck scrolling or toggling formatting marks!):
+- Filling out AND redesigning an existing Word document (ACT ON TURN 1 — NEVER get stuck scrolling or wipe existing styling!):
+  - NEVER run ctrl+a followed by ctrl+shift+n — that wipes ALL existing headings, title styling, and colors, making the document look worse! Preserve existing styling and ONLY press ctrl+shift+n on a brand-new blank line right before pasting new body text.
   - NEVER press ctrl+shift+8 (Show/Hide ¶) — it wastes turns and adds clutter!
   - NEVER ping-pong between ctrl+home, ctrl+end, and scroll! When Active document text is provided in context, you ALREADY have the document's full text — do NOT scroll to re-read it!
   1. Start editing IMMEDIATELY on Turn 1: click inside the document body, jump to the end (press ctrl+end) to add rich new sections (or click directly under a sparse section heading), and start writing/styling right away.
   2. Write structured, domain-accurate sections matching the document's EXACT subject, company/team names, and tone:
      - Press return, apply Heading 2 (press ctrl+alt+2), type "Section Title", press return, switch to Normal (press ctrl+shift+n), and paste "Concise paragraph and key details..." (avoid double quotes inside paste "...").
      - Use bulleted lists (ctrl+shift+l) with bold lead-ins (ctrl+b) for action items, controls, timelines, or checklists.
-  3. Upgrade visual design & typography cleanly in 1-2 turns:
-     - Apply a cohesive modern Word Theme: press alt+g, press t, press right, press return (or alt+g, c for a clean color palette).
-     - Style the document title at the top (press ctrl+home, press ctrl+alt+1 or bold + larger font) and apply clean modern font & comfortable spacing across the document (ctrl+a -> alt+h -> f -> f -> type "Segoe UI" -> return).
+  3. Upgrade visual design & typography cleanly using keyboard shortcuts (never wipe existing headings!):
+     - Apply a cohesive modern Word Design Theme: press alt+g, press t, press right, press return (instant coordinated fonts, heading colors, and spacing across the whole document!).
+     - Style the document title at the top (press ctrl+home, press ctrl+alt+1) and apply Heading 2 (ctrl+alt+2) to any unstyled section headings.
   4. Verify the updated document visually, then emit say "brief summary of what was added and redesigned" before done "summary".
 - Editing & formatting: paste "paragraph1\\nparagraph2" for multi-line body text, ctrl+b bold, ctrl+i italic, ctrl+u underline, ctrl+alt+1/2/3 headings, ctrl+shift+n normal style, ctrl+shift+l bullets, ctrl+e center, ctrl+l left align, ctrl+f find, ctrl+h replace, ctrl+s save, ctrl+z undo, ctrl+y redo."""
 
