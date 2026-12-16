@@ -832,10 +832,13 @@ def test_escalate_drive_strictly_refused_in_locked_guide_and_without_consent(
     "prompt, frontmost_app, expected_mode",
     [
         ("This spreadsheet is hard to read, could you fix it for me?", "EXCEL", "drive"),
+        ("Ok its better but still a bit difficult. Can we improve the design more?", "EXCEL", "drive"),
+        ("Could we make the headers stand out more?", "EXCEL", "drive"),
         ("This table is messy, can you clean it up?", "EXCEL", "drive"),
         ("Can you help me make this document look nicer?", "WINWORD", "drive"),
         ("The font is too small, could you format this sheet?", "EXCEL", "drive"),
         ("This spreadsheet is hard to read, can you explain it?", "EXCEL", "guide"),
+        ("Can we see why this formula failed?", "EXCEL", "guide"),
         ("Can you help me understand this formula?", "EXCEL", "guide"),
     ],
 )

@@ -26,15 +26,15 @@ _WAKE_PREFIX = re.compile(
     re.I,
 )
 _POLITE_PREFIX = re.compile(
-    r"^(?:(?:can\s+you|could\s+you|would\s+you|will\s+you|please|just|go\s+ahead\s+and|help\s+me(?:\s+to)?(?=\s+(?!understand\b)))[,\s]+)+",
+    r"^(?:(?:(?:can|could|would|will)\s+(?:you|we)|please|just|go\s+ahead\s+and|help\s+me(?:\s+to)?(?=\s+(?!understand\b)))[,\s]+)+",
     re.I,
 )
 _POLITE_QUESTION_LEAD = re.compile(
-    r"^(?:can\s+you|could\s+you|would\s+you|will\s+you)\b",
+    r"^(?:can|could|would|will)\s+(?:you|we)\b",
     re.I,
 )
 _TRAILING_POLITE_REQUEST = re.compile(
-    r"(?:[,;.!]\s*|\b(?:so|and)\s+)(?:can|could|would|will)\s+you\s+(?P<rest>.+)$",
+    r"(?:[,;.!]\s*|\b(?:so|and)\s+)(?:can|could|would|will)\s+(?:you|we)\s+(?P<rest>.+)$",
     re.I,
 )
 

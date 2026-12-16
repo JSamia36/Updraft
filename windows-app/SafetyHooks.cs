@@ -77,8 +77,8 @@ namespace FreefallWindows
             get
             {
                 if (_tolerance == PointerTolerance.Assistive) return 48.0;
-                if (_tolerance == PointerTolerance.Standard) return 2.0;
-                return 1.0;
+                if (_tolerance == PointerTolerance.Standard) return 24.0;
+                return 6.0;
             }
         }
 

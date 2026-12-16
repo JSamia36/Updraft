@@ -839,7 +839,7 @@ class Session:
         )
         if cross_history:
             b.hints.append(
-                "Recent session history (oldest first, across modes):\n"
+                "Recent session history (ALREADY COMPLETED — do NOT repeat these earlier actions; execute ONLY the new Task above):\n"
                 + "\n".join(f"- [{m}] User: {req!r} -> {out}" for m, req, out in cross_history)
             )
         return b
@@ -937,6 +937,11 @@ class Session:
         except Exception:
             self.mode = previous
             raise
+        if not key:
+            # Close any stale prior active task so tasks.summary() never re-exposes an old task to the planner.
+            prev_active = self.tasks.active()
+            if prev_active is not None:
+                self.tasks.done(prev_active.id)
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
@@ -980,7 +985,6 @@ class Session:
                     del self.guide_history[:-GUIDE_HISTORY]
                     self._record_history("guide", t.title, guide_outcome)
                 else:
-                    actions = "; ".join(b.confirmed[-6:])
                     parts: list[str] = []
                     if summary:
                         parts.append(summary)
@@ -988,8 +992,8 @@ class Session:
                         parts.append(notes_part)
                     if said_part and said_part not in summary:
                         parts.append(f"Said: {said_part}")
-                    if actions:
-                        parts.append(f"({actions})")
+                    # Deliberately omit raw low-level commands (click/press/type) from
+                    # recent_history so follow-up tasks never mimic and re-run prior actions.
                     outcome = " | ".join(parts) if parts else result.status
                     self._record_history(self.mode, t.title, outcome)
                 self.tasks.note(result.summary or result.status, t.id)

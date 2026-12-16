@@ -238,7 +238,14 @@ class SessionBrain(Brain):
         self.pointer = s.pointer()
         await s.emit("mode.routed", mode="drive", reason=f"escalated: {plan}")
         await s.publish_tasks()
-        await s.label("Working")
+        # Stay in "Thinking" until WireSink actually dispatches the first Drive command
+        # so incidental mouse movement during Turn 2 planning never aborts the task.
+        await s.label("Thinking")
+
+    async def _turn(self, turn: int):
+        if turn >= 2:
+            await self.executor.s.label("Thinking")
+        return await super()._turn(turn)
 
     async def _dispatch(self, cmd, timing, frame, assessment=None):
         if cmd.verb in ("point", "escalate_drive") or self.refuses(cmd):
