@@ -465,6 +465,7 @@ namespace FreefallWindows
         private DarkTextField _elApiKeyBox;
         private FreefallButton _elShowKeyBtn;
         private FreefallButton _elClearKeyBtn;
+        private FreefallButton _elGetKeyLink;
         private Label _elKeyStatusLabel;
         private Label _elApiKeyLabel;
         private Label _elModelLabel;
@@ -1911,7 +1912,7 @@ namespace FreefallWindows
             });
             oy += 9;
 
-            outCard.Controls.Add(new Label
+            var elHeaderLbl = new Label
             {
                 Text = "ELEVENLABS NATURAL AI",
                 ForeColor = FreefallTheme.Ink3,
@@ -1920,7 +1921,28 @@ namespace FreefallWindows
                 AutoSize = true,
                 UseMnemonic = false,
                 Location = new Point(14, oy)
-            });
+            };
+            outCard.Controls.Add(elHeaderLbl);
+
+            _elGetKeyLink = new FreefallButton
+            {
+                Text = "Get API key \u2197",
+                IsLinkStyle = true,
+                TextColor = FreefallTheme.Sky,
+                Location = new Point(156, oy - 3),
+                Size = new Size(92, 20),
+                Font = new Font("Segoe UI Semibold", 7.6f)
+            };
+            _elGetKeyLink.Click += delegate
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo("https://elevenlabs.io/app/settings/api-keys") { UseShellExecute = true });
+                }
+                catch { }
+            };
+            _toolTip.SetToolTip(_elGetKeyLink, "Open ElevenLabs API keys page in your browser");
+            outCard.Controls.Add(_elGetKeyLink);
 
             _elKeyStatusLabel = new Label
             {
@@ -1932,8 +1954,8 @@ namespace FreefallWindows
                 AutoEllipsis = true,
                 TextAlign = ContentAlignment.MiddleRight,
                 UseMnemonic = false,
-                Location = new Point(176, oy - 1),
-                Size = new Size(outRightEdge - 176, 16)
+                Location = new Point(252, oy - 1),
+                Size = new Size(outRightEdge - 252, 16)
             };
             outCard.Controls.Add(_elKeyStatusLabel);
             oy += 20;
@@ -1988,7 +2010,7 @@ namespace FreefallWindows
                 if (!string.IsNullOrEmpty(typed) && typed != "-")
                 {
                     _clearedKeys.Remove("ELEVENLABS_API_KEY");
-                    if (_ttsEngineCombo != null && GetSelectedTtsEngineKey() == "windows")
+                    if (_ttsEngineCombo != null && GetSelectedTtsEngineKey() != "elevenlabs")
                     {
                         _ttsEngineCombo.SetSelectedIndexSilent(1);
                     }
@@ -2155,7 +2177,8 @@ namespace FreefallWindows
                 return false;
             }
             if (_elApiKeyBox == null || !_elApiKeyBox.UseSystemPasswordChar || _elVoiceCombo == null || _elVoiceCombo.Items.Count < 8 ||
-                _elModelCombo == null || _elModelCombo.Items.Count < 3 || _elFetchVoicesBtn == null || _elVoiceIdBox == null)
+                _elModelCombo == null || _elModelCombo.Items.Count < 3 || _elFetchVoicesBtn == null || _elVoiceIdBox == null ||
+                _elGetKeyLink == null || _elKeyStatusLabel == null || _elGetKeyLink.Right >= _elKeyStatusLabel.Left)
             {
                 detail = "ElevenLabs controls missing or misconfigured";
                 return false;
@@ -3294,7 +3317,7 @@ namespace FreefallWindows
             });
             card.Controls.Add(new Label
             {
-                Text = "Open source, model-agnostic voice + vision companion.\nLive screen streaming, Canopy Drop overlay, Guide walkthroughs, Updraft Blackboard, Private single-app capture, and 6-clock telemetry.\nBuilt on open-source Freefall (MIT).",
+                Text = "Open source, model-agnostic voice + vision companion.\nLive screen streaming, Canopy Drop overlay, Guide walkthroughs, Updraft Board, Private single-app capture, and 6-clock telemetry.\nBuilt on open-source Freefall (MIT).",
                 ForeColor = FreefallTheme.Ink2,
                 BackColor = FreefallTheme.SurfaceSunken,
                 Font = new Font("Segoe UI", 8.5f),
@@ -3760,7 +3783,12 @@ namespace FreefallWindows
 
             _settings.TtsEnabled = _ttsToggle.Checked;
             _settings.SoundCuesEnabled = _soundCuesToggle.Checked;
-            _settings.VoiceEngine = GetSelectedTtsEngineKey();
+            string chosenVoiceEngine = GetSelectedTtsEngineKey();
+            if (elKeyChanged && _keys.ContainsKey("ELEVENLABS_API_KEY") && !string.IsNullOrWhiteSpace(_keys["ELEVENLABS_API_KEY"]) && chosenVoiceEngine == "windows")
+            {
+                chosenVoiceEngine = "elevenlabs";
+            }
+            _settings.VoiceEngine = chosenVoiceEngine;
             _settings.VoiceName = _voiceNameCombo.SelectedIndex <= 0 ? "" : (_voiceNameCombo.SelectedItem ?? "");
             _settings.VoiceRate = _voiceRateSlider.Value;
             string elVoiceId = ElevenLabsTts.NormalizeVoiceId(_elVoiceIdBox != null ? _elVoiceIdBox.Text : _settings.ElevenLabsVoiceId);

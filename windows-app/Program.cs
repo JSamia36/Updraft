@@ -964,7 +964,7 @@ namespace FreefallWindows
                             }
                         }
 
-                        // Verify Khan Academy Blackboard (`WhiteboardForm`) + `wb_*` read-only commands across modes
+                        // Verify Updraft Board (`WhiteboardForm`) + `wb_*` read-only commands across modes
                         var receivedWb = new List<WhiteboardCommand>();
                         Action<WhiteboardCommand> wbHandler = delegate(WhiteboardCommand c) { receivedWb.Add(c); };
                         exec.WhiteboardCommandReceived += wbHandler;
@@ -1005,7 +1005,7 @@ namespace FreefallWindows
                         using (var wb = new WhiteboardForm())
                         {
                             IntPtr wbHandle = wb.Handle;
-                            wb.LoadSampleKhanLesson(true);
+                            wb.LoadSampleVisualLesson(true);
                             Rectangle wbWork = Screen.FromControl(wb).WorkingArea;
                             if (wbHandle == IntPtr.Zero || wb.FormBorderStyle != FormBorderStyle.None || wb.Region != null ||
                                 wb.Bottom > wbWork.Bottom || wb.Right > wbWork.Right || wb.Left < wbWork.Left || wb.Top < wbWork.Top ||
@@ -1017,7 +1017,7 @@ namespace FreefallWindows
                                 return 86;
                             }
 
-                            // Verify Dark blackboard offscreen render contains non-empty luminous chalk pixels
+                            // Verify Dark chalkboard offscreen render contains non-empty luminous chalk pixels
                             using (var darkBmp = wb.RenderCanvasToBitmap(800, 480))
                             {
                                 int chalkPixels = 0;
@@ -1066,6 +1066,100 @@ namespace FreefallWindows
                                 }
                             }
                             wb.SetDarkBoard(true);
+
+                            // Replay EXACT 5-step 65.109.92.5/21 subnetting lesson (title before first say + mid-lesson wb_clear page flip)
+                            var activatedSteps = new List<Tuple<int, string>>();
+                            wb.StepActivated += delegate(int idx, string narr) { activatedSteps.Add(Tuple.Create(idx, narr)); };
+
+                            wb.ExecuteCommand(new WhiteboardCommand { Verb = "wb_open", Text = "Subnetting 65.109.92.5/21" });
+                            wb.ExecuteCommand(new WhiteboardCommand { Verb = "wb_text", X = 60, Y = 30, Text = "Subnetting 65.109.92.5/21", ColorName = "cyan", SizeName = "xl" });
+
+                            bool s1Now, s2Now, s3Now, s4Now, s5Now;
+                            wb.AddNarration("First, look at the /21 prefix: 21 network bits leave 11 host bits, splitting the 3rd octet into 5 network bits and 3 host bits.", out s1Now);
+                            wb.ExecuteCommand(new WhiteboardCommand { Verb = "wb_text", X = 60, Y = 95, Text = "1) /21 = 11111111 . 11111111 . 11111|000 . 00000000", ColorName = "white", SizeName = "md" });
+                            wb.ExecuteCommand(new WhiteboardCommand { Verb = "wb_text", X = 60, Y = 135, Text = "   Mask: 255.255.248.0   (3rd octet is the interesting octet)", ColorName = "green", SizeName = "md" });
+                            wb.ExecuteCommand(new WhiteboardCommand { Verb = "wb_text", X = 60, Y = 172, Text = "   Host bits = 32 - 21 = 11  ->  2^11 - 2 = 2,046 usable hosts", ColorName = "yellow", SizeName = "sm" });
+
+                            wb.AddNarration("The third octet has 3 host bits, so the subnet block size is 2^3 = 8.", out s2Now);
+                            wb.ExecuteCommand(new WhiteboardCommand { Verb = "wb_text", X = 60, Y = 220, Text = "2) Block size in 3rd octet = 256 - 248 = 8  (2^3 = 8)", ColorName = "orange", SizeName = "md" });
+
+                            wb.AddNarration("Count by eights on a number line to bracket 92 between 88 and 96.", out s3Now);
+                            wb.ExecuteCommand(new WhiteboardCommand { Verb = "wb_line", X1 = 80, Y1 = 315, X2 = 900, Y2 = 315, ColorName = "cyan" });
+                            wb.ExecuteCommand(new WhiteboardCommand { Verb = "wb_text", X = 90, Y = 328, Text = "0   ...   80        88        92        96        104", ColorName = "white", SizeName = "md" });
+                            wb.ExecuteCommand(new WhiteboardCommand { Verb = "wb_arrow", X1 = 475, Y1 = 262, X2 = 475, Y2 = 308, ColorName = "yellow", Curved = false, Text = "92 falls in [88..95]" });
+
+                            wb.AddNarration("Set the 4th octet to 0 for Network (65.109.88.0), and one below the next subnet (65.109.96.0) for Broadcast (65.109.95.255).", out s4Now);
+                            wb.ExecuteCommand(new WhiteboardCommand { Verb = "wb_text", X = 60, Y = 405, Text = "4) Network: 65.109.88.0   |   Next subnet: 65.109.96.0", ColorName = "green", SizeName = "md" });
+                            wb.ExecuteCommand(new WhiteboardCommand { Verb = "wb_text", X = 60, Y = 445, Text = "   Broadcast: 65.109.95.255", ColorName = "pink", SizeName = "md" });
+
+                            wb.AddNarration("Finally, add one to the network address and subtract one from broadcast for the usable host range.", out s5Now);
+                            wb.ExecuteCommand(new WhiteboardCommand { Verb = "wb_clear" });
+                            wb.ExecuteCommand(new WhiteboardCommand { Verb = "wb_text", X = 60, Y = 34, Text = "Final Answers — 65.109.92.5/21", ColorName = "cyan", SizeName = "xl" });
+                            wb.ExecuteCommand(new WhiteboardCommand { Verb = "wb_box", X = 80, Y = 110, W = 820, H = 370, ColorName = "yellow", Text = "" });
+                            wb.ExecuteCommand(new WhiteboardCommand { Verb = "wb_text", X = 120, Y = 148, Text = "Subnet Mask:     255.255.248.0 (/21)", ColorName = "white", SizeName = "lg" });
+                            wb.ExecuteCommand(new WhiteboardCommand { Verb = "wb_text", X = 120, Y = 212, Text = "Network Address: 65.109.88.0", ColorName = "green", SizeName = "lg" });
+                            wb.ExecuteCommand(new WhiteboardCommand { Verb = "wb_text", X = 120, Y = 276, Text = "Usable Hosts:    65.109.88.1  –  65.109.95.254", ColorName = "yellow", SizeName = "lg" });
+                            wb.ExecuteCommand(new WhiteboardCommand { Verb = "wb_text", X = 120, Y = 340, Text = "Broadcast:       65.109.95.255", ColorName = "pink", SizeName = "lg" });
+                            wb.ExecuteCommand(new WhiteboardCommand { Verb = "wb_text", X = 120, Y = 404, Text = "Next Subnet:     65.109.96.0  (2,046 hosts)", ColorName = "cyan", SizeName = "md" });
+
+                            if (!s1Now || s2Now || s3Now || s4Now || s5Now ||
+                                wb.StepCount != 5 || wb.CurrentStepIndex != 0 ||
+                                wb.CurrentPageStartStepIndex != 0 ||
+                                wb.NarrationHeaderText != "UPDRAFT TUTOR \u00B7 STEP 1 OF 5" ||
+                                !wb.NarrationBodyText.StartsWith("First, look at the /21", StringComparison.Ordinal) ||
+                                wb.NextButtonText != "Next \u25B6" ||
+                                wb.NarrationHeaderText.IndexOf("KHAN", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                wb.Text.IndexOf("KHAN", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                Console.Error.WriteLine(
+                                    "FAIL: Whiteboard 5-step subnetting pacing check failed (steps=" + wb.StepCount +
+                                    ", cur=" + wb.CurrentStepIndex + ", hdr='" + wb.NarrationHeaderText +
+                                    "', body='" + wb.NarrationBodyText + "', next='" + wb.NextButtonText + "')"
+                                );
+                                return 95;
+                            }
+
+                            // Advance Steps 1 -> 2 -> 3 -> 4 -> 5 and verify Page 1 cumulative + Page 2 fresh flip
+                            wb.StepNext(true); // Step 2 (idx 1)
+                            wb.StepNext(true); // Step 3 (idx 2, Number Line)
+                            int step3VisibleStrokes = wb.GetVisibleStrokeCount(2);
+                            if (wb.CurrentStepIndex != 2 || wb.CurrentPageStartStepIndex != 0 ||
+                                wb.NarrationHeaderText != "UPDRAFT TUTOR \u00B7 STEP 3 OF 5" ||
+                                !wb.NarrationBodyText.StartsWith("Count by eights", StringComparison.Ordinal) ||
+                                step3VisibleStrokes != 8)
+                            {
+                                Console.Error.WriteLine("FAIL: Whiteboard Step 3/5 number-line cumulative state invalid (strokes=" + step3VisibleStrokes + ")");
+                                return 96;
+                            }
+                            wb.StepNext(true); // Step 4 (idx 3)
+                            int step4VisibleStrokes = wb.GetVisibleStrokeCount(3);
+                            wb.StepNext(true); // Step 5 (idx 4, fresh page after wb_clear)
+                            int step5VisibleStrokes = wb.GetVisibleStrokeCount(4);
+                            if (wb.CurrentStepIndex != 4 || wb.CurrentPageStartStepIndex != 4 ||
+                                wb.NarrationHeaderText != "UPDRAFT TUTOR \u00B7 STEP 5 OF 5" ||
+                                !wb.NarrationBodyText.StartsWith("Finally, add one", StringComparison.Ordinal) ||
+                                wb.NextButtonText != "Done \u2713" ||
+                                step5VisibleStrokes != 7 ||
+                                activatedSteps.Count != 4)
+                            {
+                                Console.Error.WriteLine(
+                                    "FAIL: Whiteboard Step 5/5 wb_clear fresh-page flip invalid (cur=" + wb.CurrentStepIndex +
+                                    ", pageStart=" + wb.CurrentPageStartStepIndex + ", strokes=" + step5VisibleStrokes +
+                                    ", next='" + wb.NextButtonText + "', events=" + activatedSteps.Count + ")"
+                                );
+                                return 97;
+                            }
+
+                            // Step Back from Step 5 -> Step 4 must restore Page 1 (number line + binary breakdown)!
+                            wb.StepBack(true);
+                            if (wb.CurrentStepIndex != 3 || wb.CurrentPageStartStepIndex != 0 ||
+                                wb.GetVisibleStrokeCount(wb.CurrentStepIndex) != step4VisibleStrokes ||
+                                wb.NextButtonText != "Next \u25B6" ||
+                                !wb.NarrationBodyText.StartsWith("Set the 4th octet", StringComparison.Ordinal))
+                            {
+                                Console.Error.WriteLine("FAIL: Whiteboard Back from Page 2 -> Step 4 did not restore Page 1");
+                                return 98;
+                            }
                             wb.Hide();
                         }
 

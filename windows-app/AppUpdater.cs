@@ -34,7 +34,7 @@ namespace FreefallWindows
     /// </summary>
     public static class AppUpdater
     {
-        public const string CurrentVersion = "0.2.1";
+        public const string CurrentVersion = "0.2.2";
         public const string GitHubRepo = "JSamia36/Updraft";
         public const string LatestReleaseApiUrl = "https://api.github.com/repos/JSamia36/Updraft/releases/latest";
         public const string ReleasesPageUrl = "https://github.com/JSamia36/Updraft/releases";
@@ -541,10 +541,11 @@ namespace FreefallWindows
             // 1. SemVer comparison checks
             if (CompareSemVer("1.0.0", "1.0.0-beta") <= 0 ||
                 CompareSemVer("1.0.0-beta", "0.9.9") <= 0 ||
+                CompareSemVer("0.2.2", "0.2.1") <= 0 ||
                 CompareSemVer("0.2.1", "0.2.0") <= 0 ||
-                CompareSemVer("v0.2.1", "0.2.1") != 0 ||
-                CompareSemVer("V0.3.0", "0.2.1") <= 0 ||
-                CompareSemVer("0.2.1", "0.10.0") >= 0 ||
+                CompareSemVer("v0.2.2", "0.2.2") != 0 ||
+                CompareSemVer("V0.3.0", "0.2.2") <= 0 ||
+                CompareSemVer("0.2.2", "0.10.0") >= 0 ||
                 CompareSemVer("1.0.0-alpha.2", "1.0.0-alpha.10") >= 0 ||
                 CompareSemVer("1.0.0-rc.1", "1.0.0-beta.2") <= 0)
             {
@@ -596,10 +597,10 @@ namespace FreefallWindows
                 "{\"name\":\"Updraft-Windows-Setup.zip\",\"size\":1456789,\"browser_download_url\":\"https://github.com/JSamia36/Updraft/releases/download/v0.3.0/Updraft-Windows-Setup.zip\"}" +
                 "]}";
 
-            UpdateCheckResult newer = ParseReleaseJson(sampleJson, "0.2.1");
+            UpdateCheckResult newer = ParseReleaseJson(sampleJson, CurrentVersion);
             if (!newer.Ok || !newer.UpdateAvailable ||
                 newer.LatestVersion != "0.3.0" ||
-                newer.CurrentVersion != "0.2.1" ||
+                newer.CurrentVersion != CurrentVersion ||
                 newer.AssetName != "Updraft-Windows-Setup.zip" ||
                 newer.AssetSizeBytes != 1456789 ||
                 newer.DownloadUrl != "https://github.com/JSamia36/Updraft/releases/download/v0.3.0/Updraft-Windows-Setup.zip")

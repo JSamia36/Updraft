@@ -31,9 +31,9 @@ namespace FreefallWindows
     }
 
     /// <summary>
-    /// Khan Academy-style interactive dark blackboard / light whiteboard tutor with
+    /// Updraft interactive dark chalkboard / light whiteboard visual tutor with
     /// progressive 60 FPS hand-drawn chalk animation, step-by-step narration sync,
-    /// deterministic organic sketch wobble, and interactive user co-drawing.
+    /// multi-page wb_clear history, deterministic organic sketch wobble, and interactive user co-drawing.
     /// </summary>
     public sealed class WhiteboardForm : Form
     {
@@ -84,6 +84,7 @@ namespace FreefallWindows
         {
             public string Narration = "";
             public List<ChalkStroke> Strokes = new List<ChalkStroke>();
+            public bool StartsFreshPage;
         }
 
         private sealed class UserChalkStroke
@@ -284,6 +285,7 @@ namespace FreefallWindows
         private int _currentStepIndex = 0;
         private int _strokeSeedCounter = 1;
         private bool _sessionActive = false;
+        private bool _showAllMode = false;
 
         // Board preferences
         private bool _darkBoard = true;
@@ -291,7 +293,7 @@ namespace FreefallWindows
         private bool _visibleToAi = true;
         private bool _chalkPenEnabled = true;
         private string _userChalkColor = "yellow";
-        private string _lessonTitle = "Updraft Blackboard";
+        private string _lessonTitle = "Updraft Board";
         private string _handFontFamily;
 
         // UI controls
@@ -321,6 +323,8 @@ namespace FreefallWindows
         private readonly BoardPillButton _copyPngBtn;
 
         public event Action<string> StepNarrationRequested;
+        public event Action<int, string> StepActivated;
+        public event Action LessonDismissed;
         public event Action VisibilityChanged;
 
         public bool IsDarkBoard { get { return _darkBoard; } }
@@ -328,8 +332,43 @@ namespace FreefallWindows
         public bool HasSteps { get { return _steps.Count > 0; } }
         public int StepCount { get { return _steps.Count; } }
         public int CurrentStepIndex { get { return _currentStepIndex; } }
+        public int CurrentPageStartStepIndex { get { return ComputePageStart(_currentStepIndex); } }
+        public string CurrentNarration
+        {
+            get
+            {
+                if (_steps.Count == 0 || _currentStepIndex < 0 || _currentStepIndex >= _steps.Count) return "";
+                return (_steps[_currentStepIndex].Narration ?? "").Trim();
+            }
+        }
+        public string NarrationHeaderText { get { return _narrationStepTag != null ? (_narrationStepTag.Text ?? "") : ""; } }
+        public string NarrationBodyText { get { return _narrationLabel != null ? (_narrationLabel.Text ?? "") : ""; } }
+        public string NextButtonText { get { return _nextBtn != null ? (_nextBtn.Text ?? "") : ""; } }
         public bool VisibleToAi { get { return _visibleToAi; } }
         public string LessonTitle { get { return _lessonTitle; } }
+
+        public int GetVisibleStrokeCount(int stepIdx)
+        {
+            if (_steps.Count == 0) return 0;
+            int clamped = Math.Max(0, Math.Min(stepIdx, _steps.Count - 1));
+            int start = ComputePageStart(clamped);
+            int total = 0;
+            for (int s = start; s <= clamped; s++)
+            {
+                total += _steps[s].Strokes.Count;
+            }
+            return total;
+        }
+
+        public void EndSession()
+        {
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action(EndSession)); } catch { }
+                return;
+            }
+            _sessionActive = false;
+        }
 
         public WhiteboardForm()
         {
@@ -342,7 +381,7 @@ namespace FreefallWindows
             ShowInTaskbar = true;
             KeyPreview = true;
             DoubleBuffered = true;
-            Text = "Updraft Blackboard";
+            Text = "Updraft Board";
             MinimumSize = new Size(560, 400);
             Size = new Size(820, 560);
 
@@ -394,15 +433,15 @@ namespace FreefallWindows
 
             _themeBtn = MakeToolbarPill("Light", 54, 24);
             _themeBtn.Click += delegate { SetDarkBoard(!_darkBoard); };
-            _toolTip.SetToolTip(_themeBtn, "Toggle Matte Dark Blackboard / Clean Light Whiteboard");
+            _toolTip.SetToolTip(_themeBtn, "Toggle Matte Dark Chalkboard / Clean Light Whiteboard");
 
             _pinBtn = MakeToolbarPill("Pin", 44, 24);
             _pinBtn.Click += delegate { SetPinnedTopMost(!_pinnedTopMost); };
-            _toolTip.SetToolTip(_pinBtn, "Keep Blackboard always on top");
+            _toolTip.SetToolTip(_pinBtn, "Keep Updraft Board always on top");
 
             _closeBtn = MakeToolbarPill("\u2715", 28, 24);
             _closeBtn.Click += delegate { Hide(); };
-            _toolTip.SetToolTip(_closeBtn, "Close Blackboard (Ctrl+Shift+B to reopen)");
+            _toolTip.SetToolTip(_closeBtn, "Close Updraft Board (Ctrl+Shift+B to reopen)");
 
             _headerPanel.Controls.Add(_badgeLabel);
             _headerPanel.Controls.Add(_titleLabel);
@@ -427,7 +466,7 @@ namespace FreefallWindows
             _narrationPanel = new Panel { Height = NarrationHeight };
             _narrationStepTag = new Label
             {
-                Text = "TUTOR",
+                Text = "UPDRAFT TUTOR",
                 Font = new Font("Segoe UI Semibold", 7.3f),
                 AutoSize = true,
                 UseMnemonic = false,
@@ -435,7 +474,7 @@ namespace FreefallWindows
             };
             _narrationLabel = new Label
             {
-                Text = "Ask Updraft to explain any concept visually — or sketch directly with chalk.",
+                Text = "Ask Updraft to break down any problem step by step, or sketch on the board with chalk.",
                 Font = new Font("Segoe UI", 9.0f),
                 AutoSize = false,
                 AutoEllipsis = true,
@@ -467,8 +506,23 @@ namespace FreefallWindows
             _replayBtn = MakeToolbarPill("\u21BB Replay", 64, 26);
             _replayBtn.Click += delegate { ReplayCurrentStep(speakNarration: true); };
 
-            _nextBtn = MakeToolbarPill("Next \u25B6", 62, 26);
-            _nextBtn.Click += delegate { StepNext(speakNarration: true); };
+            _nextBtn = MakeToolbarPill("Next \u25B6", 66, 26);
+            _nextBtn.Click += delegate
+            {
+                if (_currentStepIndex + 1 < _steps.Count)
+                {
+                    StepNext(speakNarration: true);
+                }
+                else if (HasLessonContent())
+                {
+                    var ev = LessonDismissed;
+                    if (ev != null)
+                    {
+                        try { ev(); } catch { }
+                    }
+                    Hide();
+                }
+            };
 
             _allBtn = MakeToolbarPill("All", 36, 26);
             _allBtn.Click += delegate { ShowAllStepsInstant(); };
@@ -713,14 +767,16 @@ namespace FreefallWindows
             string verb = cmd.Verb.Trim().ToLowerInvariant();
             if (verb == "wb_open")
             {
-                _lessonTitle = string.IsNullOrWhiteSpace(cmd.Text) ? "Updraft Blackboard" : cmd.Text.Trim();
+                _lessonTitle = string.IsNullOrWhiteSpace(cmd.Text) ? "Updraft Board" : cmd.Text.Trim();
                 _titleLabel.Text = _lessonTitle;
-                Text = "Updraft Blackboard — " + _lessonTitle;
+                Text = "Updraft Board \u2014 " + _lessonTitle;
                 _steps.Clear();
                 _steps.Add(new BoardStep());
                 _currentStepIndex = 0;
+                _showAllMode = false;
                 _strokeSeedCounter = 1;
                 _sessionActive = true;
+                _animTimer.Stop();
                 UpdateStepControls();
                 ClampToWorkingArea();
                 if (!Visible) Show();
@@ -731,11 +787,35 @@ namespace FreefallWindows
 
             if (verb == "wb_clear")
             {
-                _steps.Clear();
-                _steps.Add(new BoardStep());
-                _currentStepIndex = 0;
-                _strokeSeedCounter = 1;
-                _animTimer.Stop();
+                if (_steps.Count == 0 ||
+                    (_steps.Count == 1 && _steps[0].Strokes.Count == 0 && string.IsNullOrWhiteSpace(_steps[0].Narration)))
+                {
+                    _steps.Clear();
+                    _steps.Add(new BoardStep());
+                    _currentStepIndex = 0;
+                    _showAllMode = false;
+                    _strokeSeedCounter = 1;
+                    _animTimer.Stop();
+                }
+                else
+                {
+                    // Mid-lesson wb_clear: preserve all earlier steps and open a fresh page!
+                    BoardStep latest = _steps[_steps.Count - 1];
+                    if (latest.Strokes.Count == 0)
+                    {
+                        // e.g. `say "Finally..."` immediately followed by `wb_clear`:
+                        // mark this step as starting a fresh page without wiping its narration.
+                        latest.StartsFreshPage = true;
+                    }
+                    else
+                    {
+                        _steps.Add(new BoardStep { StartsFreshPage = true });
+                    }
+                    if (_showAllMode)
+                    {
+                        _currentStepIndex = _steps.Count - 1;
+                    }
+                }
                 UpdateStepControls();
                 _canvasPanel.Invalidate();
                 return;
@@ -752,10 +832,12 @@ namespace FreefallWindows
                 _currentStepIndex = 0;
             }
 
-            BoardStep activeStep = _steps[_steps.Count - 1];
+            int targetStepIdx = _steps.Count - 1;
+            BoardStep activeStep = _steps[targetStepIdx];
+            bool drawingOnVisibleStep = (targetStepIdx == _currentStepIndex);
             double now = _animClock.Elapsed.TotalSeconds;
-            double startAt = now;
-            if (activeStep.Strokes.Count > 0)
+            double startAt = drawingOnVisibleStep ? now : 0.0;
+            if (drawingOnVisibleStep && activeStep.Strokes.Count > 0)
             {
                 ChalkStroke prev = activeStep.Strokes[activeStep.Strokes.Count - 1];
                 double prevMid = prev.StartTimeSec + Math.Min(0.32, prev.DurationSec * 0.62);
@@ -764,7 +846,12 @@ namespace FreefallWindows
 
             ChalkStroke stroke = BuildStroke(cmd, _strokeSeedCounter++, startAt);
             activeStep.Strokes.Add(stroke);
-            _currentStepIndex = _steps.Count - 1;
+
+            if (_showAllMode)
+            {
+                _currentStepIndex = targetStepIdx;
+                CompleteStrokesUpTo(_currentStepIndex);
+            }
 
             if (!Visible)
             {
@@ -774,16 +861,35 @@ namespace FreefallWindows
             }
 
             UpdateStepControls();
-            EnsureAnimationRunning();
-            _canvasPanel.Invalidate();
+            if (drawingOnVisibleStep && !_showAllMode)
+            {
+                EnsureAnimationRunning();
+                _canvasPanel.Invalidate();
+            }
+            else if (_showAllMode)
+            {
+                _canvasPanel.Invalidate();
+            }
+        }
+
+        public void AddNarration(string text)
+        {
+            bool ignored;
+            AddNarration(text, out ignored);
         }
 
         public void OnNarration(string text)
         {
+            AddNarration(text);
+        }
+
+        public void AddNarration(string text, out bool isCurrentStep)
+        {
+            isCurrentStep = false;
             if (string.IsNullOrWhiteSpace(text)) return;
             if (InvokeRequired)
             {
-                try { BeginInvoke(new Action<string>(OnNarration), text); } catch { }
+                try { BeginInvoke(new Action<string>(AddNarration), text); } catch { }
                 return;
             }
             if (!_sessionActive && !Visible) return;
@@ -793,23 +899,60 @@ namespace FreefallWindows
             {
                 _steps.Add(new BoardStep { Narration = trimmed });
                 _currentStepIndex = 0;
+                isCurrentStep = true;
             }
             else
             {
                 BoardStep last = _steps[_steps.Count - 1];
-                if (last.Strokes.Count == 0 && string.IsNullOrWhiteSpace(last.Narration))
+                if (string.IsNullOrWhiteSpace(last.Narration))
                 {
+                    // Attach narration directly to the latest step (e.g., wb_open + title wb_text before first say,
+                    // or wb_clear that created a fresh-page step before its say).
                     last.Narration = trimmed;
+                    isCurrentStep = (_currentStepIndex == _steps.Count - 1);
                 }
                 else
                 {
                     _steps.Add(new BoardStep { Narration = trimmed });
+                    if (_showAllMode)
+                    {
+                        _currentStepIndex = _steps.Count - 1;
+                        isCurrentStep = true;
+                    }
+                    else
+                    {
+                        // CRITICAL PACING RULE: Stay on current step (e.g. Step 1) while Steps 2..N queue behind it!
+                        isCurrentStep = false;
+                    }
                 }
-                _currentStepIndex = _steps.Count - 1;
             }
 
             UpdateStepControls();
             _canvasPanel.Invalidate();
+        }
+
+        private bool HasLessonContent()
+        {
+            if (_steps.Count > 1) return true;
+            if (_steps.Count == 1)
+            {
+                return _steps[0].Strokes.Count > 0 || !string.IsNullOrWhiteSpace(_steps[0].Narration);
+            }
+            return false;
+        }
+
+        private int ComputePageStart(int stepIdx)
+        {
+            if (_steps.Count == 0) return 0;
+            int clamped = Math.Max(0, Math.Min(stepIdx, _steps.Count - 1));
+            for (int i = clamped; i >= 0; i--)
+            {
+                if (_steps[i].StartsFreshPage)
+                {
+                    return i;
+                }
+            }
+            return 0;
         }
 
         public void StepBack(bool speakNarration = false)
@@ -820,11 +963,12 @@ namespace FreefallWindows
                 return;
             }
             if (_currentStepIndex <= 0) return;
+            _showAllMode = false;
             _currentStepIndex--;
             CompleteStrokesUpTo(_currentStepIndex);
             UpdateStepControls();
             _canvasPanel.Invalidate();
-            if (speakNarration) EmitCurrentStepNarration();
+            if (speakNarration) EmitStepActivated();
         }
 
         public void StepNext(bool speakNarration = false)
@@ -835,12 +979,13 @@ namespace FreefallWindows
                 return;
             }
             if (_currentStepIndex + 1 >= _steps.Count) return;
+            _showAllMode = false;
             CompleteStrokesUpTo(_currentStepIndex);
             _currentStepIndex++;
             AnimateStep(_currentStepIndex);
             UpdateStepControls();
             _canvasPanel.Invalidate();
-            if (speakNarration) EmitCurrentStepNarration();
+            if (speakNarration) EmitStepActivated();
         }
 
         public void ReplayCurrentStep(bool speakNarration = false)
@@ -851,11 +996,12 @@ namespace FreefallWindows
                 return;
             }
             if (_steps.Count == 0) return;
+            _showAllMode = false;
             if (_currentStepIndex > 0) CompleteStrokesUpTo(_currentStepIndex - 1);
             AnimateStep(_currentStepIndex);
             UpdateStepControls();
             _canvasPanel.Invalidate();
-            if (speakNarration) EmitCurrentStepNarration();
+            if (speakNarration) EmitStepActivated();
         }
 
         public void ShowAllStepsInstant()
@@ -866,6 +1012,7 @@ namespace FreefallWindows
                 return;
             }
             if (_steps.Count == 0) return;
+            _showAllMode = true;
             _currentStepIndex = _steps.Count - 1;
             CompleteStrokesUpTo(_currentStepIndex);
             _animTimer.Stop();
@@ -889,15 +1036,22 @@ namespace FreefallWindows
             _canvasPanel.Invalidate();
         }
 
-        private void EmitCurrentStepNarration()
+        private void EmitStepActivated()
         {
             if (_currentStepIndex < 0 || _currentStepIndex >= _steps.Count) return;
-            string narr = _steps[_currentStepIndex].Narration;
-            if (string.IsNullOrWhiteSpace(narr)) return;
-            var ev = StepNarrationRequested;
-            if (ev != null)
+            string narr = (_steps[_currentStepIndex].Narration ?? "").Trim();
+            var stepEv = StepActivated;
+            if (stepEv != null)
             {
-                try { ev(narr); } catch { }
+                try { stepEv(_currentStepIndex, narr); } catch { }
+            }
+            if (!string.IsNullOrWhiteSpace(narr))
+            {
+                var ev = StepNarrationRequested;
+                if (ev != null)
+                {
+                    try { ev(narr); } catch { }
+                }
             }
         }
 
@@ -1267,9 +1421,10 @@ namespace FreefallWindows
                 g.DrawRectangle(framePen, vp.Left, vp.Top, vp.Width, vp.Height);
             }
 
-            // Render cumulative steps 0 .. _currentStepIndex
+            // Render cumulative steps for the active page: pageStart .. _currentStepIndex
             int maxStep = Math.Min(_currentStepIndex, _steps.Count - 1);
-            for (int s = 0; s <= maxStep; s++)
+            int pageStart = ComputePageStart(maxStep);
+            for (int s = pageStart; s <= maxStep; s++)
             {
                 List<ChalkStroke> list = _steps[s].Strokes;
                 bool isCurrent = (s == maxStep);
@@ -1718,10 +1873,10 @@ namespace FreefallWindows
             catch { }
         }
 
-        public void LoadSampleKhanLesson(bool completeAnimations)
+        public void LoadSampleVisualLesson(bool completeAnimations)
         {
             ExecuteCommand(new WhiteboardCommand { Verb = "wb_open", Text = "Sample Population" });
-            OnNarration("Start with the entire population of 150 million men, then draw a smaller random sample to estimate the population mean.");
+            AddNarration("Start with the entire population of 150 million men, then draw a smaller random sample to estimate the population mean.");
             ExecuteCommand(new WhiteboardCommand { Verb = "wb_text", X = 56, Y = 28, Text = "Sample Population", ColorName = "cyan", SizeName = "xl" });
             ExecuteCommand(new WhiteboardCommand { Verb = "wb_ellipse", X = 390, Y = 335, Rx = 250, Ry = 175, ColorName = "cyan", Text = "150m Men" });
             ExecuteCommand(new WhiteboardCommand { Verb = "wb_ellipse", X = 290, Y = 375, Rx = 78, Ry = 62, ColorName = "green", Text = "n = 1,000" });
@@ -1729,7 +1884,7 @@ namespace FreefallWindows
             ExecuteCommand(new WhiteboardCommand { Verb = "wb_box", X = 665, Y = 175, W = 280, H = 128, ColorName = "yellow", Text = "Sample Mean\nx\u0304 = (1/n) \u03A3 x\u1D62" });
 
             // Second worked step: Subnetting quick breakdown
-            OnNarration("Step 2: For a /26 subnet mask, borrow 2 host bits -> 2\u00B2 = 4 subnets with 62 usable hosts each (block size 64).");
+            AddNarration("Step 2: For a /26 subnet mask, borrow 2 host bits -> 2\u00B2 = 4 subnets with 62 usable hosts each (block size 64).");
             ExecuteCommand(new WhiteboardCommand { Verb = "wb_box", X = 665, Y = 352, W = 280, H = 166, ColorName = "orange", Text = "/26 Subnetting\n4 subnets \u00B7 62 hosts\n.0  .64  .128  .192" });
             ExecuteCommand(new WhiteboardCommand { Verb = "wb_line", X1 = 695, Y1 = 502, X2 = 915, Y2 = 502, ColorName = "pink" });
 
@@ -1799,7 +1954,7 @@ namespace FreefallWindows
             _stepCountLabel.BackColor = chrome;
             _stepCountLabel.ForeColor = ink2;
             StylePill(_replayBtn, pillFill, ink, border);
-            StylePill(_nextBtn, Color.FromArgb(_darkBoard ? 44 : 28, cyan), _darkBoard ? cyan : Color.FromArgb(255, 0x03, 0x69, 0xA1), cyan);
+            UpdateNextButtonStyle();
             StylePill(_allBtn, pillFill, ink2, border);
 
             Color activeChalk = ResolveChalkColor(_userChalkColor, _darkBoard);
@@ -1892,6 +2047,42 @@ namespace FreefallWindows
             }
         }
 
+        private void UpdateNextButtonStyle()
+        {
+            if (_nextBtn == null) return;
+            int total = Math.Max(1, _steps.Count);
+            int cur = Math.Max(0, Math.Min(_currentStepIndex, total - 1));
+            bool hasMore = (cur + 1 < total);
+            bool hasLesson = HasLessonContent();
+
+            if (hasMore)
+            {
+                // Prominent Canopy Orange (#FF6233) CTA when more teaching steps are queued!
+                Color canopy = Color.FromArgb(255, 0xFF, 0x62, 0x33);
+                Color canopyBorder = Color.FromArgb(255, 0xFF, 0x85, 0x5E);
+                _nextBtn.Text = "Next \u25B6";
+                _nextBtn.Enabled = true;
+                StylePill(_nextBtn, canopy, Color.White, canopyBorder);
+            }
+            else if (hasLesson)
+            {
+                // Interactive "Done ✓" finish button on the final step
+                Color green = ResolveChalkColor("green", _darkBoard);
+                Color fill = _darkBoard ? Color.FromArgb(46, green) : Color.FromArgb(28, green);
+                Color txt = _darkBoard ? green : Color.FromArgb(255, 0x15, 0x80, 0x3D);
+                _nextBtn.Text = "Done \u2713";
+                _nextBtn.Enabled = true;
+                StylePill(_nextBtn, fill, txt, green);
+            }
+            else
+            {
+                Color cyan = ResolveChalkColor("cyan", _darkBoard);
+                _nextBtn.Text = "Next \u25B6";
+                _nextBtn.Enabled = false;
+                StylePill(_nextBtn, Color.FromArgb(_darkBoard ? 36 : 24, cyan), _darkBoard ? cyan : Color.FromArgb(255, 0x03, 0x69, 0xA1), cyan);
+            }
+        }
+
         private void UpdateStepControls()
         {
             int total = Math.Max(1, _steps.Count);
@@ -1899,20 +2090,26 @@ namespace FreefallWindows
             _stepCountLabel.Text = "Step " + (cur + 1).ToString(CultureInfo.InvariantCulture) + " / " + total.ToString(CultureInfo.InvariantCulture);
 
             _backBtn.Enabled = (cur > 0);
-            _nextBtn.Enabled = (cur + 1 < total);
+            UpdateNextButtonStyle();
             _undoBtn.Enabled = (_userStrokes.Count > 0);
             _clearMineBtn.Enabled = (_userStrokes.Count > 0);
 
             string narr = (_steps.Count > 0 && cur < _steps.Count) ? (_steps[cur].Narration ?? "").Trim() : "";
+            bool hasLesson = HasLessonContent();
             if (!string.IsNullOrEmpty(narr))
             {
-                _narrationStepTag.Text = "STEP " + (cur + 1).ToString(CultureInfo.InvariantCulture) + " NARRATION";
+                _narrationStepTag.Text = "UPDRAFT TUTOR \u00B7 STEP " + (cur + 1).ToString(CultureInfo.InvariantCulture) + " OF " + total.ToString(CultureInfo.InvariantCulture);
                 _narrationLabel.Text = narr;
+            }
+            else if (hasLesson)
+            {
+                _narrationStepTag.Text = "UPDRAFT TUTOR \u00B7 STEP " + (cur + 1).ToString(CultureInfo.InvariantCulture) + " OF " + total.ToString(CultureInfo.InvariantCulture);
+                _narrationLabel.Text = _lessonTitle;
             }
             else
             {
-                _narrationStepTag.Text = "KHAN TUTOR";
-                _narrationLabel.Text = "Ask Updraft to explain any topic visually, or sketch directly on the board with chalk.";
+                _narrationStepTag.Text = "UPDRAFT TUTOR";
+                _narrationLabel.Text = "Ask Updraft to break down any problem step by step, or sketch on the board with chalk.";
             }
         }
 
@@ -1980,10 +2177,15 @@ namespace FreefallWindows
                 e.Handled = true;
                 StepBack(speakNarration: true);
             }
-            else if (e.KeyCode == Keys.Right)
+            else if (e.KeyCode == Keys.Right || (e.KeyCode == Keys.Space && !e.Control && !e.Alt && !e.Shift))
             {
                 e.Handled = true;
                 StepNext(speakNarration: true);
+            }
+            else if (e.KeyCode == Keys.R && !e.Control && !e.Alt && !e.Shift)
+            {
+                e.Handled = true;
+                ReplayCurrentStep(speakNarration: true);
             }
             else if (e.Control && e.KeyCode == Keys.Z)
             {

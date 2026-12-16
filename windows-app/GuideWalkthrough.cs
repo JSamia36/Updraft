@@ -323,6 +323,16 @@ namespace FreefallWindows
             }
         }
 
+        public GuideViewSnapshot JumpToStep(int index)
+        {
+            lock (_lock)
+            {
+                if (_steps.Count == 0 || index < 0 || index >= _steps.Count) return null;
+                _currentIndex = index;
+                return BuildSnapshotLocked();
+            }
+        }
+
         public GuideViewSnapshot CurrentSnapshot()
         {
             lock (_lock)

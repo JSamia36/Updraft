@@ -71,7 +71,8 @@ _PREVIEW_UI_QUESTION = re.compile(
     re.I,
 )
 
-# Khan Academy / Blackboard / Whiteboard visual tutoring -> always Guide (uses wb_* commands).
+# Updraft Board / Chalkboard / Whiteboard visual tutoring -> always Guide (uses wb_* commands).
+# Keeps "khan academy" recognized as a user phrasing so requests like "explain like khan academy" route to Guide.
 _WHITEBOARD_TUTOR = re.compile(
     r"(?:"
     r"\bkhan\s+academy\b"
@@ -277,7 +278,7 @@ def route_mode(
             return _resolve_action(drive_consent, modes, "action requested")
         return _resolve_guide(modes)
 
-    # 2b. Khan Academy / Whiteboard / Blackboard visual tutoring always routes to Guide
+    # 2b. Updraft Board / Chalkboard / Whiteboard visual tutoring always routes to Guide
     #     (wb_* commands run directly in Guide mode without touching mouse/keyboard).
     if _WHITEBOARD_TUTOR.search(body) or _WHITEBOARD_TUTOR.search(stripped):
         return _resolve_guide(modes)

@@ -1,4 +1,4 @@
-"""Tests for Khan Academy-style interactive Blackboard/Whiteboard commands,
+"""Tests for Updraft Board interactive chalkboard/whiteboard commands,
 safety gating, wire serialization, prompt pedagogy, and mode routing."""
 from __future__ import annotations
 
@@ -566,7 +566,10 @@ def test_prompts_include_blackboard_commands_and_drive_say_before_done():
     for verb in ("wb_open", "wb_clear", "wb_text", "wb_ellipse", "wb_box", "wb_arrow", "wb_line", "wb_plot"):
         assert verb in guide_p, f"{verb} missing from guide system prompt"
     assert "1000x600" in guide_p
-    assert "Khan Academy" in guide_p
+    assert "Updraft Board" in guide_p
+    assert "Interactive Chalkboard" in guide_p
+    assert "4 to 6" in guide_p
+    assert "Khan Academy" not in guide_p
 
     drive_p = system_prompt("pixels", guide=False)
     assert 'Always emit say "clear concise answer" BEFORE done "summary"' in drive_p

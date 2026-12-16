@@ -242,7 +242,7 @@ namespace FreefallWindows
         public event Action<int> DisplaySwitched;
 
         /// <summary>
-        /// Fired when the brain emits a Khan Academy Blackboard visual command (`wb_*`).
+        /// Fired when the brain emits an Updraft Board interactive chalkboard command (`wb_*`).
         /// Always read-only visual; executes in ALL modes with zero mouse/keyboard injection.
         /// </summary>
         public event Action<WhiteboardCommand> WhiteboardCommandReceived;
@@ -573,7 +573,7 @@ namespace FreefallWindows
                 SplitVerb(rest, out verb, out rest);
             }
 
-            // Khan Academy Blackboard (`wb_*`) visual commands are read-only and execute in ALL modes.
+            // Updraft Board (`wb_*`) visual commands are read-only and execute in ALL modes.
             if (verb.StartsWith("wb_", StringComparison.OrdinalIgnoreCase))
             {
                 WhiteboardCommand wbCmd = ParseWhiteboardCommand(verb, rest, structuredArgs);

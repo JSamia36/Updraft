@@ -2,7 +2,7 @@
 
 **Talk, it clicks — or explains, highlights, and teaches right on your screen.**
 
-[Updraft](https://github.com/JSamia36/Updraft) is a native Windows 10/11 voice-and-screen AI companion built on the open-source [Freefall](https://github.com/walidboulanouar/freefall) (MIT) architecture and protocol. It combines a responsive Windows 11 native client with interactive **Epic Pen** screen drawing, the animated **Updraft Blackboard** visual tutor, **local Whisper** and cloud speech recognition, **ElevenLabs** / **OpenAI** / **Windows SAPI** speech synthesis, behind-window **Private** capture, multi-monitor awareness, **Dark/Light/System + Acrylic** styling, and **1-click Codex App, Antigravity App & Claude** linking.
+[Updraft](https://github.com/JSamia36/Updraft) is a native Windows 10/11 voice-and-screen AI companion built on the open-source [Freefall](https://github.com/walidboulanouar/freefall) (MIT) architecture and protocol. It combines a responsive Windows 11 native client with interactive **Epic Pen** screen drawing, the animated **Updraft Board** interactive chalkboard & visual tutor, **local Whisper** and cloud speech recognition, **ElevenLabs** / **OpenAI** / **Windows SAPI** speech synthesis, behind-window **Private** capture, multi-monitor awareness, **Dark/Light/System + Acrylic** styling, and **1-click Codex App, Antigravity App & Claude** linking.
 
 ---
 
@@ -16,8 +16,8 @@
   - **Auto (Smart) Mode**: zero-latency (`< 0.1 ms`, no LLM call) per-turn intent router so you can stay in one mode without manual switching — routes explanations, questions, blackboard tutoring, and anything ambiguous fail-safe to **Guide** (never clicking unexpectedly), explicit previews (*"dry run"*, *"preview"*, *"without clicking"*) to **Dry-run**, and actions, 0-ms DaVinci/Excel/universal shortcuts, or mixed requests (*"find the bug and fix it"*) to **Drive** (falling back to **Background** or **Dry-run** when Drive consent is not granted), restoring the safe resting mode automatically after every turn.
   - **7-Tab Updraft Settings Dialog**: **General** (Theme, Acrylic backdrop, multi-monitor picker, Private single-app capture, Pointer lane, auto-start), **Models & Links** (Codex, Claude CLI, Ollama, DPAPI-encrypted API keys, **Live API Key Ping**, MCP linking), **Voice** (Whisper / OpenAI / SAPI STT, Hands-Free VAD with `"Hey Updraft"` / `"Hey Freefall"` wake phrases, ElevenLabs / OpenAI / Windows TTS, Voice Macros), **Safety**, **Shortcuts**, **Privacy**, and **About**.
 
-- **Updraft Blackboard Visual Tutor (`Ctrl+Shift+B`)**:
-  - Interactive animated chalk blackboard / clean light whiteboard (`UPDRAFT BOARD`) that draws step-by-step diagrams, curves, arrows, and equations while narrating aloud.
+- **Interactive Chalkboard & Visual Tutor (`Updraft Board`, `Ctrl+Shift+B`)**:
+  - Interactive animated dark chalkboard / clean light whiteboard (`UPDRAFT BOARD`) that draws step-by-step diagrams, curves, arrows, and equations while narrating aloud one step at a time with full multi-page Back/Next history.
   - Sketch directly on the board with chalk and let Updraft see your annotations (`AI Sees`), step back/replay/next, or copy high-res PNG snapshots.
 
 - **Behind-Window Private Capture, Multi-Monitor Switching & Mode-Adaptive Speed**:
@@ -71,7 +71,7 @@ Updraft/
 1. Double-click **`Launch Updraft.cmd`** (or **`Setup Updraft.cmd`** to install Desktop & Start Menu **`Updraft.lnk`** shortcuts).
 2. **Talk from any app**: Hold **`Ctrl+Space`** (or toggle Hands-Free with **`Ctrl+Shift+M`** and say *"Hey Updraft"*) and speak (e.g., *"Highlight step 1 and explain why 140 is positive"* or *"Scroll down"*).
 3. **Draw with Epic Pen**: Click **Draw** or press **`Ctrl+Shift+D`**, highlight or circle something on screen, then hold **`Ctrl+Space`** to ask about it.
-4. **Open Updraft Blackboard**: Click **Board** or press **`Ctrl+Shift+B`** for step-by-step animated chalk explanations.
+4. **Open Updraft Board**: Click **Board** or press **`Ctrl+Shift+B`** for step-by-step animated chalk explanations.
 5. **Link with Codex App / Antigravity / Claude**: Click any pill on the panel (or run `.\.venv\Scripts\freefall.exe link all`).
 6. **Emergency Stop**: Press **`Esc` twice** within 1 second from any app.
 

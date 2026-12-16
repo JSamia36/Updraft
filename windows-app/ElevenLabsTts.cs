@@ -701,16 +701,23 @@ namespace FreefallWindows
                    low.Contains("format");
         }
 
+        public static Dictionary<string, object> BuildVoiceSettings(double speed)
+        {
+            return new Dictionary<string, object>
+            {
+                { "stability", 0.42 },
+                { "similarity_boost", 0.78 },
+                { "style", 0.20 },
+                { "use_speaker_boost", true },
+                { "speed", speed }
+            };
+        }
+
         private HttpWebRequest CreateTtsRequest(SpeakJob job, double speed, string outputFormat, out byte[] bodyBytes)
         {
             EnsureTls12();
             var js = new JavaScriptSerializer();
-            var voiceSettings = new Dictionary<string, object>
-            {
-                { "stability", 0.5 },
-                { "similarity_boost", 0.75 },
-                { "speed", speed }
-            };
+            var voiceSettings = BuildVoiceSettings(speed);
             var payload = new Dictionary<string, object>
             {
                 { "text", job.Text },
@@ -1263,7 +1270,7 @@ namespace FreefallWindows
                 }
             }
 
-            // 2. Speed mapping (-4..+4 -> 0.80..1.20, clamped 0.70..1.20)
+            // 2. Speed mapping (-4..+4 -> 0.80..1.20, clamped 0.70..1.20) & natural voice settings
             if (Math.Abs(MapRateToSpeed(-4) - 0.80) > 0.001 ||
                 Math.Abs(MapRateToSpeed(0) - 1.00) > 0.001 ||
                 Math.Abs(MapRateToSpeed(4) - 1.20) > 0.001 ||
@@ -1271,6 +1278,15 @@ namespace FreefallWindows
                 Math.Abs(MapRateToSpeed(10) - 1.20) > 0.001)
             {
                 detail = "MapRateToSpeed bounds invalid";
+                return false;
+            }
+            var vs = BuildVoiceSettings(1.0);
+            if (Math.Abs(Convert.ToDouble(vs["stability"], CultureInfo.InvariantCulture) - 0.42) > 0.001 ||
+                Math.Abs(Convert.ToDouble(vs["similarity_boost"], CultureInfo.InvariantCulture) - 0.78) > 0.001 ||
+                Math.Abs(Convert.ToDouble(vs["style"], CultureInfo.InvariantCulture) - 0.20) > 0.001 ||
+                !Convert.ToBoolean(vs["use_speaker_boost"], CultureInfo.InvariantCulture))
+            {
+                detail = "BuildVoiceSettings expressive defaults invalid";
                 return false;
             }
 

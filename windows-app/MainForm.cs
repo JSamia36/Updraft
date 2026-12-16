@@ -219,6 +219,7 @@ namespace FreefallWindows
         private DateTime _miniHudMicDownUtc = DateTime.MinValue;
         private bool _miniHudToggleRecording;
         private bool _whiteboardHotkeyRegistered;
+        private volatile bool _whiteboardSessionActive;
 
         // Per-task speech & escalation tracking so silent Drive/investigation completions always speak & show answer
         private int _taskSpokeCount;
@@ -1209,7 +1210,7 @@ namespace FreefallWindows
             _trayMenu.Items.Add(_trayMiniHudItem);
 
             _trayMenu.Items.Add("Toggle Epic Pen Draw (Ctrl+Shift+D)", null, delegate { TogglePenDock(); });
-            _trayMenu.Items.Add("Toggle Updraft Blackboard (Ctrl+Shift+B)", null, delegate { ToggleWhiteboard(); });
+            _trayMenu.Items.Add("Toggle Updraft Board (Ctrl+Shift+B)", null, delegate { ToggleWhiteboard(); });
             _trayMenu.Items.Add("Clear Screen Ink", null, delegate { ClearVisuals(); });
             _trayMenu.Items.Add("-");
             _trayMenu.Items.Add("History...", null, delegate { OpenHistory(null); });
@@ -1257,21 +1258,28 @@ namespace FreefallWindows
             _explainCard.DismissRequested += AcknowledgeAndDismissGuide;
             _walkthrough.Dismissed += delegate { SafeUi(OnWalkthroughDismissed); };
 
-            _whiteboard.StepNarrationRequested += narr =>
+            _whiteboard.StepActivated += OnWhiteboardStepActivated;
+            _whiteboard.LessonDismissed += delegate
             {
-                if (!string.IsNullOrWhiteSpace(narr))
+                SafeUi(() =>
                 {
-                    _voice.Speak(narr, interrupt: true);
-                }
+                    _whiteboardSessionActive = false;
+                    _voice.StopSpeaking();
+                    SyncWalkthroughState(_walkthrough.IsActive);
+                });
             };
             _whiteboard.VisibilityChanged += delegate
             {
                 SafeUi(() =>
                 {
                     UpdateBoardButtonStyle();
-                    if (!_whiteboard.Visible && !_walkthrough.IsActive)
+                    if (!_whiteboard.Visible)
                     {
-                        SyncWalkthroughState(false);
+                        _whiteboardSessionActive = false;
+                        if (!_walkthrough.IsActive)
+                        {
+                            SyncWalkthroughState(false);
+                        }
                     }
                 });
             };
@@ -2039,9 +2047,35 @@ namespace FreefallWindows
             }
         }
 
+        private void OnWhiteboardStepActivated(int stepIndex, string narration)
+        {
+            SafeUi(() =>
+            {
+                if (!string.IsNullOrWhiteSpace(narration))
+                {
+                    _sounds.PlayStep();
+                    _voice.Speak(narration, interrupt: true);
+                }
+                // Sync paired on-screen GuideWalkthrough highlights if any exist for this step
+                var snap = _walkthrough.JumpToStep(stepIndex);
+                if (snap != null && snap.Step != null && snap.Step.Marks.Count > 0)
+                {
+                    _overlay.ReplaceAiMarks(snap.Step.Marks, snap.StepBadgeText);
+                    if (snap.Step.FocusPoint.HasValue)
+                    {
+                        _overlay.Buddy.FlyTo(snap.Step.FocusPoint.Value, true);
+                    }
+                    RefreshClearInkVisibility();
+                }
+            });
+        }
+
         private void OnExecutorWhiteboardCommand(WhiteboardCommand cmd)
         {
             if (cmd == null) return;
+            // Set synchronously BEFORE SafeUi/BeginInvoke so subsequent `say` events
+            // arriving on the WebSocket thread ALWAYS see the active board session in strict order!
+            _whiteboardSessionActive = true;
             SafeUi(() =>
             {
                 if (_whiteboard == null || _whiteboard.IsDisposed) return;
@@ -3416,11 +3450,11 @@ namespace FreefallWindows
             paletteItems.Add(new PaletteCommandItem
             {
                 Id = "tool.whiteboard",
-                Title = "Open Updraft Blackboard",
-                Subtitle = "Interactive animated chalk blackboard & visual tutor (Ctrl+Shift+B)",
+                Title = "Open Updraft Board (Visual Tutor)",
+                Subtitle = "Interactive animated chalkboard & step-by-step visual tutor (Ctrl+Shift+B)",
                 Category = "Tools",
                 ActionKey = "tool:whiteboard",
-                Keywords = "updraft whiteboard blackboard chalkboard khan academy tutor diagram math draw",
+                Keywords = "updraft board whiteboard blackboard chalkboard visual tutor diagram math draw",
                 Priority = 74
             });
             using (var dlg = new CommandPaletteDialog(paletteItems, appName, anchor, true))
@@ -4615,6 +4649,8 @@ namespace FreefallWindows
         private void ClearVisuals()
         {
             _pendingWalkthroughResetOnNewTask = false;
+            _whiteboardSessionActive = false;
+            if (_whiteboard != null && !_whiteboard.IsDisposed) _whiteboard.EndSession();
             _walkthrough.Dismiss();
             SyncWalkthroughState(false);
             _overlay.ClearMarks();
@@ -4628,6 +4664,8 @@ namespace FreefallWindows
         private void AcknowledgeAndDismissGuide()
         {
             _pendingWalkthroughResetOnNewTask = false;
+            _whiteboardSessionActive = false;
+            if (_whiteboard != null && !_whiteboard.IsDisposed) _whiteboard.EndSession();
             _walkthrough.Dismiss();
             SyncWalkthroughState(false);
             _voice.StopSpeaking();
@@ -4659,6 +4697,9 @@ namespace FreefallWindows
                             _whiteboard.ReplayCurrentStep(speakNarration: true);
                             return;
                         case "dismiss":
+                            _whiteboardSessionActive = false;
+                            _whiteboard.EndSession();
+                            _voice.StopSpeaking();
                             _whiteboard.Hide();
                             SyncWalkthroughState(_walkthrough.IsActive);
                             return;
@@ -4695,7 +4736,7 @@ namespace FreefallWindows
                     _overlay.Buddy.DismissTranscriptBubble();
                     _overlay.Buddy.ClearBubble();
                     var cur = _walkthrough.CurrentSnapshot();
-                    if (cur != null && cur.Step != null && !string.IsNullOrWhiteSpace(cur.Step.SayText))
+                    if (!_whiteboardSessionActive && cur != null && cur.Step != null && !string.IsNullOrWhiteSpace(cur.Step.SayText))
                     {
                         _explainCard.ShowStep(cur, Location);
                     }
@@ -4828,17 +4869,26 @@ namespace FreefallWindows
                 _lastSpokenInTask = trimmedSay;
             }
 
-            if (_whiteboard != null && !_whiteboard.IsDisposed && _whiteboard.IsSessionActive)
+            if (_whiteboard != null && !_whiteboard.IsDisposed && (_whiteboardSessionActive || _whiteboard.IsSessionActive))
             {
+                // Keep any paired on-screen Guide marks aligned with whiteboard step indices
+                bool ignoredWalkSpeak;
+                _walkthrough.AddSay(trimmedSay, out ignoredWalkSpeak);
                 SyncWalkthroughState(true);
                 SafeUi(() =>
                 {
+                    if (_whiteboard == null || _whiteboard.IsDisposed) return;
                     _overlay.Buddy.DismissTranscriptBubble();
                     _overlay.Buddy.ClearBubble();
                     _explainCard.Hide();
-                    _whiteboard.OnNarration(trimmedSay);
-                    _voice.Speak(trimmedSay, interrupt: false);
-                    AddStatusNote("Board: " + (trimmedSay.Length > 64 ? trimmedSay.Substring(0, 64) + "..." : trimmedSay));
+                    bool speakNow;
+                    _whiteboard.AddNarration(trimmedSay, out speakNow);
+                    if (speakNow)
+                    {
+                        _sounds.PlayStep();
+                        _voice.Speak(trimmedSay, interrupt: true);
+                        AddStatusNote("Board: " + (trimmedSay.Length > 64 ? trimmedSay.Substring(0, 64) + "..." : trimmedSay));
+                    }
                 });
                 return;
             }
@@ -4901,11 +4951,15 @@ namespace FreefallWindows
             if (state == "active" && _lastTaskFinished)
             {
                 ResetTaskSpeechTracking();
+                _whiteboardSessionActive = false;
+                if (_whiteboard != null && !_whiteboard.IsDisposed) _whiteboard.EndSession();
             }
             if (state == "active" && (_lastTaskFinished || _pendingWalkthroughResetOnNewTask) && (EffectiveTurnMode == "guide" || _settings.Mode == "auto"))
             {
                 _lastTaskFinished = false;
                 _pendingWalkthroughResetOnNewTask = false;
+                _whiteboardSessionActive = false;
+                if (_whiteboard != null && !_whiteboard.IsDisposed) _whiteboard.EndSession();
                 _walkthrough.BeginNewTurn();
                 SyncWalkthroughState(false);
                 _overlay.ClearAiMarks();
@@ -5087,7 +5141,7 @@ namespace FreefallWindows
                 _lastSpokenInTask = summary;
             }
 
-            bool boardActive = (_whiteboard != null && !_whiteboard.IsDisposed && _whiteboard.IsSessionActive);
+            bool boardActive = (_whiteboard != null && !_whiteboard.IsDisposed && (_whiteboardSessionActive || _whiteboard.IsSessionActive));
             bool showAnswerCard = _taskWasEscalated || (wasSilentBefore && summary.Length >= 28);
             if (showAnswerCard && !boardActive)
             {

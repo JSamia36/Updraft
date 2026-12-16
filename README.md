@@ -85,15 +85,15 @@ Start-Process -FilePath "$dest\windows-app\FreefallWindows.exe" -WorkingDirector
 
 ---
 
-## Khan Academy-Style Interactive Chalk Blackboard
+## Interactive Chalkboard & Visual Tutor (Updraft Board)
 
 Ask Updraft to explain a math proof, statistics concept, network subnet, or system architecture — or press **`Ctrl+Shift+B`** anytime to open the interactive **Updraft Board**.
 
 - **Progressive 60 FPS hand-drawn chalk strokes** with deterministic sketch wobble, glowing chalk-tip sparks, and synchronized step-by-step narration below the canvas (never covering the diagram).
-- **Step controls & co-drawing:** Step **Back / Replay / Next / All**, sketch directly on the board with your own chalk swatches (`AI Sees` lets Updraft inspect your annotations!), toggle **Dark Chalk Blackboard** / **Light Whiteboard**, or click **Copy PNG** to paste straight into notes.
+- **Step controls & co-drawing:** Step **Back / Replay / Next / All**, sketch directly on the board with your own chalk swatches (`AI Sees` lets Updraft inspect your annotations!), toggle **Dark Chalkboard** / **Light Whiteboard**, or click **Copy PNG** to paste straight into notes.
 
 <p align="center">
-  <img src="assets/updraft-blackboard-demo.gif" alt="Updraft Khan Academy-style interactive chalk blackboard drawing Sample Population and Standard Error diagrams step by step with synchronized narration." width="800">
+  <img src="assets/updraft-blackboard-demo.gif" alt="Updraft Board interactive chalkboard drawing Sample Population and Standard Error diagrams step by step with synchronized narration." width="800">
 </p>
 
 ---
@@ -116,8 +116,8 @@ Built specifically for Windows 10 and 11 with synchronized **Dark & Light themes
 
 - **Smart Auto Mode (`Auto | Guide | Dry-run | Bg | Drive`) + Autonomous DevTools Inspection**
   Ask a question and Updraft automatically answers, points, highlights, and walks you through step by step in **Guide** mode. Ask it to act and it clicks, types, pastes structured content, or runs autonomous browser/DevTools diagnostics — while **Dry-run** previews every step without clicking, **Bg** acts in target apps without moving your cursor, and **Drive** uses full mouse & keyboard control.
-- **Khan Academy Chalk Blackboard (`Ctrl+Shift+B`)**
-  Step-by-step animated chalk lessons with synchronized spoken & written narration, Dark/Light board modes, interactive user chalk pens, and one-click PNG export.
+- **Interactive Chalkboard & Visual Tutor (`Ctrl+Shift+B`)**
+  Step-by-step animated chalk lessons on **Updraft Board** with synchronized spoken & written narration, multi-page history, Dark/Light board modes, interactive user chalk pens, and one-click PNG export.
 - **Epic Pen Co-Drawing (`Ctrl+Shift+D`)**
   Circle a bug, underline a formula, or draw arrows directly on top of any Windows app — Updraft sees your ink on screen and draws visual callouts right back.
 - **Smart Multi-Monitor Vision**
@@ -143,7 +143,7 @@ Built specifically for Windows 10 and 11 with synchronized **Dark & Light themes
 | **`Ctrl+Space`** *(hold)* | Push-to-talk from any Windows app |
 | **`Ctrl+Shift+M`** | Toggle Hands-Free Voice (VAD) listening |
 | **`Ctrl+Shift+D`** | Toggle Epic Pen screen co-drawing overlay |
-| **`Ctrl+Shift+B`** | Open or focus the Updraft Chalk Blackboard |
+| **`Ctrl+Shift+B`** | Open or focus the Updraft Board (Interactive Chalkboard) |
 | **`Ctrl+K`** | Open Quick Workflow Actions & Voice Macros palette |
 | **`Esc` × 2** | Emergency stop — immediately halts all actions and speech |
 
