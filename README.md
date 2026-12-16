@@ -39,6 +39,50 @@ No terminal setup or admin rights required.
 
 > **Windows SmartScreen note:** Because `FreefallWindows.exe` is an unsigned open-source community build, Windows Defender SmartScreen may display a prompt on first launch. Click **More info → Run anyway** to proceed.
 
+### Or: Install with Your AI Agent (Antigravity, Claude Code, Codex, Cursor)
+
+Just paste this into your AI coding agent on Windows:
+
+> Install Updraft for Windows from `https://github.com/JSamia36/Updraft` into `%USERPROFILE%\Updraft`, run the non-interactive setup script, verify `--self-test`, and launch it for me.
+
+<details>
+<summary><b>Instructions for AI Agents (exact Windows PowerShell steps)</b></summary>
+
+Run these commands in **Windows PowerShell** (no admin rights required):
+
+```powershell
+# 1. Clone (or download & extract the latest release zip)
+$dest = Join-Path $env:USERPROFILE 'Updraft'
+if (Get-Command git -ErrorAction SilentlyContinue) {
+    git clone https://github.com/JSamia36/Updraft.git $dest
+} else {
+    $zip = Join-Path $env:TEMP 'Updraft-Windows-Setup.zip'
+    Invoke-WebRequest -Uri 'https://github.com/JSamia36/Updraft/releases/latest/download/Updraft-Windows-Setup.zip' -OutFile $zip
+    Expand-Archive -Path $zip -DestinationPath $dest -Force
+    Remove-Item $zip -Force
+}
+
+# 2. Install Python / uv + .venv + local Whisper voice deps, build if needed, and create shortcuts (non-interactive)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$dest\windows-app\setup.ps1" -InstallShortcuts -NoLaunch -SkipShortcutsPrompt
+
+# 3. Verify the native app & local brain dependencies
+& "$dest\windows-app\FreefallWindows.exe" --self-test
+& "$dest\.venv\Scripts\python.exe" -c "import freefall, faster_whisper, PIL, mss, websockets, uvicorn, mcp, win32api; print('ALL_OK')"
+
+# 4. (Optional) Link Updraft MCP tools into installed Codex / Antigravity / Claude apps
+& "$dest\.venv\Scripts\freefall.exe" link all
+
+# 5. Launch Updraft (background)
+Start-Process -FilePath "$dest\windows-app\FreefallWindows.exe" -WorkingDirectory $dest
+```
+
+**Notes for Agents:**
+- `windows-app\setup.ps1` automatically unblocks downloaded files (`Unblock-File`), bootstraps `uv` + standalone Python 3.13 without admin privileges if Python 3.11+ is missing, installs `freefall` + `requirements-windows.txt`, and builds `windows-app\FreefallWindows.exe` via built-in .NET Framework 4.x `csc.exe` if not already present.
+- After launch, tell the user to complete onboarding (sign in with Codex/Claude or enter an API key, and optionally add an ElevenLabs key in **Settings → Voice**).
+- To check provider readiness at any time: `& "$dest\.venv\Scripts\freefall.exe" doctor`.
+
+</details>
+
 ---
 
 ## Khan Academy-Style Interactive Chalk Blackboard
