@@ -1,13 +1,13 @@
 <#
 .SYNOPSIS
-    Builds, verifies, and optionally installs Desktop and Start Menu shortcuts for Freefall for Windows.
+    Builds, verifies, and optionally installs Desktop and Start Menu shortcuts for Updraft for Windows.
 
 .DESCRIPTION
     1. Builds windows-app\FreefallWindows.exe via windows-app\build.ps1.
     2. Runs windows-app\FreefallWindows.exe --self-test and verifies exit code 0.
     3. Unless -SkipTests is passed, runs .venv\Scripts\pytest.exe on tests\test_windows_*.py.
-    4. When -InstallShortcuts is passed, creates Desktop and Start Menu shortcuts pointing to
-       windows-app\FreefallWindows.exe (using %USERPROFILE%\.freefall\freefall.ico if present).
+    4. When -InstallShortcuts is passed, creates Desktop and Start Menu shortcuts ("Updraft.lnk")
+       pointing to windows-app\FreefallWindows.exe (using %USERPROFILE%\.freefall\freefall.ico if present).
 #>
 [CmdletBinding()]
 param(
@@ -27,7 +27,10 @@ if (-not (Test-Path -LiteralPath $buildScript)) {
     throw "Missing build script: $buildScript"
 }
 
-Write-Host '[1/4] Building FreefallWindows.exe...'
+Write-Host '============================================================'
+Write-Host '  Updraft for Windows - Build & Verify'
+Write-Host '============================================================'
+Write-Host '[1/4] Building Updraft (windows-app\FreefallWindows.exe)...'
 & $buildScript
 if ($LASTEXITCODE -ne 0) {
     throw "build.ps1 failed with exit code $LASTEXITCODE"
@@ -79,8 +82,8 @@ if ($InstallShortcuts) {
     }
 
     $shortcutTargets = @(
-        (Join-Path $desktopDir 'Freefall for Windows.lnk'),
-        (Join-Path $startMenuPrograms 'Freefall for Windows.lnk')
+        (Join-Path $desktopDir 'Updraft.lnk'),
+        (Join-Path $startMenuPrograms 'Updraft.lnk')
     )
 
     $customIcon = Join-Path $env:USERPROFILE '.freefall\freefall.ico'
@@ -92,7 +95,7 @@ if ($InstallShortcuts) {
             $shortcut = $wshShell.CreateShortcut($lnkPath)
             $shortcut.TargetPath = $exePath
             $shortcut.WorkingDirectory = $repoRoot
-            $shortcut.Description = 'Freefall for Windows - Talk, it clicks or explains on screen'
+            $shortcut.Description = 'Updraft for Windows - Talk, it clicks or explains on screen'
             $shortcut.IconLocation = $iconLocation
             $shortcut.Save()
             $createdShortcuts += $lnkPath
@@ -110,7 +113,7 @@ else {
 }
 
 Write-Host ''
-Write-Host "Package complete: $exePath"
+Write-Host "Updraft for Windows package complete: $exePath"
 if ($createdShortcuts.Count -gt 0) {
     Write-Host 'Shortcuts installed:'
     foreach ($s in $createdShortcuts) {

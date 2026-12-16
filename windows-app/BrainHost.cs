@@ -367,7 +367,7 @@ namespace FreefallWindows
             string python = FindPythonExe(repoRoot);
             if (string.Equals(python, "python.exe", StringComparison.OrdinalIgnoreCase))
             {
-                EmitLog("Python runtime (.venv\\Scripts\\python.exe or python\\python.exe) was not found. Close Freefall and double-click Setup Freefall.cmd to install dependencies.");
+                EmitLog("Python runtime (.venv\\Scripts\\python.exe or python\\python.exe) was not found. Close Updraft and double-click Setup Updraft.cmd to install dependencies.");
             }
             Port = !string.IsNullOrEmpty(customUrl) ? requestedPort : PickFreePort(requestedPort);
             _activeWsUrl = !string.IsNullOrEmpty(customUrl) ? customUrl : ("ws://127.0.0.1:" + Port + "/v1/session");
@@ -443,17 +443,17 @@ namespace FreefallWindows
                     if (_proc == proc) _proc = null;
                 }
                 try { proc.Dispose(); } catch { }
-                EmitLog("Failed to launch Python brain (" + python + "): " + ex.Message + ". Close Freefall and double-click Setup Freefall.cmd to install or repair .venv.");
+                EmitLog("Failed to launch Python brain (" + python + "): " + ex.Message + ". Close Updraft and double-click Setup Updraft.cmd to install or repair .venv.");
                 return false;
             }
 
-            EmitLog("Starting Freefall brain on port " + Port + " (" + provider + ")...");
+            EmitLog("Starting Updraft brain on port " + Port + " (" + provider + ")...");
             var sw = Stopwatch.StartNew();
             while (sw.Elapsed.TotalSeconds < 12.0)
             {
                 if (proc.HasExited)
                 {
-                    EmitLog("Brain exited early with code " + proc.ExitCode + ". If Python dependencies are missing or broken, close Freefall and run Setup Freefall.cmd.");
+                    EmitLog("Brain exited early with code " + proc.ExitCode + ". If Python dependencies are missing or broken, close Updraft and run Setup Updraft.cmd.");
                     return false;
                 }
                 if (!IsPortFree(Port))
@@ -963,7 +963,7 @@ namespace FreefallWindows
             }
             catch (Exception ex)
             {
-                return RedactSecrets("Failed to run Python (" + python + "): " + ex.Message + ". Run Setup Freefall.cmd to install or repair .venv.", _knownSecrets);
+                return RedactSecrets("Failed to run Python (" + python + "): " + ex.Message + ". Run Setup Updraft.cmd to install or repair .venv.", _knownSecrets);
             }
         }
 

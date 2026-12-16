@@ -2714,7 +2714,7 @@ namespace FreefallWindows
                     {
                         Ok = false,
                         Error = "occluded_by_freefall",
-                        LocalNote = "Click target is behind the Freefall window; move or hide Freefall to click there"
+                        LocalNote = "Click target is behind the Updraft window; move or hide Updraft to click there"
                     };
                 }
             }

@@ -4848,7 +4848,7 @@ namespace FreefallWindows
 
             _titleLabel = new Label
             {
-                Text = "FREEFALL GUIDE",
+                Text = "UPDRAFT GUIDE",
                 ForeColor = FreefallTheme.CanopyDark,
                 Font = new Font("Segoe UI Semibold", 8.8f, FontStyle.Regular),
                 AutoSize = true,
@@ -5280,7 +5280,7 @@ namespace FreefallWindows
             }
             else
             {
-                _titleLabel.Text = "FREEFALL GUIDE";
+                _titleLabel.Text = "UPDRAFT GUIDE";
                 _titleLabel.ForeColor = FreefallTheme.CanopyDark;
                 _dotsPanel.Visible = false;
             }
@@ -5356,7 +5356,7 @@ namespace FreefallWindows
                 return;
             }
             ShowMessage(text.Trim(), anchorTopLeft);
-            _titleLabel.Text = "FREEFALL ANSWER";
+            _titleLabel.Text = "UPDRAFT ANSWER";
             _titleLabel.ForeColor = FreefallTheme.Landed;
             _dotsPanel.Visible = false;
             _hintLabel.Text = "Click Copy or Got it  \u2022  Esc dismisses";
@@ -5440,6 +5440,7 @@ namespace FreefallWindows
         private readonly double[] _barTargets = new double[MiniBarCount];
         private readonly double[] _barLevels = new double[MiniBarCount];
         private readonly Timer _animTimer;
+        private readonly ToolTip _toolTip = new ToolTip { InitialDelay = 250, ReshowDelay = 120 };
 
         private string _statusText = "Auto \u00B7 Ready";
         private Color _dotColor = FreefallTheme.Landed;
@@ -5480,6 +5481,8 @@ namespace FreefallWindows
             StartPosition = FormStartPosition.Manual;
             TopMost = true;
             DoubleBuffered = true;
+            Text = "Updraft Mini-HUD";
+            AccessibleName = "Updraft Mini-HUD";
             Size = new Size(HudWidth, HudHeight);
             MinimumSize = new Size(HudWidth, HudHeight);
             MaximumSize = new Size(HudWidth, HudHeight);
@@ -5487,6 +5490,7 @@ namespace FreefallWindows
             ForeColor = FreefallTheme.Ink;
             Font = new Font("Segoe UI Semibold", 8.2f);
             Cursor = Cursors.Hand;
+            _toolTip.SetToolTip(this, "Updraft Mini-HUD");
 
             _animTimer = new Timer { Interval = 36 };
             _animTimer.Tick += delegate { StepMiniAnimation(); };
@@ -5611,7 +5615,7 @@ namespace FreefallWindows
                 return;
             }
 
-            string nextText = string.IsNullOrWhiteSpace(statusText) ? "Freefall" : statusText.Trim();
+            string nextText = string.IsNullOrWhiteSpace(statusText) ? "Updraft" : statusText.Trim();
             bool changed = (_statusText != nextText) || (_dotColor.ToArgb() != dotColor.ToArgb()) || (_isListening != listening) || (_isBusy != busy);
             _statusText = nextText;
             _dotColor = dotColor;
@@ -5968,6 +5972,7 @@ namespace FreefallWindows
             if (disposing)
             {
                 try { _animTimer.Stop(); _animTimer.Dispose(); } catch { }
+                try { _toolTip.Dispose(); } catch { }
             }
             base.Dispose(disposing);
         }

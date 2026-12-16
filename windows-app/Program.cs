@@ -78,8 +78,8 @@ namespace FreefallWindows
             try
             {
                 MessageBox.Show(
-                    "Freefall hit an unexpected error:\n\n" + ex.Message + "\n\nFull details saved to ~/.freefall/windows-app-crash.log",
-                    "Freefall for Windows",
+                    "Updraft hit an unexpected error:\n\n" + ex.Message + "\n\nFull details saved to ~/.freefall/windows-app-crash.log",
+                    "Updraft for Windows",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error
                 );
@@ -700,13 +700,32 @@ namespace FreefallWindows
                         // Verify Wave B: WaveformMeter, CommandPaletteDialog (filter + Dark/Light), MiniHudForm (Dark/Light), and TryStripWakeWord
                         double[] sampleBands = new[] { 0.20, 0.55, 0.90, 0.75, 0.45, 0.65, 0.85, 0.30 };
                         string strippedWake;
+                        if (!VoiceEngine.TryStripWakeWord("Hey Updraft open Excel", "updraft", out strippedWake) ||
+                            !string.Equals(strippedWake, "open Excel", StringComparison.OrdinalIgnoreCase))
+                        {
+                            Console.Error.WriteLine("FAIL: VoiceEngine.TryStripWakeWord failed on 'Hey Updraft open Excel'");
+                            return 44;
+                        }
+                        if (!VoiceEngine.TryStripWakeWord("Updraft, split clip", "updraft", out strippedWake) ||
+                            !string.Equals(strippedWake, "split clip", StringComparison.OrdinalIgnoreCase))
+                        {
+                            Console.Error.WriteLine("FAIL: VoiceEngine.TryStripWakeWord failed on 'Updraft, split clip'");
+                            return 44;
+                        }
+                        if (!VoiceEngine.TryStripWakeWord("Hey Freefall open Excel", "updraft", out strippedWake) ||
+                            !string.Equals(strippedWake, "open Excel", StringComparison.OrdinalIgnoreCase))
+                        {
+                            Console.Error.WriteLine("FAIL: VoiceEngine.TryStripWakeWord failed on 'Hey Freefall open Excel' with updraft wake setting");
+                            return 44;
+                        }
                         if (!VoiceEngine.TryStripWakeWord("Hey Freefall open Excel", "freefall", out strippedWake) ||
                             !string.Equals(strippedWake, "open Excel", StringComparison.OrdinalIgnoreCase))
                         {
                             Console.Error.WriteLine("FAIL: VoiceEngine.TryStripWakeWord failed on 'Hey Freefall open Excel'");
                             return 44;
                         }
-                        if (VoiceEngine.TryStripWakeWord("open Excel without wake word", "freefall", out strippedWake))
+                        if (VoiceEngine.TryStripWakeWord("open Excel without wake word", "updraft", out strippedWake) ||
+                            VoiceEngine.TryStripWakeWord("open Excel without wake word", "freefall", out strippedWake))
                         {
                             Console.Error.WriteLine("FAIL: VoiceEngine.TryStripWakeWord matched non-wake utterance");
                             return 45;

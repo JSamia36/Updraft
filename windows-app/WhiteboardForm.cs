@@ -291,7 +291,7 @@ namespace FreefallWindows
         private bool _visibleToAi = true;
         private bool _chalkPenEnabled = true;
         private string _userChalkColor = "yellow";
-        private string _lessonTitle = "Freefall Blackboard";
+        private string _lessonTitle = "Updraft Blackboard";
         private string _handFontFamily;
 
         // UI controls
@@ -342,7 +342,7 @@ namespace FreefallWindows
             ShowInTaskbar = true;
             KeyPreview = true;
             DoubleBuffered = true;
-            Text = "Freefall Blackboard";
+            Text = "Updraft Blackboard";
             MinimumSize = new Size(560, 400);
             Size = new Size(820, 560);
 
@@ -368,7 +368,7 @@ namespace FreefallWindows
 
             _badgeLabel = new Label
             {
-                Text = "CHALKBOARD",
+                Text = "UPDRAFT BOARD",
                 Font = new Font("Segoe UI Semibold", 7.4f),
                 AutoSize = true,
                 UseMnemonic = false,
@@ -383,14 +383,14 @@ namespace FreefallWindows
                 AutoSize = false,
                 AutoEllipsis = true,
                 UseMnemonic = false,
-                Location = new Point(98, 9),
-                Size = new Size(340, 20)
+                Location = new Point(116, 9),
+                Size = new Size(322, 20)
             };
             _titleLabel.MouseDown += DragHeaderMouseDown;
 
             _aiSeeBtn = MakeToolbarPill("AI Sees", 66, 24);
             _aiSeeBtn.Click += delegate { SetVisibleToAi(!_visibleToAi); };
-            _toolTip.SetToolTip(_aiSeeBtn, "Toggle whether Freefall can see what you draw on this board");
+            _toolTip.SetToolTip(_aiSeeBtn, "Toggle whether Updraft can see what you draw on this board");
 
             _themeBtn = MakeToolbarPill("Light", 54, 24);
             _themeBtn.Click += delegate { SetDarkBoard(!_darkBoard); };
@@ -435,7 +435,7 @@ namespace FreefallWindows
             };
             _narrationLabel = new Label
             {
-                Text = "Ask Freefall to explain any concept visually — or sketch directly with chalk.",
+                Text = "Ask Updraft to explain any concept visually — or sketch directly with chalk.",
                 Font = new Font("Segoe UI", 9.0f),
                 AutoSize = false,
                 AutoEllipsis = true,
@@ -713,9 +713,9 @@ namespace FreefallWindows
             string verb = cmd.Verb.Trim().ToLowerInvariant();
             if (verb == "wb_open")
             {
-                _lessonTitle = string.IsNullOrWhiteSpace(cmd.Text) ? "Freefall Blackboard" : cmd.Text.Trim();
+                _lessonTitle = string.IsNullOrWhiteSpace(cmd.Text) ? "Updraft Blackboard" : cmd.Text.Trim();
                 _titleLabel.Text = _lessonTitle;
-                Text = "Freefall Blackboard — " + _lessonTitle;
+                Text = "Updraft Blackboard — " + _lessonTitle;
                 _steps.Clear();
                 _steps.Add(new BoardStep());
                 _currentStepIndex = 0;
@@ -1846,8 +1846,9 @@ namespace FreefallWindows
             _themeBtn.Location = new Point(rightX - _themeBtn.Width, 7);
             rightX = _themeBtn.Left - 6;
             _aiSeeBtn.Location = new Point(rightX - _aiSeeBtn.Width, 7);
-            _titleLabel.Location = new Point(98, 9);
-            _titleLabel.Size = new Size(Math.Max(80, _aiSeeBtn.Left - 108), 20);
+            int titleLeft = Math.Max(116, _badgeLabel.Right + 10);
+            _titleLabel.Location = new Point(titleLeft, 9);
+            _titleLabel.Size = new Size(Math.Max(80, _aiSeeBtn.Left - titleLeft - 10), 20);
 
             int canvasTop = HeaderHeight + 1;
             int canvasH = Math.Max(120, h - HeaderHeight - NarrationHeight - ToolbarHeight - 2);
@@ -1911,7 +1912,7 @@ namespace FreefallWindows
             else
             {
                 _narrationStepTag.Text = "KHAN TUTOR";
-                _narrationLabel.Text = "Ask Freefall to explain any topic visually, or sketch directly on the board with chalk.";
+                _narrationLabel.Text = "Ask Updraft to explain any topic visually, or sketch directly on the board with chalk.";
             }
         }
 

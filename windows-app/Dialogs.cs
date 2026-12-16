@@ -46,7 +46,7 @@ namespace FreefallWindows
 
             var lbl = new Label
             {
-                Text = title ?? "Freefall",
+                Text = title ?? "Updraft",
                 ForeColor = FreefallTheme.Ink2,
                 BackColor = FreefallTheme.SurfaceSunken,
                 Font = new Font("Segoe UI Semibold", 8.6f),
@@ -522,7 +522,7 @@ namespace FreefallWindows
             _selectedTolerance = _settings.PointerTolerance ?? "standard";
 
             AutoScaleMode = AutoScaleMode.Dpi;
-            Text = "Freefall Settings";
+            Text = "Updraft Settings";
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
             DoubleBuffered = true;
@@ -539,7 +539,7 @@ namespace FreefallWindows
             int bodyTop = titleBarH;
             int bodyH = ClientSize.Height - titleBarH - footerH;
 
-            var titleBar = DialogChromeHelper.BuildFramelessTitleBar(this, "Freefall Settings", ClientSize.Width, delegate
+            var titleBar = DialogChromeHelper.BuildFramelessTitleBar(this, "Updraft Settings", ClientSize.Width, delegate
             {
                 DialogResult = DialogResult.Cancel;
                 Close();
@@ -842,11 +842,11 @@ namespace FreefallWindows
             p.Controls.Add(card2);
 
             int cy = 6;
-            _showBuddyToggle = AddToggleRow(card2, "Show flying Freefall Drop companion on screen", "Renders the animated Canopy Drop cursor buddy across monitors.", _settings.ShowBuddy, ref cy, null, 33);
-            _followCursorToggle = AddToggleRow(card2, "Follow my cursor when idle", "Drop smoothly glides beside your pointer when Freefall is idle.", _settings.FollowCursor, ref cy, null, 33);
-            _showMiniHudToggle = AddToggleRow(card2, "Show floating Mini-HUD pill when minimized", "Compact always-on-top status & mic pill while Freefall is hidden in the tray.", _settings.ShowMiniHud, ref cy, null, 33);
+            _showBuddyToggle = AddToggleRow(card2, "Show flying Updraft Drop companion on screen", "Renders the animated Canopy Drop cursor buddy across monitors.", _settings.ShowBuddy, ref cy, null, 33);
+            _followCursorToggle = AddToggleRow(card2, "Follow my cursor when idle", "Drop smoothly glides beside your pointer when Updraft is idle.", _settings.FollowCursor, ref cy, null, 33);
+            _showMiniHudToggle = AddToggleRow(card2, "Show floating Mini-HUD pill when minimized", "Compact always-on-top status & mic pill while Updraft is hidden in the tray.", _settings.ShowMiniHud, ref cy, null, 33);
             _shareInkToggle = AddToggleRow(card2, "Let AI see my Epic Pen drawings & highlights", "Composites your screen highlighter marks into frames sent when you ask.", _settings.ShareUserInk, ref cy, null, 33);
-            _letModelSeeToggle = AddToggleRow(card2, "Let the model see Freefall UI", "Off hides the Drop, popover, and dialogs from screen capture.", _settings.LetModelSeeFreefall, ref cy, null, 33);
+            _letModelSeeToggle = AddToggleRow(card2, "Let the model see Updraft UI", "Off hides the Drop, popover, and dialogs from screen capture.", _settings.LetModelSeeFreefall, ref cy, null, 33);
             y += 184;
 
             AddSectionLabel(p, "WINDOWS INTEGRATION", ref y);
@@ -855,7 +855,7 @@ namespace FreefallWindows
 
             int wy = 7;
             _initialAutoStartWindows = SecureConfig.IsAutoStartEnabled();
-            _autoStartWindowsToggle = AddToggleRow(card3, "Start Freefall with Windows", "Launch Freefall automatically when you sign in to Windows.", _initialAutoStartWindows, ref wy, null, 35);
+            _autoStartWindowsToggle = AddToggleRow(card3, "Start Updraft with Windows", "Launch Updraft automatically when you sign in to Windows.", _initialAutoStartWindows, ref wy, null, 35);
 
             var shortcutBtn = new FreefallButton
             {
@@ -1578,8 +1578,8 @@ namespace FreefallWindows
 
             _wakeWordOnlyToggle = AddToggleRow(
                 vadCard,
-                "Require wake word ('Hey Freefall') in Hands-Free",
-                "Ignore speech until you say 'Hey Freefall' (PTT always listens).",
+                "Require wake word ('Hey Updraft' / 'Hey Freefall') in Hands-Free",
+                "Ignore speech until you say 'Hey Updraft' or 'Hey Freefall' (PTT always listens).",
                 _settings.WakeWordOnly,
                 ref vy,
                 null,
@@ -1737,7 +1737,7 @@ namespace FreefallWindows
             p.Controls.Add(outCard);
 
             int oy = 12;
-            _ttsToggle = AddToggleRow(outCard, "Speak Freefall replies aloud", "Press Esc or Ctrl+Space at any time to interrupt speech immediately.", _settings.TtsEnabled, ref oy);
+            _ttsToggle = AddToggleRow(outCard, "Speak Updraft replies aloud", "Press Esc or Ctrl+Space at any time to interrupt speech immediately.", _settings.TtsEnabled, ref oy);
             _ttsToggle.CheckedChanged += delegate
             {
                 _hasCustomTestResult = false;
@@ -2947,7 +2947,7 @@ namespace FreefallWindows
                 _testVoiceEngine.OpenAiApiKey = openAiKey;
                 _testVoiceEngine.VoiceName = _voiceNameCombo.SelectedIndex <= 0 ? "" : (_voiceNameCombo.SelectedItem ?? "");
                 _testVoiceEngine.VoiceRate = rate;
-                _testVoiceEngine.Speak("Hi, I am Freefall. Ready when you are.", true);
+                _testVoiceEngine.Speak("Hi, I am Updraft. Ready when you are.", true);
 
                 _hasCustomTestResult = true;
                 _voiceEngineNoteLabel.ForeColor = FreefallTheme.Landed;
@@ -3116,7 +3116,7 @@ namespace FreefallWindows
                 new[] { "Push to talk (anywhere)", "Ctrl + Space" },
                 new[] { "Toggle Hands-Free Voice (anywhere)", "Ctrl + Shift + M" },
                 new[] { "Quick Workflow Actions (in popover)", "Ctrl + K" },
-                new[] { "Show / hide Freefall window", "Ctrl + Shift + Space" },
+                new[] { "Show / hide Updraft window", "Ctrl + Shift + Space" },
                 new[] { "Emergency stop everything", "Esc  Esc" },
                 new[] { "Dismiss Guide / Stop speech / Exit Draw", "Esc" },
                 new[] { "Toggle Epic Pen Draw overlay", "Ctrl + Shift + D" },
@@ -3217,7 +3217,7 @@ namespace FreefallWindows
 
             p.Controls.Add(new Label
             {
-                Text = "Clears accepted cloud recipients so Freefall asks again before sending frames.",
+                Text = "Clears accepted cloud recipients so Updraft asks again before sending frames.",
                 ForeColor = FreefallTheme.Ink3,
                 Font = new Font("Segoe UI", 8.1f),
                 UseMnemonic = false,
@@ -3253,7 +3253,7 @@ namespace FreefallWindows
         private Panel BuildAboutTab(Size sz)
         {
             var p = MakeTabPanel(sz);
-            var card = new RoundedPanel { Location = new Point(0, 8), Size = new Size(sz.Width - 6, 160), CornerRadius = 12 };
+            var card = new RoundedPanel { Location = new Point(0, 8), Size = new Size(sz.Width - 6, 206), CornerRadius = 12 };
             p.Controls.Add(card);
 
             var emblem = new Panel { Location = new Point(22, 24), Size = new Size(56, 56), BackColor = FreefallTheme.SurfaceSunken };
@@ -3262,31 +3262,47 @@ namespace FreefallWindows
 
             card.Controls.Add(new Label
             {
-                Text = "Freefall for Windows",
+                Text = "Updraft for Windows",
                 ForeColor = FreefallTheme.Ink,
                 BackColor = FreefallTheme.SurfaceSunken,
                 Font = new Font("Segoe UI Semibold", 13.5f),
                 AutoSize = true,
                 UseMnemonic = false,
-                Location = new Point(92, 26)
+                Location = new Point(92, 24)
             });
             card.Controls.Add(new Label
             {
-                Text = "Version 0.2 — Open source, model-agnostic voice + vision companion.\nLive screen streaming, Canopy Drop overlay, Guide walkthroughs, Private single-app capture, and 6-clock telemetry.",
+                Text = "Version 0.2 \u2014 Open source, model-agnostic voice + vision companion.\nLive screen streaming, Canopy Drop overlay, Guide walkthroughs, Updraft Blackboard, Private single-app capture, and 6-clock telemetry.\nBuilt on open-source Freefall (MIT).",
                 ForeColor = FreefallTheme.Ink2,
                 BackColor = FreefallTheme.SurfaceSunken,
-                Font = new Font("Segoe UI", 8.6f),
+                Font = new Font("Segoe UI", 8.5f),
                 UseMnemonic = false,
-                Location = new Point(92, 56),
-                Size = new Size(card.Width - 110, 56)
+                Location = new Point(92, 52),
+                Size = new Size(card.Width - 110, 68)
             });
+
+            var repoLink = new FreefallButton
+            {
+                Text = "https://github.com/JSamia36/Updraft",
+                IsLinkStyle = true,
+                TextAlignment = ContentAlignment.MiddleLeft,
+                Location = new Point(90, 122),
+                Size = new Size(270, 24),
+                TextColor = FreefallTheme.IsLight ? FreefallTheme.CanopyDeep : FreefallTheme.CanopyHi,
+                Font = new Font("Segoe UI Semibold", 8.5f)
+            };
+            repoLink.Click += delegate
+            {
+                try { Process.Start("https://github.com/JSamia36/Updraft"); } catch { }
+            };
+            card.Controls.Add(repoLink);
 
             var onboardBtn = new FreefallButton
             {
                 Text = "Run Setup Walkthrough",
                 Icon = FreefallIconGlyph.Play,
                 IconSize = 11,
-                Location = new Point(92, 116),
+                Location = new Point(92, 156),
                 Size = new Size(184, 30),
                 CornerRadius = 8,
                 FillColor = FreefallTheme.Canopy,
@@ -3649,7 +3665,7 @@ namespace FreefallWindows
             _usePrivate = string.Equals(_settings.CaptureMode, "app", StringComparison.OrdinalIgnoreCase);
 
             AutoScaleMode = AutoScaleMode.Dpi;
-            Text = "Before Freefall starts";
+            Text = "Before Updraft starts";
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
             TopMost = true;
@@ -3671,7 +3687,7 @@ namespace FreefallWindows
 
             var heading = new Label
             {
-                Text = "Before Freefall starts",
+                Text = "Before Updraft starts",
                 ForeColor = FreefallTheme.Ink,
                 Font = new Font("Segoe UI Semibold", 12.6f),
                 AutoSize = true,
@@ -3910,7 +3926,7 @@ namespace FreefallWindows
             _visibleToCapture = visibleToCapture;
 
             AutoScaleMode = AutoScaleMode.Dpi;
-            Text = "History";
+            Text = "Updraft History";
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
             DoubleBuffered = true;
@@ -3925,7 +3941,7 @@ namespace FreefallWindows
             const int titleBarH = 36;
             int bodyH = ClientSize.Height - titleBarH;
 
-            var titleBar = DialogChromeHelper.BuildFramelessTitleBar(this, "History & 6-Clock Timings", ClientSize.Width, delegate { Close(); });
+            var titleBar = DialogChromeHelper.BuildFramelessTitleBar(this, "Updraft History", ClientSize.Width, delegate { Close(); });
 
             // Left sidebar
             var sidebar = new Panel
@@ -4188,7 +4204,7 @@ namespace FreefallWindows
             if (entry == null)
             {
                 _titleLabel.Text = string.IsNullOrWhiteSpace(_searchBox.Text) ? "No tasks yet" : "No tasks match your search";
-                _metaLabel.Text = "Ask Freefall to do something and your runs + 6-clock timings will appear here.";
+                _metaLabel.Text = "Ask Updraft to do something and your runs + 6-clock timings will appear here.";
                 _notesCard.Visible = false;
                 LayoutTopDetail(false);
                 _stepsCanvas.SetEntry(null);
@@ -4804,7 +4820,7 @@ namespace FreefallWindows
             _cliStatus = BrainHost.DetectCliStatuses();
 
             AutoScaleMode = AutoScaleMode.Dpi;
-            Text = "Welcome to Freefall";
+            Text = "Welcome to Updraft";
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
             TopMost = true;
@@ -4883,7 +4899,7 @@ namespace FreefallWindows
 
             p.Controls.Add(new Label
             {
-                Text = "Any provider works. API keys are DPAPI-encrypted on this PC and handed only to your local brain.",
+                Text = "Updraft hears your voice, sees your screen, and works with any model. API keys are DPAPI-encrypted on this PC and handed only to your local brain.",
                 ForeColor = FreefallTheme.Ink2,
                 Font = new Font("Segoe UI", 8.8f),
                 UseMnemonic = false,
@@ -4989,7 +5005,7 @@ namespace FreefallWindows
 
             p.Controls.Add(new Label
             {
-                Text = "What Freefall sends",
+                Text = "What Updraft sends",
                 ForeColor = FreefallTheme.Ink,
                 Font = new Font("Segoe UI Semibold", 16.0f),
                 AutoSize = true,
@@ -5113,7 +5129,7 @@ namespace FreefallWindows
 
             p.Controls.Add(new Label
             {
-                Text = "Dry-run plans every step and previews where Freefall would act without clicking anything. Hold your talk shortcut from any app.",
+                Text = "Dry-run plans every step and previews where Updraft would act without clicking anything. Hold your talk shortcut from any app.",
                 ForeColor = FreefallTheme.Ink2,
                 Font = new Font("Segoe UI", 8.8f),
                 UseMnemonic = false,
@@ -5176,7 +5192,7 @@ namespace FreefallWindows
 
             var startBtn = new FreefallButton
             {
-                Text = "Start using Freefall",
+                Text = "Start using Updraft",
                 Location = new Point(214, sz.Height - 36),
                 Size = new Size(146, 32),
                 CornerRadius = 8,
@@ -5595,6 +5611,7 @@ namespace FreefallWindows
             DoubleBuffered = true;
             KeyPreview = true;
             StartPosition = FormStartPosition.Manual;
+            Text = "Choose Monitor \u2014 Updraft";
             ClientSize = new Size(PaletteWidth, PaletteHeight);
             BackColor = FreefallTheme.Surface;
             ForeColor = FreefallTheme.Ink;
@@ -5606,7 +5623,7 @@ namespace FreefallWindows
                 Location = new Point(10, 10),
                 Size = new Size(PaletteWidth - 20, 32),
                 CornerRadius = 8,
-                PlaceholderText = "Search commands, DaVinci, Excel, Code, Macros...",
+                PlaceholderText = "Ask Updraft or run a command...",
                 Font = new Font("Segoe UI", 9.2f)
             };
             _searchField.SetFieldFillColor(FreefallTheme.SurfaceSunken);
@@ -6511,6 +6528,7 @@ namespace FreefallWindows
             DoubleBuffered = true;
             KeyPreview = true;
             StartPosition = FormStartPosition.Manual;
+            Text = "Choose Monitor \u2014 Updraft";
             BackColor = FreefallTheme.Surface;
             ForeColor = FreefallTheme.Ink;
             Font = new Font("Segoe UI", 8.8f);
@@ -6539,7 +6557,7 @@ namespace FreefallWindows
 
             var titleLbl = new Label
             {
-                Text = "Which screen should Freefall look at?",
+                Text = "Choose Monitor \u2014 Updraft",
                 ForeColor = FreefallTheme.Ink,
                 BackColor = FreefallTheme.Surface,
                 Font = new Font("Segoe UI Semibold", 8.9f),

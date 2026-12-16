@@ -21,7 +21,7 @@ _GUIDE_ONLY_INSTANT_KINDS = frozenset(
 
 # Leading conversational / wake fillers that do not change imperative intent.
 _WAKE_PREFIX = re.compile(
-    r"^(?:(?:(?:(?:hey|ok|okay|hi|yo)\s+)?free[\s-]?fall|ok|okay|alright|all\s+right|"
+    r"^(?:(?:(?:(?:hey|ok|okay|hi|yo)\s+)?(?:up[\s-]?draft|free[\s-]?fall)|ok|okay|alright|all\s+right|"
     r"please|now|just|go\s+ahead\s+and|let'?s)[,:!\s]+)+",
     re.I,
 )

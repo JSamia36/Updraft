@@ -67,7 +67,7 @@ namespace FreefallWindows
         public const string DefaultModelId = "eleven_flash_v2_5";
         public const string FormatPcm24k = "pcm_24000";
         public const string FormatMp3 = "mp3_44100_128";
-        public const string TestSamplePhrase = "Hi, I'm Freefall. Your ElevenLabs voice is connected and ready.";
+        public const string TestSamplePhrase = "Hi, I'm Updraft. Your ElevenLabs voice is connected and ready.";
         public const int MaxCachedPhrases = 32;
         public const int MaxCachedTextLength = 120;
 

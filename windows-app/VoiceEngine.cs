@@ -512,7 +512,7 @@ namespace FreefallWindows
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private static readonly Regex DefaultWakeWordRegex = new Regex(
-            @"^[\s,.:;!\-\u2013\u2014""'(\[]*(?:(?:hey|okay|ok|o\.k\.?)[\s,.:;!\-\u2013\u2014]+)?free[\s-]*fall\b[\s,.:;!\-\u2013\u2014]*",
+            @"^[\s,.:;!\-\u2013\u2014""'(\[]*(?:(?:hey|okay|ok|o\.k\.?)[\s,.:;!\-\u2013\u2014]+)?(?:up[\s-]*draft|free[\s-]*fall)\b[\s,.:;!\-\u2013\u2014]*",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private static readonly char[] WakeTrimChars = new[]
@@ -521,9 +521,10 @@ namespace FreefallWindows
         };
 
         /// <summary>
-        /// Matches a leading wake phrase such as "Hey Freefall", "OK Freefall", "Okay Freefall",
-        /// "Freefall", or "Free fall" (case-insensitive, tolerating punctuation) and outputs the
-        /// remaining command text in <paramref name="stripped"/>.
+        /// Matches a leading wake phrase such as "Hey Updraft", "OK Updraft", "Updraft",
+        /// "Hey Freefall", "OK Freefall", "Okay Freefall", "Freefall", or "Free fall"
+        /// (case-insensitive, tolerating punctuation) and outputs the remaining command text
+        /// in <paramref name="stripped"/>.
         /// </summary>
         public static bool TryStripWakeWord(string text, string wakeWord, out string stripped)
         {
@@ -553,7 +554,7 @@ namespace FreefallWindows
                 return DefaultWakeWordRegex;
             }
             string compact = Regex.Replace(raw, @"[\s-]+", "").ToLowerInvariant();
-            if (compact == "freefall")
+            if (compact == "updraft" || compact == "freefall")
             {
                 return DefaultWakeWordRegex;
             }

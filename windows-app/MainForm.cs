@@ -297,7 +297,7 @@ namespace FreefallWindows
             KeyPreview = true;
             ShowInTaskbar = true;
             DoubleBuffered = true;
-            Text = "Freefall";
+            Text = "Updraft";
             BackColor = FreefallTheme.Surface;
             ForeColor = FreefallTheme.Ink;
             Font = new Font("Segoe UI", 9.0f);
@@ -321,7 +321,7 @@ namespace FreefallWindows
 
             _brandLabel = new Label
             {
-                Text = "Freefall",
+                Text = "Updraft",
                 ForeColor = FreefallTheme.Ink,
                 BackColor = FreefallTheme.Surface,
                 Font = new Font("Segoe UI Semibold", 10.2f),
@@ -430,7 +430,7 @@ namespace FreefallWindows
                 Visible = false
             };
             _monitorPillBtn.Click += delegate { OpenMonitorSwitcherMenu(); };
-            _toolTip.SetToolTip(_monitorPillBtn, "Switch which monitor Freefall looks at");
+            _toolTip.SetToolTip(_monitorPillBtn, "Switch which monitor Updraft looks at");
 
             _clearInkBtn = new FreefallButton
             {
@@ -493,7 +493,7 @@ namespace FreefallWindows
             };
             _promptBox.HandleCreated += delegate
             {
-                Win32.SetCueBanner(_promptBox.Handle, "Ask Freefall to do something");
+                Win32.SetCueBanner(_promptBox.Handle, "Ask Updraft to do something");
             };
             _promptBox.GotFocus += delegate
             {
@@ -526,7 +526,7 @@ namespace FreefallWindows
                 TextColor = FreefallTheme.Ink3
             };
             _askBtn.Click += delegate { SubmitPrompt(); };
-            _toolTip.SetToolTip(_askBtn, "Ask Freefall (Enter)");
+            _toolTip.SetToolTip(_askBtn, "Ask Updraft (Enter)");
 
             _askWrap.Controls.Add(_micBtn);
             _askWrap.Controls.Add(_promptBox);
@@ -971,7 +971,7 @@ namespace FreefallWindows
                 Font = new Font("Segoe UI Semibold", 7.6f)
             };
             _footerBoardBtn.Click += delegate { ToggleWhiteboard(); };
-            _toolTip.SetToolTip(_footerBoardBtn, "Open Khan Academy Blackboard (Ctrl+Shift+B)");
+            _toolTip.SetToolTip(_footerBoardBtn, "Open Updraft Blackboard (Ctrl+Shift+B)");
 
             _footerUndoBtn = new FreefallButton
             {
@@ -1068,7 +1068,7 @@ namespace FreefallWindows
                 ShowImageMargin = false,
                 ShowCheckMargin = true
             };
-            _trayMenu.Items.Add("Show / Hide Freefall (Ctrl+Shift+Space)", null, delegate { TogglePopoverVisibility(); });
+            _trayMenu.Items.Add("Open Updraft", null, delegate { TogglePopoverVisibility(); });
             _trayMenu.Items.Add("-");
 
             _trayModeMenuItem = new ToolStripMenuItem("Mode")
@@ -1117,18 +1117,18 @@ namespace FreefallWindows
             _trayMenu.Items.Add(_trayMiniHudItem);
 
             _trayMenu.Items.Add("Toggle Epic Pen Draw (Ctrl+Shift+D)", null, delegate { TogglePenDock(); });
-            _trayMenu.Items.Add("Toggle Khan Academy Blackboard (Ctrl+Shift+B)", null, delegate { ToggleWhiteboard(); });
+            _trayMenu.Items.Add("Toggle Updraft Blackboard (Ctrl+Shift+B)", null, delegate { ToggleWhiteboard(); });
             _trayMenu.Items.Add("Clear Screen Ink", null, delegate { ClearVisuals(); });
             _trayMenu.Items.Add("-");
             _trayMenu.Items.Add("History...", null, delegate { OpenHistory(null); });
             _trayMenu.Items.Add("Settings...", null, delegate { OpenSettings(0); });
             _trayMenu.Items.Add("-");
-            _trayMenu.Items.Add("Quit Freefall", null, delegate { QuitApp(); });
+            _trayMenu.Items.Add("Quit Updraft", null, delegate { QuitApp(); });
 
             _trayIcon = DropIconFactory.CreateIcon(false);
             _tray = new NotifyIcon
             {
-                Text = ClampTrayText("Freefall — Hold Ctrl+Space to talk"),
+                Text = ClampTrayText("Updraft \u2014 Talk, it clicks or explains on screen"),
                 Icon = _trayIcon,
                 ContextMenuStrip = _trayMenu,
                 Visible = true
@@ -1791,7 +1791,7 @@ namespace FreefallWindows
                 Tag = label
             };
             b.Click += delegate { ToggleLinkAsync(targetKey); };
-            _toolTip.SetToolTip(b, "Click to link or unlink Freefall MCP with " + label);
+            _toolTip.SetToolTip(b, "Click to link or unlink Updraft MCP with " + label);
             _linkBtns[targetKey] = b;
             _linkState[targetKey] = false;
             _mcpStrip.Controls.Add(b);
@@ -2104,14 +2104,14 @@ namespace FreefallWindows
             }
 
             string trayTip = _client.IsConnected
-                ? ("Freefall: " + menuTitle)
-                : "Freefall — Hold Ctrl+Space to talk";
+                ? ("Updraft: " + menuTitle)
+                : "Updraft \u2014 Talk, it clicks or explains on screen";
             _tray.Text = ClampTrayText(trayTip);
         }
 
         private static string ClampTrayText(string text)
         {
-            string s = text ?? "Freefall";
+            string s = text ?? "Updraft";
             if (s.Length <= 63) return s;
             return s.Substring(0, 60) + "...";
         }
@@ -2217,10 +2217,10 @@ namespace FreefallWindows
             else if (norm == "drive" && !_settings.DriveConsent)
             {
                 var res = MessageBox.Show(
-                    "Drive mode lets Freefall move your real mouse and type into apps.\n" +
+                    "Drive mode lets Updraft move your real mouse and type into apps.\n" +
                     "Moving your mouse, pressing any key, or pressing Esc twice stops it immediately.\n\n" +
                     "Enable Drive mode?",
-                    "Allow Freefall Drive Mode",
+                    "Allow Updraft Drive Mode",
                     MessageBoxButtons.YesNo,
                     MessageBoxIcon.Warning
                 );
@@ -2288,10 +2288,10 @@ namespace FreefallWindows
             if (_settings.DriveConsent) return true;
             _autoConsentPrompted = true;
             var res = MessageBox.Show(
-                "Freefall needs Drive permission to click and type directly in your apps.\n" +
+                "Updraft needs Drive permission to click and type directly in your apps.\n" +
                 "Moving your mouse, pressing any key, or pressing Esc twice stops it immediately.\n\n" +
-                "Allow Freefall to click and type in Drive mode?",
-                "Allow Freefall to Click & Type",
+                "Allow Updraft to click and type in Drive mode?",
+                "Allow Updraft to Click & Type",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question
             );
@@ -3154,7 +3154,7 @@ namespace FreefallWindows
                     {
                         _overlay.Buddy.ShowSay(text);
                     }
-                    AddStatusNote("Freefall: " + (text.Length > 64 ? text.Substring(0, 64) + "..." : text));
+                    AddStatusNote("Updraft: " + (text.Length > 64 ? text.Substring(0, 64) + "..." : text));
                 }
             });
         }
@@ -3227,11 +3227,11 @@ namespace FreefallWindows
             paletteItems.Add(new PaletteCommandItem
             {
                 Id = "tool.whiteboard",
-                Title = "Open Khan Academy Blackboard",
+                Title = "Open Updraft Blackboard",
                 Subtitle = "Interactive animated chalk blackboard & visual tutor (Ctrl+Shift+B)",
                 Category = "Tools",
                 ActionKey = "tool:whiteboard",
-                Keywords = "whiteboard blackboard chalkboard khan academy tutor diagram math draw",
+                Keywords = "updraft whiteboard blackboard chalkboard khan academy tutor diagram math draw",
                 Priority = 74
             });
             using (var dlg = new CommandPaletteDialog(paletteItems, appName, anchor, _settings.LetModelSeeFreefall))
@@ -3365,7 +3365,7 @@ namespace FreefallWindows
             }
             else if (_settings.HandsFreeEnabled)
             {
-                label = _settings.WakeWordOnly ? "Hey Freefall" : "Hands-Free";
+                label = _settings.WakeWordOnly ? "Hey Updraft" : "Hands-Free";
             }
             else
             {
@@ -3448,7 +3448,7 @@ namespace FreefallWindows
             if (!_client.IsConnected) return;
             try
             {
-                string wakeWord = string.IsNullOrWhiteSpace(_settings.WakeWord) ? "freefall" : _settings.WakeWord.Trim();
+                string wakeWord = string.IsNullOrWhiteSpace(_settings.WakeWord) ? "updraft" : _settings.WakeWord.Trim();
                 bool requireWake = _settings.WakeWordOnly && handsFreeSource;
                 await _client.SendEventAsync("client.state", new Dictionary<string, object>
                 {
@@ -3840,7 +3840,7 @@ namespace FreefallWindows
                 {
                     _handsFreeSubLabel.ForeColor = FreefallTheme.Landed;
                     _handsFreeSubLabel.Text = _settings.WakeWordOnly
-                        ? "Listening (\u201CHey Freefall\u201D)"
+                        ? "Listening (\u201CHey Updraft\u201D)"
                         : "Listening \u00B7 Ctrl+Shift+M";
                 }
             }
@@ -4669,7 +4669,7 @@ namespace FreefallWindows
                         _explainCard.ShowStep(snap, Location);
                         _sounds.PlayStep();
                         _voice.Speak(snap.Step.SayText, interrupt: true);
-                        AddStatusNote("Freefall: " + (text.Length > 64 ? text.Substring(0, 64) + "..." : text));
+                        AddStatusNote("Updraft: " + (text.Length > 64 ? text.Substring(0, 64) + "..." : text));
                     }
                     else
                     {
@@ -4698,7 +4698,7 @@ namespace FreefallWindows
                     _overlay.Buddy.ShowSay(text);
                 }
                 _voice.Speak(text, interrupt: false);
-                AddStatusNote("Freefall: " + (text.Length > 64 ? text.Substring(0, 64) + "..." : text));
+                AddStatusNote("Updraft: " + (text.Length > 64 ? text.Substring(0, 64) + "..." : text));
             });
         }
 
@@ -4955,7 +4955,7 @@ namespace FreefallWindows
                     (ev.Error.IndexOf("drive_consent_required", StringComparison.OrdinalIgnoreCase) >= 0 ||
                      ev.Error.IndexOf("enable Drive mode", StringComparison.OrdinalIgnoreCase) >= 0))
                 {
-                    AddStatusNote("Enable Drive mode (or click Auto) to let Freefall click & type directly");
+                    AddStatusNote("Enable Drive mode (or click Auto) to let Updraft click & type directly");
                 }
                 RefreshTaskViews();
                 RefreshClearInkVisibility();

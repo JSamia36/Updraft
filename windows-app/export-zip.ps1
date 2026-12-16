@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Builds, self-tests, verifies, and exports a clean portable Freefall-Windows-Setup.zip bundle.
+    Builds, self-tests, verifies, and exports a clean portable Updraft-Windows-Setup.zip bundle.
 
 .DESCRIPTION
     1. Rebuilds windows-app\FreefallWindows.exe via windows-app\build.ps1 (unless -SkipBuild).
@@ -8,7 +8,7 @@
     3. Stages ONLY runtime/setup files into a clean temporary directory.
     4. Verifies strict exclusions (no .venv, .git, .scratch, archive, dist, tests, .env,
        windows-app.json, __pycache__) and scans all staged text files for API keys/secrets.
-    5. Compresses the staged bundle into dist\Freefall-Windows-Setup.zip and reports exact size
+    5. Compresses the staged bundle into dist\Updraft-Windows-Setup.zip and reports exact size
        and file count.
 #>
 [CmdletBinding()]
@@ -25,7 +25,7 @@ $buildScript = Join-Path $appDir 'build.ps1'
 $exePath = Join-Path $appDir 'FreefallWindows.exe'
 
 if ([string]::IsNullOrWhiteSpace($OutputPath)) {
-    $OutputPath = Join-Path $repoRoot 'dist\Freefall-Windows-Setup.zip'
+    $OutputPath = Join-Path $repoRoot 'dist\Updraft-Windows-Setup.zip'
 }
 elseif (-not [System.IO.Path]::IsPathRooted($OutputPath)) {
     $OutputPath = Join-Path $repoRoot $OutputPath
@@ -97,15 +97,15 @@ if ($selfTestProc.ExitCode -ne 0) {
 Write-Host '  Self-test passed (exit code 0).'
 
 # Step 3: Stage clean portable bundle
-$stageDir = Join-Path $env:TEMP ("freefall-stage-" + [Guid]::NewGuid().ToString('N'))
+$stageDir = Join-Path $env:TEMP ("updraft-stage-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 
 try {
     Write-Host "[3/5] Staging portable bundle in $stageDir..."
 
     $requiredRootFiles = @(
-        'Launch Freefall.cmd',
-        'Setup Freefall.cmd',
+        'Launch Updraft.cmd',
+        'Setup Updraft.cmd',
         'README-SETUP.txt',
         'README.md',
         'WINDOWS.md',

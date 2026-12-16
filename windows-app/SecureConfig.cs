@@ -66,7 +66,7 @@ namespace FreefallWindows
         public bool HandsFreeEnabled = false;
         public int VadSensitivity = 5; // 1..10
         public bool WakeWordOnly = false;
-        public string WakeWord = "freefall";
+        public string WakeWord = "updraft";
         public bool ShowMiniHud = false;
         public int FollowUpListenSec = 0; // 0 = off, 4 = stay listening 4s after Freefall answers
     }
@@ -301,7 +301,7 @@ namespace FreefallWindows
         private static string NormalizeWakeWord(string wakeWord)
         {
             string w = (wakeWord ?? "").Trim();
-            return string.IsNullOrEmpty(w) ? "freefall" : w;
+            return string.IsNullOrEmpty(w) ? "updraft" : w;
         }
 
         private static string ReadString(Dictionary<string, object> d, string key, string fallback)
@@ -518,7 +518,7 @@ namespace FreefallWindows
 
                 string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
                 if (string.IsNullOrEmpty(desktop) || !Directory.Exists(desktop)) return false;
-                string lnkPath = Path.Combine(desktop, "Freefall for Windows.lnk");
+                string lnkPath = Path.Combine(desktop, "Updraft.lnk");
 
                 shortcut = shellType.InvokeMember(
                     "CreateShortcut",
@@ -536,7 +536,7 @@ namespace FreefallWindows
                 {
                     scType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, shortcut, new object[] { workDir });
                 }
-                scType.InvokeMember("Description", BindingFlags.SetProperty, null, shortcut, new object[] { "Freefall for Windows - AI Screen Companion" });
+                scType.InvokeMember("Description", BindingFlags.SetProperty, null, shortcut, new object[] { "Updraft for Windows - Talk, it clicks or explains on screen" });
                 string icon = (iconPath ?? "").Trim().Trim('"');
                 if (!string.IsNullOrEmpty(icon) && File.Exists(icon))
                 {
@@ -797,9 +797,9 @@ namespace FreefallWindows
         {
             if (recipients == null || recipients.Count == 0)
             {
-                return "Freefall reads your screen, your voice and the text of the app you are using on this PC only, while it is running.";
+                return "Updraft shares screenshots, your voice, and the text of the app you are using on this PC only, while it is running.";
             }
-            return "Freefall sends your screen, your voice and the text of the app you are using to " + FormatList(recipients) + ", while it is running.";
+            return "Updraft shares screenshots, your voice, and the text of the app you are using with " + FormatList(recipients) + ", while it is running.";
         }
 
         public static string NewRecipientsLine(IList<string> newRecipients)

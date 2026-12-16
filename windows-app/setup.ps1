@@ -1,14 +1,14 @@
 <#
 .SYNOPSIS
-    Zero-friction Windows 10/11 installer and environment repair tool for Freefall for Windows.
+    Zero-friction Windows 10/11 installer and environment repair tool for Updraft for Windows.
 
 .DESCRIPTION
     1. Unblocks extracted files (Mark-of-the-Web) so Windows does not block scripts or DLLs.
     2. Verifies .venv\Scripts\python.exe with a real runtime import health check; if missing or
        broken (e.g., copied from another PC), rebuilds .venv using uv or Python 3.11+ (automatically
-       bootstrapping no-admin uv if neither is installed) and installs Freefall + Windows voice deps.
+       bootstrapping no-admin uv if neither is installed) and installs Updraft + Windows voice deps.
     3. Builds windows-app\FreefallWindows.exe via windows-app\build.ps1 only if missing.
-    4. Optionally creates Desktop & Start Menu shortcuts and launches Freefall for Windows.
+    4. Optionally creates Desktop & Start Menu shortcuts ("Updraft.lnk") and launches Updraft for Windows.
 #>
 [CmdletBinding()]
 param(
@@ -222,7 +222,7 @@ function Install-UvBootstrap {
 
     $uvExe = Find-UvExe
     if (-not $uvExe) {
-        throw 'uv installation completed, but uv.exe could not be located. Please restart Setup Freefall.cmd or install Python 3.11+ from python.org.'
+        throw 'uv installation completed, but uv.exe could not be located. Please restart Setup Updraft.cmd or install Python 3.11+ from python.org.'
     }
     return $uvExe
 }
@@ -239,8 +239,8 @@ function Install-FreefallShortcuts {
     }
 
     $shortcutTargets = @(
-        (Join-Path $desktopDir 'Freefall for Windows.lnk'),
-        (Join-Path $startMenuPrograms 'Freefall for Windows.lnk')
+        (Join-Path $desktopDir 'Updraft.lnk'),
+        (Join-Path $startMenuPrograms 'Updraft.lnk')
     )
 
     $customIcon = Join-Path $env:USERPROFILE '.freefall\freefall.ico'
@@ -259,7 +259,7 @@ function Install-FreefallShortcuts {
             $shortcut = $wshShell.CreateShortcut($lnkPath)
             $shortcut.TargetPath = $ExePath
             $shortcut.WorkingDirectory = $WorkingDir
-            $shortcut.Description = 'Freefall for Windows - Talk, it clicks or explains on screen'
+            $shortcut.Description = 'Updraft for Windows - Talk, it clicks or explains on screen'
             $shortcut.IconLocation = $iconLocation
             $shortcut.Save()
             Write-Host "  Created shortcut: $lnkPath"
@@ -274,7 +274,7 @@ function Install-FreefallShortcuts {
 
 try {
     Write-Host '============================================================'
-    Write-Host '  Freefall for Windows - Setup'
+    Write-Host '  Updraft for Windows - Setup'
     Write-Host '============================================================'
     Write-Host "Folder: $repoRoot"
     Write-Host ''
@@ -353,7 +353,7 @@ try {
                 throw "Failed to create .venv with uv (exit code $venvCode)."
             }
 
-            Write-Host '  Installing Freefall and Windows voice/runtime dependencies (this may take 1-2 minutes on first run)...'
+            Write-Host '  Installing Updraft and Windows voice/runtime dependencies (this may take 1-2 minutes on first run)...'
             $installArgs = @('pip', 'install', '--python', $venvPython, '-e', $repoRoot)
             if (Test-Path -LiteralPath $reqWindows) {
                 $installArgs += @('-r', $reqWindows)
@@ -376,7 +376,7 @@ try {
                 [void](Invoke-NativeStreaming -FilePath $venvPython -Arguments @('-m', 'ensurepip', '--upgrade'))
             }
 
-            Write-Host '  Installing Freefall and Windows voice/runtime dependencies (this may take 1-3 minutes on first run)...'
+            Write-Host '  Installing Updraft and Windows voice/runtime dependencies (this may take 1-3 minutes on first run)...'
             $pipArgs = @('-m', 'pip', 'install', '--disable-pip-version-check', '-e', $repoRoot)
             if (Test-Path -LiteralPath $reqWindows) {
                 $pipArgs += @('-r', $reqWindows)
@@ -418,7 +418,7 @@ try {
         $doShortcuts = $true
     }
     elseif (-not $SkipShortcutsPrompt -and (Test-IsInteractive)) {
-        $answer = Read-Host 'Create Desktop and Start Menu shortcuts for Freefall? [Y/n]'
+        $answer = Read-Host 'Create Desktop and Start Menu shortcuts for Updraft? [Y/n]'
         if ([string]::IsNullOrWhiteSpace($answer) -or $answer.Trim().ToLowerInvariant().StartsWith('y')) {
             $doShortcuts = $true
         }
@@ -432,9 +432,9 @@ try {
     }
 
     Write-Host ''
-    Write-Host 'Setup complete! Freefall for Windows is ready.'
+    Write-Host 'Setup complete! Updraft for Windows is ready.'
     if (-not $NoLaunch) {
-        Write-Host 'Launching Freefall for Windows...'
+        Write-Host 'Launching Updraft for Windows...'
         Start-Process -FilePath $exePath -WorkingDirectory $repoRoot
     }
     exit 0
@@ -442,14 +442,14 @@ try {
 catch {
     Write-Host ''
     Write-Host '============================================================' -ForegroundColor Red
-    Write-Host '  Freefall Setup Failed' -ForegroundColor Red
+    Write-Host '  Updraft Setup Failed' -ForegroundColor Red
     Write-Host '============================================================' -ForegroundColor Red
     Write-Host $_.Exception.Message -ForegroundColor Red
     Write-Host ''
     Write-Host 'Troubleshooting tips:'
     Write-Host '  1. Make sure you extracted the entire .zip folder before running setup.'
     Write-Host '  2. Check your internet connection (first-time setup downloads Python packages).'
-    Write-Host '  3. Re-run Setup Freefall.cmd after fixing any issue above.'
+    Write-Host '  3. Re-run Setup Updraft.cmd after fixing any issue above.'
     if (-not $NoPause -and (Test-IsInteractive)) {
         Write-Host ''
         [void](Read-Host 'Press Enter to close')
