@@ -26,11 +26,15 @@ _WAKE_PREFIX = re.compile(
     re.I,
 )
 _POLITE_PREFIX = re.compile(
-    r"^(?:(?:can\s+you|could\s+you|would\s+you|will\s+you|please|just|go\s+ahead\s+and)[,\s]+)+",
+    r"^(?:(?:can\s+you|could\s+you|would\s+you|will\s+you|please|just|go\s+ahead\s+and|help\s+me(?:\s+to)?(?=\s+(?!understand\b)))[,\s]+)+",
     re.I,
 )
 _POLITE_QUESTION_LEAD = re.compile(
     r"^(?:can\s+you|could\s+you|would\s+you|will\s+you)\b",
+    re.I,
+)
+_TRAILING_POLITE_REQUEST = re.compile(
+    r"(?:[,;.!]\s*|\b(?:so|and)\s+)(?:can|could|would|will)\s+you\s+(?P<rest>.+)$",
     re.I,
 )
 
@@ -154,6 +158,7 @@ _ACTION_VERBS = (
     r"play|pause|split|cut|trim|ripple|delete|remove|erase|add|insert|create|make|build|"
     r"put|populate|enter|draft|compose|generate|duplicate|calculate|bold|italicize|underline|"
     r"edit|modify|fix|change|update|refactor|rename|replace|save|undo|redo|copy|paste|"
+    r"format|reformat|clean(?:\s+up)?|tidy(?:\s+up)?|polish|beautify|organize|style|improve|align|freeze|wrap|"
     r"export|render|apply|set|toggle|enable|disable|mute|unmute|volume|"
     r"search|find|run|start|stop|adjust|increase|decrease|boost|lower|"
     r"select|submit|send|write|sync(?:hronize|hronise)?|normalize|isolate|"
@@ -279,14 +284,20 @@ def route_mode(
 
     # 2. Trailing '?' is a question -> fail-safe Guide UNLESS it is a polite
     #    action request ("Can you open DevTools and inspect the heading?",
-    #    "Could you press F12 and check?", "Can you fix this?", "Can you just do it?").
+    #    "Could you press F12 and check?", "Can you fix this?", "Can you just do it?",
+    #    "This spreadsheet is hard to read, could you fix it for me?").
     if raw.endswith("?"):
-        if not _POLITE_QUESTION_LEAD.match(body):
+        q_body = None
+        if _POLITE_QUESTION_LEAD.match(body):
+            q_body = stripped.rstrip("? ").strip()
+        else:
+            m_tail = _TRAILING_POLITE_REQUEST.search(body)
+            if m_tail:
+                q_body = _POLITE_PREFIX.sub("", m_tail.group("rest")).strip().rstrip("? ").strip()
+        if not q_body:
             return _resolve_guide(modes)
-        q_body = stripped.rstrip("? ").strip()
         if (
-            not q_body
-            or _HOW_TO_GUIDE_LEAD.match(q_body)
+            _HOW_TO_GUIDE_LEAD.match(q_body)
             or _WHITEBOARD_TUTOR.search(q_body)
             or _CLARIFY_FOLLOWUP.match(q_body)
         ):

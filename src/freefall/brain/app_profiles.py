@@ -40,8 +40,17 @@ _BLENDER_PROFILE = """Active app profile — Blender (Windows):
 
 _EXCEL_PROFILE = """Active app profile — Microsoft Excel (Windows):
 - CRITICAL NEW WORKBOOK RULE: If the user asks to create a NEW spreadsheet/workbook and Excel is ALREADY open (frontmost or listed in Open apps), call open "Excel" to focus it, then press ctrl+n for a brand-new blank workbook — NEVER overwrite the user's currently open sheet! If Excel lands on the Start screen, click Blank workbook or press return.
+- Making a hard-to-read / messy existing spreadsheet clean & readable (preserve all existing data!):
+  1. Click a populated cell inside the sheet (or press ctrl+home then ctrl+a to select the whole used table).
+  2. Auto-fit all column widths: press alt+h, then press o, then press i (fixes ### and clipped text immediately!).
+  3. Auto-fit all row heights: press alt+h, then press o, then press a (fixes cramped/cut-off rows).
+  4. Enable Wrap Text if cells contain long notes: press alt+h, then press w.
+  5. Set clean readable font size (e.g. 11pt): press ctrl+a, press alt+h, press f, press s, type "11", press return.
+  6. Bold & style the header row: press ctrl+home, press shift+space, press ctrl+b (and alt+h, f, g to bump header font size).
+  7. Add clean borders (ctrl+a -> alt+h, b, a) or format as a banded filterable Table (ctrl+t -> return), and freeze the top header row (alt+w, f, r).
+  8. Always verify the updated screenshot, then emit say "brief summary of improvements" before done "summary".
 - Fast table entry: press ctrl+g (Go To), type "A1", press return (or click the Name Box) to jump to A1 cleanly; then use paste "Header1\\tHeader2\\nVal1\\t=SUM(B2:B5)" to populate entire multi-row, multi-column tables and formulas in ONE shot (\\t = next column, \\n = next row).
-- Formatting & layout: select header row and press ctrl+b to bold; select all (ctrl+a) then press alt+h, o, i (or double-click column dividers) to auto-fit column widths; ctrl+1 format cells; alt+= AutoSum; ctrl+shift+l toggle filters.
+- Formatting & layout: select header row and press ctrl+b to bold; ctrl+1 format cells; alt+= AutoSum; ctrl+shift+l toggle filters.
 - Cells & sheets: f2 edit cell, ctrl+arrow jump to data edge, ctrl+shift+arrow select to edge, ctrl+space select column, shift+space select row, ctrl+f find, ctrl+h replace, ctrl+pageup/ctrl+pagedown switch sheets, ctrl+s save, ctrl+z undo, ctrl+y redo."""
 
 _WORD_PROFILE = """Active app profile — Microsoft Word (Windows):

@@ -997,19 +997,24 @@ class Session:
                 # line); the user answers with a new request. Not a failure.
                 if result.status not in ("done", "asked"):
                     self.stopped.add(t.id)
+                    err_msg = (result.error or result.summary or "Task ended without verification")[:300]
+                    if result.error:
+                        self.tasks.note(f"Error: {result.error[:240]}", t.id)
                     await self.emit(
                         "error",
                         code=result.status,
-                        message="Task ended without verification",
+                        message=err_msg,
                     )
             except TimeoutError:
                 message = "Task exceeded its time limit"
                 self.stopped.add(t.id)
                 self.tasks.note(message, t.id)
                 await self.emit("error", code="timeout", message=message)
-            except Exception:
+            except Exception as exc:
                 self.stopped.add(t.id)
-                await self.emit("error", code="task", message="Task failed")
+                err_detail = f"Task failed ({type(exc).__name__}: {str(exc)[:200]})"
+                self.tasks.note(err_detail, t.id)
+                await self.emit("error", code="task", message=err_detail)
         finally:
             self._restore_mode(restore_mode)
         self.tasks.done(t.id)

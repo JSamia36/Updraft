@@ -1491,8 +1491,12 @@ namespace FreefallWindows
             _hooks.RealUserInput += kind =>
             {
                 string eff = EffectiveTurnMode;
+                // Only pause Drive/Dry-run takeover while actively executing commands ("Working"),
+                // NOT while the model is still "Thinking" right after the user spoke/typed or escalated
+                // (so an incidental mouse nudge after hitting Enter / releasing PTT never aborts the task).
+                // Double-Esc remains an instant kill-switch at any time, including during Thinking.
                 if ((eff == "drive" || eff == "dry-run") &&
-                    (_client.IsBusy || _currentBrainLabel == "Working" || _currentBrainLabel == "Thinking"))
+                    _currentBrainLabel == "Working")
                 {
                     SafeUi(() => TriggerUserTakeover(kind));
                 }

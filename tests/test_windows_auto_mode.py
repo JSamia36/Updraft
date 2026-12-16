@@ -826,3 +826,24 @@ def test_escalate_drive_strictly_refused_in_locked_guide_and_without_consent(
         assert s.mode == "guide"
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "prompt, frontmost_app, expected_mode",
+    [
+        ("This spreadsheet is hard to read, could you fix it for me?", "EXCEL", "drive"),
+        ("This table is messy, can you clean it up?", "EXCEL", "drive"),
+        ("Can you help me make this document look nicer?", "WINWORD", "drive"),
+        ("The font is too small, could you format this sheet?", "EXCEL", "drive"),
+        ("This spreadsheet is hard to read, can you explain it?", "EXCEL", "guide"),
+        ("Can you help me understand this formula?", "EXCEL", "guide"),
+    ],
+)
+def test_trailing_polite_action_and_help_me_routing(prompt, frontmost_app, expected_mode):
+    mode, _reason = route_mode(
+        prompt,
+        frontmost_app=frontmost_app,
+        drive_consent=True,
+        available_modes=ALL_MODES,
+    )
+    assert mode == expected_mode

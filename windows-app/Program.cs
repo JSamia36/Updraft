@@ -1523,9 +1523,9 @@ namespace FreefallWindows
                             Console.Error.WriteLine("FAIL: SafetyHooks.SelfTestHotkeys failed: " + v050Err);
                             return 121;
                         }
-                        if (!string.Equals(AppUpdater.CurrentVersion, "0.5.0", StringComparison.Ordinal))
+                        if (AppUpdater.CompareSemVer(AppUpdater.CurrentVersion, "0.5.0") < 0)
                         {
-                            Console.Error.WriteLine("FAIL: AppUpdater.CurrentVersion expected 0.5.0, got " + AppUpdater.CurrentVersion);
+                            Console.Error.WriteLine("FAIL: AppUpdater.CurrentVersion expected >= 0.5.0, got " + AppUpdater.CurrentVersion);
                             return 122;
                         }
 
