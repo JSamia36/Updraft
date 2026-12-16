@@ -2176,75 +2176,150 @@ namespace FreefallWindows
             return sb.ToString().Trim();
         }
 
+        private int _docHarvestInFlight = 0;
+        private readonly object _docCacheLock = new object();
+        private IntPtr _docCacheHwnd = IntPtr.Zero;
+        private string _docCacheText = "";
+
         /// <summary>
-        /// Fast, read-only UIA TextPattern snapshot of the active document window (e.g. Microsoft Word,
-        /// Notepad, WordPad, OneNote) so the planner sees the document's full text on Turn 1 without
-        /// scrolling back and forth. Never touches passwords or Updraft's own windows.
+        /// Fast, strictly time-bounded (max 250ms), read-only UIA TextPattern snapshot of the active
+        /// document window (e.g. Microsoft Word, Notepad, WordPad, OneNote). Tries O(1) FocusedElement
+        /// first so it never stalls walking Word's massive Ribbon UIA tree, and falls back to cached
+        /// text if UIA is temporarily busy during a paste/reflow.
         /// </summary>
         public string HarvestActiveDocumentText(IntPtr preferredHwnd, int maxChars)
         {
             if (maxChars <= 0) maxChars = 2400;
+            IntPtr targetHwnd = ResolveHarvestTargetHwnd(preferredHwnd);
+            if (targetHwnd == IntPtr.Zero) return "";
+            uint upid;
+            Win32.GetWindowThreadProcessId(targetHwnd, out upid);
+            if (upid == 0 || (int)upid == OwnPid) return "";
+            if (IsPrivateMode && BoundTargetPid > 0 && (int)upid != BoundTargetPid) return "";
+
+            if (System.Threading.Interlocked.CompareExchange(ref _docHarvestInFlight, 1, 0) != 0)
+            {
+                lock (_docCacheLock)
+                {
+                    return (_docCacheHwnd == targetHwnd) ? (_docCacheText ?? "") : "";
+                }
+            }
+
+            string harvested = null;
+            using (var done = new System.Threading.ManualResetEventSlim(false))
+            {
+                var t = new System.Threading.Thread(delegate()
+                {
+                    try
+                    {
+                        harvested = HarvestDocumentTextCore(targetHwnd, (int)upid, maxChars);
+                        lock (_docCacheLock)
+                        {
+                            _docCacheHwnd = targetHwnd;
+                            _docCacheText = harvested ?? "";
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        System.Threading.Interlocked.Exchange(ref _docHarvestInFlight, 0);
+                        try { done.Set(); } catch { }
+                    }
+                });
+                t.IsBackground = true;
+                t.Start();
+                if (done.Wait(250))
+                {
+                    return harvested ?? "";
+                }
+            }
+
+            // UIA was busy (>250ms, e.g. Word reflowing a paste): return last known text for this window immediately.
+            lock (_docCacheLock)
+            {
+                return (_docCacheHwnd == targetHwnd) ? (_docCacheText ?? "") : "";
+            }
+        }
+
+        private static string HarvestDocumentTextCore(IntPtr targetHwnd, int targetPid, int maxChars)
+        {
+            AutomationElement doc = null;
+
+            // Fast O(1) path: in Microsoft Word / Notepad, FocusedElement IS the Document surface (or a direct child).
             try
             {
-                IntPtr targetHwnd = ResolveHarvestTargetHwnd(preferredHwnd);
-                if (targetHwnd == IntPtr.Zero) return "";
-                uint upid;
-                Win32.GetWindowThreadProcessId(targetHwnd, out upid);
-                if (upid == 0 || (int)upid == OwnPid) return "";
-                if (IsPrivateMode && BoundTargetPid > 0 && (int)upid != BoundTargetPid) return "";
+                var focused = AutomationElement.FocusedElement;
+                var cur = focused;
+                for (int depth = 0; cur != null && depth < 4; depth++)
+                {
+                    int curPid = 0;
+                    try { curPid = cur.Current.ProcessId; } catch { }
+                    if (curPid != targetPid) break;
+                    ControlType ct = null;
+                    try { ct = cur.Current.ControlType; } catch { }
+                    if (ct == ControlType.Document)
+                    {
+                        doc = cur;
+                        break;
+                    }
+                    try { cur = TreeWalker.ControlViewWalker.GetParent(cur); }
+                    catch { break; }
+                }
+            }
+            catch { }
 
+            // Fallback: find the Document control under targetHwnd if focus was on Ribbon/toolbar.
+            if (doc == null)
+            {
                 var root = AutomationElement.FromHandle(targetHwnd);
                 if (root == null) return "";
                 var cond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document);
-                var doc = root.FindFirst(TreeScope.Descendants, cond);
+                doc = root.FindFirst(TreeScope.Descendants, cond);
                 if (doc == null) return "";
-                try
-                {
-                    if (doc.Current.IsPassword) return "";
-                }
-                catch { }
-
-                object patObj;
-                if (!doc.TryGetCurrentPattern(TextPattern.Pattern, out patObj)) return "";
-                var tp = patObj as TextPattern;
-                if (tp == null || tp.DocumentRange == null) return "";
-
-                string raw = tp.DocumentRange.GetText(maxChars);
-                if (string.IsNullOrWhiteSpace(raw)) return "";
-
-                var sb = new StringBuilder(Math.Min(raw.Length, maxChars));
-                int consecutiveNewlines = 0;
-                for (int i = 0; i < raw.Length && sb.Length < maxChars; i++)
-                {
-                    char ch = raw[i];
-                    if (ch == '\r')
-                    {
-                        if (i + 1 < raw.Length && raw[i + 1] == '\n') i++;
-                        consecutiveNewlines++;
-                        if (consecutiveNewlines <= 2) sb.Append('\n');
-                    }
-                    else if (ch == '\n')
-                    {
-                        consecutiveNewlines++;
-                        if (consecutiveNewlines <= 2) sb.Append('\n');
-                    }
-                    else if (ch == '\t')
-                    {
-                        consecutiveNewlines = 0;
-                        sb.Append('\t');
-                    }
-                    else if (!char.IsControl(ch))
-                    {
-                        consecutiveNewlines = 0;
-                        sb.Append(ch);
-                    }
-                }
-                return sb.ToString().Trim();
             }
-            catch
+
+            try
             {
-                return "";
+                if (doc.Current.IsPassword) return "";
             }
+            catch { }
+
+            object patObj;
+            if (!doc.TryGetCurrentPattern(TextPattern.Pattern, out patObj)) return "";
+            var tp = patObj as TextPattern;
+            if (tp == null || tp.DocumentRange == null) return "";
+
+            string raw = tp.DocumentRange.GetText(maxChars);
+            if (string.IsNullOrWhiteSpace(raw)) return "";
+
+            var sb = new StringBuilder(Math.Min(raw.Length, maxChars));
+            int consecutiveNewlines = 0;
+            for (int i = 0; i < raw.Length && sb.Length < maxChars; i++)
+            {
+                char ch = raw[i];
+                if (ch == '\r')
+                {
+                    if (i + 1 < raw.Length && raw[i + 1] == '\n') i++;
+                    consecutiveNewlines++;
+                    if (consecutiveNewlines <= 2) sb.Append('\n');
+                }
+                else if (ch == '\n')
+                {
+                    consecutiveNewlines++;
+                    if (consecutiveNewlines <= 2) sb.Append('\n');
+                }
+                else if (ch == '\t')
+                {
+                    consecutiveNewlines = 0;
+                    sb.Append('\t');
+                }
+                else if (!char.IsControl(ch))
+                {
+                    consecutiveNewlines = 0;
+                    sb.Append(ch);
+                }
+            }
+            return sb.ToString().Trim();
         }
     }
 }

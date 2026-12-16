@@ -1804,22 +1804,32 @@ namespace FreefallWindows
 
                 if (cmdVerb != "switch_display" && isDriveOrBg && isMutatingAction && IsConnected)
                 {
-                    try
+                    bool hasMoreQueued;
+                    lock (_cmdLock)
                     {
-                        CancellationToken loopCt = _cts != null ? _cts.Token : CancellationToken.None;
-                        await Task.Delay(90, loopCt);
-                        bool stillSameGen;
-                        lock (_cmdLock)
-                        {
-                            stillSameGen = (gen == _cmdGeneration);
-                        }
-                        if (stillSameGen && !loopCt.IsCancellationRequested && IsConnected)
-                        {
-                            await SendFrameOnceAsync(true);
-                            await SendClientStateAsync(null, true);
-                        }
+                        hasMoreQueued = _cmdQueue.Count > 0;
                     }
-                    catch { }
+                    // When more commands are already queued in this batch, execute them immediately
+                    // instead of stalling 90ms + UIA harvest between every single keystroke!
+                    if (!hasMoreQueued)
+                    {
+                        try
+                        {
+                            CancellationToken loopCt = _cts != null ? _cts.Token : CancellationToken.None;
+                            await Task.Delay(90, loopCt);
+                            bool stillReady;
+                            lock (_cmdLock)
+                            {
+                                stillReady = (gen == _cmdGeneration) && (_cmdQueue.Count == 0);
+                            }
+                            if (stillReady && !loopCt.IsCancellationRequested && IsConnected)
+                            {
+                                await SendFrameOnceAsync(true);
+                                await SendClientStateAsync(null, true);
+                            }
+                        }
+                        catch { }
+                    }
                 }
             }
 
