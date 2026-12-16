@@ -34,7 +34,7 @@ namespace FreefallWindows
     /// </summary>
     public static class AppUpdater
     {
-        public const string CurrentVersion = "0.2.3";
+        public const string CurrentVersion = "0.2.4";
         public const string GitHubRepo = "JSamia36/Updraft";
         public const string LatestReleaseApiUrl = "https://api.github.com/repos/JSamia36/Updraft/releases/latest";
         public const string ReleasesPageUrl = "https://github.com/JSamia36/Updraft/releases";
@@ -541,6 +541,7 @@ namespace FreefallWindows
             // 1. SemVer comparison checks
             if (CompareSemVer("1.0.0", "1.0.0-beta") <= 0 ||
                 CompareSemVer("1.0.0-beta", "0.9.9") <= 0 ||
+                CompareSemVer("0.2.4", "0.2.3") <= 0 ||
                 CompareSemVer("0.2.3", "0.2.2") <= 0 ||
                 CompareSemVer("0.2.2", "0.2.1") <= 0 ||
                 CompareSemVer("0.2.1", "0.2.0") <= 0 ||

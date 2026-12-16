@@ -482,6 +482,7 @@ namespace FreefallWindows
         private Label _voiceRateLabel;
         private FreefallButton _testVoiceBtn;
         private Label _voiceEngineNoteLabel;
+        private Label _voicePackBadgeLabel;
         private FreefallToggleSwitch _soundCuesToggle;
         private VoiceEngine _testVoiceEngine;
         private ElevenLabsTts _testElevenLabs;
@@ -1904,6 +1905,25 @@ namespace FreefallWindows
             outCard.Controls.Add(_voiceEngineNoteLabel);
             oy += 34;
 
+            int voicePackCount = VoiceEngine.BuiltInVoicePackCount;
+            if (voicePackCount > 0)
+            {
+                _voicePackBadgeLabel = new Label
+                {
+                    Text = "\u2713 Built-in natural voice pack ready (" + voicePackCount.ToString(CultureInfo.InvariantCulture) + " offline phrases \u00B7 no API key needed)",
+                    ForeColor = FreefallTheme.Landed,
+                    BackColor = FreefallTheme.SurfaceSunken,
+                    Font = new Font("Segoe UI Semibold", 7.6f),
+                    AutoSize = false,
+                    AutoEllipsis = true,
+                    UseMnemonic = false,
+                    Location = new Point(14, oy),
+                    Size = new Size(cardW - 28, 17)
+                };
+                outCard.Controls.Add(_voicePackBadgeLabel);
+                oy += 22;
+            }
+
             outCard.Controls.Add(new Panel
             {
                 Location = new Point(14, oy),
@@ -2193,6 +2213,11 @@ namespace FreefallWindows
                         return false;
                     }
                 }
+            }
+            if (VoiceEngine.BuiltInVoicePackCount > 0 && (_voicePackBadgeLabel == null || string.IsNullOrWhiteSpace(_voicePackBadgeLabel.Text)))
+            {
+                detail = "Built-in voice pack badge missing in Voice Output card";
+                return false;
             }
             string elDetail;
             if (!ElevenLabsTts.SelfTest(out elDetail))
@@ -2991,13 +3016,22 @@ namespace FreefallWindows
                 _testVoiceEngine.OpenAiApiKey = openAiKey;
                 _testVoiceEngine.VoiceName = _voiceNameCombo.SelectedIndex <= 0 ? "" : (_voiceNameCombo.SelectedItem ?? "");
                 _testVoiceEngine.VoiceRate = rate;
-                _testVoiceEngine.Speak("Hi, I am Updraft. Ready when you are.", true);
+                _testVoiceEngine.Speak("Hi, I'm Updraft. Ready when you are.", true);
 
                 _hasCustomTestResult = true;
                 _voiceEngineNoteLabel.ForeColor = FreefallTheme.Landed;
-                _voiceEngineNoteLabel.Text = (engine == "openai" && !string.IsNullOrWhiteSpace(openAiKey))
-                    ? "Streaming test clip via OpenAI TTS\u2026"
-                    : "Played via Windows SAPI (local).";
+                if (engine == "openai" && !string.IsNullOrWhiteSpace(openAiKey))
+                {
+                    _voiceEngineNoteLabel.Text = "Streaming test clip via OpenAI TTS\u2026";
+                }
+                else if (VoiceEngine.BuiltInVoicePackCount > 0)
+                {
+                    _voiceEngineNoteLabel.Text = "Played studio clip from built-in natural voice pack (offline, 0 ms).";
+                }
+                else
+                {
+                    _voiceEngineNoteLabel.Text = "Played via Windows SAPI (local).";
+                }
             }
             catch (Exception ex)
             {

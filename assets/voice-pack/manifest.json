@@ -1,0 +1,450 @@
+{
+    "version":  1,
+    "voice_id":  "21m00Tcm4TlvDq8ikWAM",
+    "voice_name":  "Rachel",
+    "model_id":  "eleven_flash_v2_5",
+    "format":  "mp3_44100_64",
+    "clips":  [
+                  {
+                      "id":  "welcome",
+                      "file":  "welcome.mp3",
+                      "text":  "Welcome to Updraft.",
+                      "aliases":  [
+                                      "Welcome to Updraft",
+                                      "Welcome back to Updraft",
+                                      "Hello, welcome to Updraft"
+                                  ]
+                  },
+                  {
+                      "id":  "test_voice",
+                      "file":  "test_voice.mp3",
+                      "text":  "Hi, I\u0027m Updraft. Ready when you are.",
+                      "aliases":  [
+                                      "Hi, I am Updraft. Ready when you are.",
+                                      "Hi, I\u0027m Updraft. Ready when you are",
+                                      "Hi I am Updraft Ready when you are",
+                                      "Hi I\u0027m Updraft Ready when you are"
+                                  ]
+                  },
+                  {
+                      "id":  "ready",
+                      "file":  "ready.mp3",
+                      "text":  "Ready when you are.",
+                      "aliases":  [
+                                      "I\u0027m ready",
+                                      "I am ready",
+                                      "Ready",
+                                      "Ready to help"
+                                  ]
+                  },
+                  {
+                      "id":  "listening",
+                      "file":  "listening.mp3",
+                      "text":  "I\u0027m listening.",
+                      "aliases":  [
+                                      "I am listening",
+                                      "Listening",
+                                      "Listening now"
+                                  ]
+                  },
+                  {
+                      "id":  "go_ahead",
+                      "file":  "go_ahead.mp3",
+                      "text":  "Go ahead.",
+                      "aliases":  [
+                                      "Go ahead, I\u0027m listening",
+                                      "Go ahead, I am listening",
+                                      "I\u0027m all ears"
+                                  ]
+                  },
+                  {
+                      "id":  "say_again",
+                      "file":  "say_again.mp3",
+                      "text":  "I didn\u0027t catch that. Could you say it again?",
+                      "aliases":  [
+                                      "I did not catch that. Could you say it again?",
+                                      "Didn\u0027t catch that",
+                                      "Could you repeat that",
+                                      "Say that again"
+                                  ]
+                  },
+                  {
+                      "id":  "got_it",
+                      "file":  "got_it.mp3",
+                      "text":  "Got it.",
+                      "aliases":  [
+                                      "Understood",
+                                      "Okay",
+                                      "OK",
+                                      "Gotcha",
+                                      "Copy that"
+                                  ]
+                  },
+                  {
+                      "id":  "on_it",
+                      "file":  "on_it.mp3",
+                      "text":  "On it.",
+                      "aliases":  [
+                                      "I\u0027m on it",
+                                      "I am on it",
+                                      "Right on it",
+                                      "Right away"
+                                  ]
+                  },
+                  {
+                      "id":  "sure",
+                      "file":  "sure.mp3",
+                      "text":  "Sure thing.",
+                      "aliases":  [
+                                      "Sure",
+                                      "Of course",
+                                      "You got it",
+                                      "No problem"
+                                  ]
+                  },
+                  {
+                      "id":  "working",
+                      "file":  "working.mp3",
+                      "text":  "Working on it.",
+                      "aliases":  [
+                                      "Working on that",
+                                      "On it now",
+                                      "Doing that now"
+                                  ]
+                  },
+                  {
+                      "id":  "one_moment",
+                      "file":  "one_moment.mp3",
+                      "text":  "One moment.",
+                      "aliases":  [
+                                      "Just a moment",
+                                      "Hold on",
+                                      "One second",
+                                      "Just a second",
+                                      "Hang on"
+                                  ]
+                  },
+                  {
+                      "id":  "taking_a_look",
+                      "file":  "taking_a_look.mp3",
+                      "text":  "Let me take a look.",
+                      "aliases":  [
+                                      "Taking a look",
+                                      "Let me have a look",
+                                      "Let me look"
+                                  ]
+                  },
+                  {
+                      "id":  "looking_screen",
+                      "file":  "looking_screen.mp3",
+                      "text":  "Looking at your screen.",
+                      "aliases":  [
+                                      "Let me look at your screen",
+                                      "Checking your screen",
+                                      "Inspecting your screen"
+                                  ]
+                  },
+                  {
+                      "id":  "checking_now",
+                      "file":  "checking_now.mp3",
+                      "text":  "Checking that now.",
+                      "aliases":  [
+                                      "Let me check that",
+                                      "Checking now",
+                                      "Let me check"
+                                  ]
+                  },
+                  {
+                      "id":  "thinking",
+                      "file":  "thinking.mp3",
+                      "text":  "Let me think about that.",
+                      "aliases":  [
+                                      "Thinking",
+                                      "Let me think",
+                                      "Hmm, let me think"
+                                  ]
+                  },
+                  {
+                      "id":  "done",
+                      "file":  "done.mp3",
+                      "text":  "Done.",
+                      "aliases":  [
+                                      "All done",
+                                      "Task complete",
+                                      "Completed",
+                                      "Complete",
+                                      "Done!"
+                                  ]
+                  },
+                  {
+                      "id":  "all_set",
+                      "file":  "all_set.mp3",
+                      "text":  "All set.",
+                      "aliases":  [
+                                      "You\u0027re all set",
+                                      "You are all set",
+                                      "Everything is set"
+                                  ]
+                  },
+                  {
+                      "id":  "finished",
+                      "file":  "finished.mp3",
+                      "text":  "Finished.",
+                      "aliases":  [
+                                      "All finished",
+                                      "That\u0027s finished",
+                                      "That is finished"
+                                  ]
+                  },
+                  {
+                      "id":  "taken_care",
+                      "file":  "taken_care.mp3",
+                      "text":  "Taken care of.",
+                      "aliases":  [
+                                      "All taken care of",
+                                      "That\u0027s taken care of",
+                                      "Handled"
+                                  ]
+                  },
+                  {
+                      "id":  "saved",
+                      "file":  "saved.mp3",
+                      "text":  "Saved.",
+                      "aliases":  [
+                                      "Changes saved",
+                                      "File saved",
+                                      "Saved it"
+                                  ]
+                  },
+                  {
+                      "id":  "copied",
+                      "file":  "copied.mp3",
+                      "text":  "Copied.",
+                      "aliases":  [
+                                      "Copied to clipboard",
+                                      "Got it copied"
+                                  ]
+                  },
+                  {
+                      "id":  "undone",
+                      "file":  "undone.mp3",
+                      "text":  "Undone.",
+                      "aliases":  [
+                                      "Undo complete",
+                                      "Reverted"
+                                  ]
+                  },
+                  {
+                      "id":  "cleared",
+                      "file":  "cleared.mp3",
+                      "text":  "Cleared.",
+                      "aliases":  [
+                                      "All cleared",
+                                      "Cleared the board",
+                                      "Cleared the screen"
+                                  ]
+                  },
+                  {
+                      "id":  "stopped",
+                      "file":  "stopped.mp3",
+                      "text":  "Stopped.",
+                      "aliases":  [
+                                      "Stopping",
+                                      "Cancelled",
+                                      "Canceled",
+                                      "Aborted"
+                                  ]
+                  },
+                  {
+                      "id":  "paused",
+                      "file":  "paused.mp3",
+                      "text":  "Paused.",
+                      "aliases":  [
+                                      "Pausing",
+                                      "Execution paused"
+                                  ]
+                  },
+                  {
+                      "id":  "resuming",
+                      "file":  "resuming.mp3",
+                      "text":  "Resuming.",
+                      "aliases":  [
+                                      "Resumed",
+                                      "Continuing",
+                                      "Picking back up"
+                                  ]
+                  },
+                  {
+                      "id":  "step_by_step",
+                      "file":  "step_by_step.mp3",
+                      "text":  "Let me break this down step by step.",
+                      "aliases":  [
+                                      "Let\u0027s break this down step by step",
+                                      "Breaking this down step by step"
+                                  ]
+                  },
+                  {
+                      "id":  "walk_through",
+                      "file":  "walk_through.mp3",
+                      "text":  "Let\u0027s walk through this together.",
+                      "aliases":  [
+                                      "Let us walk through this together",
+                                      "Let me walk you through this"
+                                  ]
+                  },
+                  {
+                      "id":  "next_step",
+                      "file":  "next_step.mp3",
+                      "text":  "Next step.",
+                      "aliases":  [
+                                      "Next",
+                                      "Moving on",
+                                      "Moving to the next step",
+                                      "On to the next step"
+                                  ]
+                  },
+                  {
+                      "id":  "back_step",
+                      "file":  "back_step.mp3",
+                      "text":  "Going back a step.",
+                      "aliases":  [
+                                      "Previous step",
+                                      "Back a step",
+                                      "Stepping back"
+                                  ]
+                  },
+                  {
+                      "id":  "repeat_step",
+                      "file":  "repeat_step.mp3",
+                      "text":  "Let me repeat that.",
+                      "aliases":  [
+                                      "Repeating that step",
+                                      "One more time",
+                                      "Let me say that again"
+                                  ]
+                  },
+                  {
+                      "id":  "clarify_step",
+                      "file":  "clarify_step.mp3",
+                      "text":  "Good question. Let me clarify that step.",
+                      "aliases":  [
+                                      "Let me clarify that step",
+                                      "Let me clarify that",
+                                      "Good question, let me clarify"
+                                  ]
+                  },
+                  {
+                      "id":  "show_example",
+                      "file":  "show_example.mp3",
+                      "text":  "Let\u0027s look at a quick example.",
+                      "aliases":  [
+                                      "Here is a quick example",
+                                      "Here\u0027s a quick example",
+                                      "Let me show you an example"
+                                  ]
+                  },
+                  {
+                      "id":  "final_answer",
+                      "file":  "final_answer.mp3",
+                      "text":  "Here\u0027s the final answer.",
+                      "aliases":  [
+                                      "Here is the final answer",
+                                      "Final answer"
+                                  ]
+                  },
+                  {
+                      "id":  "wraps_up",
+                      "file":  "wraps_up.mp3",
+                      "text":  "That wraps it up.",
+                      "aliases":  [
+                                      "That wraps things up",
+                                      "And that\u0027s it",
+                                      "That is all"
+                                  ]
+                  },
+                  {
+                      "id":  "ask_clarify",
+                      "file":  "ask_clarify.mp3",
+                      "text":  "Let me know if you want to clarify any step.",
+                      "aliases":  [
+                                      "Let me know if you have any questions",
+                                      "Let me know if anything is unclear"
+                                  ]
+                  },
+                  {
+                      "id":  "opening_board",
+                      "file":  "opening_board.mp3",
+                      "text":  "Opening the board.",
+                      "aliases":  [
+                                      "Opening Updraft Board",
+                                      "Opening the whiteboard",
+                                      "Opening whiteboard"
+                                  ]
+                  },
+                  {
+                      "id":  "opening_devtools",
+                      "file":  "opening_devtools.mp3",
+                      "text":  "Opening DevTools to inspect.",
+                      "aliases":  [
+                                      "Opening DevTools",
+                                      "Opening developer tools",
+                                      "Inspecting in DevTools"
+                                  ]
+                  },
+                  {
+                      "id":  "switching_monitors",
+                      "file":  "switching_monitors.mp3",
+                      "text":  "Switching monitors.",
+                      "aliases":  [
+                                      "Switching displays",
+                                      "Switching screens",
+                                      "Changing monitor"
+                                  ]
+                  },
+                  {
+                      "id":  "opening_app",
+                      "file":  "opening_app.mp3",
+                      "text":  "Opening that now.",
+                      "aliases":  [
+                                      "Launching that now",
+                                      "Opening it now",
+                                      "Opening now"
+                                  ]
+                  },
+                  {
+                      "id":  "scrolling_down",
+                      "file":  "scrolling_down.mp3",
+                      "text":  "Scrolling down.",
+                      "aliases":  [
+                                      "Scroll down"
+                                  ]
+                  },
+                  {
+                      "id":  "scrolling_up",
+                      "file":  "scrolling_up.mp3",
+                      "text":  "Scrolling up.",
+                      "aliases":  [
+                                      "Scroll up"
+                                  ]
+                  },
+                  {
+                      "id":  "switching_drive",
+                      "file":  "switching_drive.mp3",
+                      "text":  "Switching to Drive mode.",
+                      "aliases":  [
+                                      "Switched to Drive mode",
+                                      "Entering Drive mode"
+                                  ]
+                  },
+                  {
+                      "id":  "confirm_needed",
+                      "file":  "confirm_needed.mp3",
+                      "text":  "Please confirm before I continue.",
+                      "aliases":  [
+                                      "Confirm to continue",
+                                      "Waiting for your confirmation",
+                                      "Please confirm"
+                                  ]
+                  }
+              ]
+}

@@ -916,6 +916,12 @@ namespace FreefallWindows
                             Console.Error.WriteLine("FAIL: ElevenLabsTts.SelfTest failed: " + elSelfDetail);
                             return 82;
                         }
+                        string vpSelfErr;
+                        if (!VoicePack.SelfTest(out vpSelfErr))
+                        {
+                            Console.Error.WriteLine("FAIL: VoicePack.SelfTest failed: " + vpSelfErr);
+                            return 104;
+                        }
                         string encSecret = SecureConfig.ProtectSecret("sk_0123456789abcdef0123456789abcdef");
                         string decSecret = SecureConfig.UnprotectSecret(encSecret);
                         var elDefaults = new AppSettings();
@@ -1332,7 +1338,7 @@ namespace FreefallWindows
                             "SELF-TEST OK: displays=" + displays.Count +
                             ", frame=" + frame.Width + "x" + frame.Height + " (" + frame.JpegBytes.Length + " B)" +
                             ", target=" + autoTarget +
-                            ", multimon-ui=ok, dpapi=ok, layered-alpha=ok, drop-flight=ok, epic-pen=ok, bubble-dismiss=ok, target-preview=ok, pause-resume=ok, follow-up=ok, voice-tab-dark-light=ok, action-effects=ok, handsfree-vad=ok, macros=ok, vk-pro=ok, typing-plan=ok, virt-coords=ok, auto-mode=ok, guide-steps=ok, icons=ok, ico=ok, sound-cues=ok, disclosure=ok, history=ok, slider=ok, darkfield=ok, waveform=ok, command-palette=ok, mini-hud=ok, wake-word=ok, cli-status=ok, single-instance=ok, dialogs=ok, mainform=380px, theme-light-dark=ok, acrylic=ok, app-launcher=ok, elevenlabs-tts=ok, taskbar-clearance=ok, overlay-nonfullscreen=ok, whiteboard=ok, done-answer=ok, remote-visibility=ok, updater=ok, clarify-flow=ok, guide-gate=enforced"
+                            ", multimon-ui=ok, dpapi=ok, layered-alpha=ok, drop-flight=ok, epic-pen=ok, bubble-dismiss=ok, target-preview=ok, pause-resume=ok, follow-up=ok, voice-tab-dark-light=ok, action-effects=ok, handsfree-vad=ok, macros=ok, vk-pro=ok, typing-plan=ok, virt-coords=ok, auto-mode=ok, guide-steps=ok, icons=ok, ico=ok, sound-cues=ok, disclosure=ok, history=ok, slider=ok, darkfield=ok, waveform=ok, command-palette=ok, mini-hud=ok, wake-word=ok, cli-status=ok, single-instance=ok, dialogs=ok, mainform=380px, theme-light-dark=ok, acrylic=ok, app-launcher=ok, elevenlabs-tts=ok, voice-pack=ok, taskbar-clearance=ok, overlay-nonfullscreen=ok, whiteboard=ok, done-answer=ok, remote-visibility=ok, updater=ok, clarify-flow=ok, guide-gate=enforced"
                         );
                     }
                 }

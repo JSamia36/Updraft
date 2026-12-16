@@ -27,6 +27,7 @@ namespace FreefallWindows
         private readonly object _ttsLock = new object();
         private readonly PcmVoicePlayer _cloudPlayer = new PcmVoicePlayer();
         private readonly ElevenLabsTts _elevenLabs = new ElevenLabsTts();
+        private readonly VoicePack _voicePack = new VoicePack();
         private readonly Queue<string> _cloudQueue = new Queue<string>();
         private readonly object _cloudLock = new object();
         private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
@@ -40,6 +41,7 @@ namespace FreefallWindows
         private bool _localSpeaking = false;
         private bool _cloudPlaying = false;
         private bool _elevenLabsSpeaking = false;
+        private bool _voicePackPlaying = false;
         private bool _isSpeaking = false;
         private DateTime _lastSpeechEndUtc = DateTime.MinValue;
 
@@ -49,6 +51,11 @@ namespace FreefallWindows
         public string ElevenLabsApiKey = "";
         public string ElevenLabsVoiceId = ElevenLabsTts.DefaultVoiceId;
         public string ElevenLabsModelId = ElevenLabsTts.DefaultModelId;
+
+        public static int BuiltInVoicePackCount
+        {
+            get { return VoicePack.DefaultPhraseCount; }
+        }
 
         public string TtsProvider
         {
@@ -116,6 +123,7 @@ namespace FreefallWindows
             _cloudPlayer.PlayingChanged += OnCloudPlayingChanged;
             _elevenLabs.PlayingChanged += OnElevenLabsPlayingChanged;
             _elevenLabs.ErrorOccurred += OnElevenLabsError;
+            _voicePack.PlayingChanged += OnVoicePackPlayingChanged;
             ApplyLocalVoiceSettings();
         }
 
@@ -137,6 +145,11 @@ namespace FreefallWindows
         private void OnElevenLabsPlayingChanged(bool playing)
         {
             SetSpeakingSource(2, playing);
+        }
+
+        private void OnVoicePackPlayingChanged(bool playing)
+        {
+            SetSpeakingSource(3, playing);
         }
 
         private void OnElevenLabsError(string err)
@@ -166,8 +179,9 @@ namespace FreefallWindows
             {
                 if (source == 0) _localSpeaking = active;
                 else if (source == 1) _cloudPlaying = active;
-                else _elevenLabsSpeaking = active;
-                nowSpeaking = _localSpeaking || _cloudPlaying || _elevenLabsSpeaking;
+                else if (source == 2) _elevenLabsSpeaking = active;
+                else _voicePackPlaying = active;
+                nowSpeaking = _localSpeaking || _cloudPlaying || _elevenLabsSpeaking || _voicePackPlaying;
                 if (nowSpeaking != _isSpeaking)
                 {
                     _isSpeaking = nowSpeaking;
@@ -228,7 +242,32 @@ namespace FreefallWindows
             if (!TtsEnabled || string.IsNullOrWhiteSpace(text)) return;
             string clean = text.Trim();
 
-            if (string.Equals(EngineMode, "elevenlabs", StringComparison.OrdinalIgnoreCase))
+            string mode = (EngineMode ?? "windows").Trim();
+            bool isWindowsMode = string.IsNullOrEmpty(mode) ||
+                                 string.Equals(mode, "windows", StringComparison.OrdinalIgnoreCase);
+            bool isElevenDefaultVoice = string.Equals(mode, "elevenlabs", StringComparison.OrdinalIgnoreCase) &&
+                                        string.Equals(ElevenLabsTts.NormalizeVoiceId(ElevenLabsVoiceId), ElevenLabsTts.DefaultVoiceId, StringComparison.OrdinalIgnoreCase);
+
+            if (isWindowsMode || isElevenDefaultVoice)
+            {
+                string mp3Path;
+                if (_voicePack.TryMatch(clean, out mp3Path))
+                {
+                    if (interrupt)
+                    {
+                        _elevenLabs.Stop();
+                        CancelOpenAiOnly();
+                        lock (_ttsLock)
+                        {
+                            if (_tts != null) { try { _tts.SpeakAsyncCancelAll(); } catch { } }
+                        }
+                    }
+                    _voicePack.Play(mp3Path, interrupt);
+                    return;
+                }
+            }
+
+            if (string.Equals(mode, "elevenlabs", StringComparison.OrdinalIgnoreCase))
             {
                 string elKey = !string.IsNullOrWhiteSpace(ElevenLabsApiKey)
                     ? ElevenLabsApiKey.Trim()
@@ -237,6 +276,7 @@ namespace FreefallWindows
                 {
                     if (interrupt)
                     {
+                        _voicePack.Stop();
                         CancelOpenAiOnly();
                         lock (_ttsLock)
                         {
@@ -264,16 +304,21 @@ namespace FreefallWindows
                 }
             }
 
-            bool useOpenAi = string.Equals(EngineMode, "openai", StringComparison.OrdinalIgnoreCase) &&
+            bool useOpenAi = string.Equals(mode, "openai", StringComparison.OrdinalIgnoreCase) &&
                              !string.IsNullOrWhiteSpace(OpenAiApiKey);
             if (useOpenAi)
             {
-                if (interrupt) _elevenLabs.Stop();
+                if (interrupt)
+                {
+                    _voicePack.Stop();
+                    _elevenLabs.Stop();
+                }
                 EnqueueOpenAiSpeak(clean, interrupt);
                 return;
             }
             if (interrupt)
             {
+                _voicePack.Stop();
                 _elevenLabs.Stop();
                 CancelOpenAiOnly();
             }
@@ -487,6 +532,7 @@ namespace FreefallWindows
 
         public void StopSpeaking()
         {
+            _voicePack.Stop();
             _elevenLabs.Stop();
             CancelOpenAiOnly();
             lock (_ttsLock)
@@ -499,6 +545,7 @@ namespace FreefallWindows
                 _localSpeaking = false;
                 _cloudPlaying = false;
                 _elevenLabsSpeaking = false;
+                _voicePackPlaying = false;
                 if (_isSpeaking)
                 {
                     _isSpeaking = false;
@@ -743,6 +790,8 @@ namespace FreefallWindows
             try { _cloudPlayer.PlayingChanged -= OnCloudPlayingChanged; } catch { }
             try { _elevenLabs.PlayingChanged -= OnElevenLabsPlayingChanged; } catch { }
             try { _elevenLabs.ErrorOccurred -= OnElevenLabsError; } catch { }
+            try { _voicePack.PlayingChanged -= OnVoicePackPlayingChanged; } catch { }
+            _voicePack.Dispose();
             _elevenLabs.Dispose();
             _cloudPlayer.Dispose();
             if (_tts != null)
