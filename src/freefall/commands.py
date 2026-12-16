@@ -9,6 +9,7 @@ One command per line; a line is executed as soon as its newline arrives.
     inspect X Y W H     say "short spoken reply"                done "summary"
     switch_display N    (switch capture to Monitor N, or 0 for all monitors)
     task add "..." | task activate ID | task done ID | note "..."
+    escalate_drive "reason"  (Auto mode: upgrade active Guide turn to Drive)
     point "Click the Apply button"   (hand one mouse step to the pointer lane)
     open "Safari" | open "Downloads"  (open or bring forward an app, or open a
                                        folder; the client resolves the name)
@@ -37,7 +38,8 @@ from .act.keys import MODIFIERS, normalize_key, parse_combo
 INK_VERBS = {"circle", "arrow", "highlight", "clear"}
 VERBS = {
     "move", "click", "double", "drag", "scroll", "type", "paste", "press", "hold", "release",
-    "wait", "inspect", "switch_display", "say", "done", "task", "note", "point", "focus", "open", "ink",
+    "wait", "inspect", "switch_display", "say", "done", "task", "note", "escalate_drive",
+    "point", "focus", "open", "ink",
 } | INK_VERBS
 VERB_ALIASES = {
     "doubleclick": "double", "double_click": "double", "dblclick": "double",
@@ -62,7 +64,7 @@ COORD_VERBS = POINTER | {"point_at", "circle", "arrow", "highlight"}
 # refused in code (brain and client), so a verb added later is refused until
 # it is listed here.
 GUIDE_VERBS = {"say", "done", "note", "task", "wait", "inspect", "switch_display"} | SHOW_VERBS
-STRING_VERBS = {"type", "paste", "say", "done", "note", "point", "open"}
+STRING_VERBS = {"type", "paste", "say", "done", "note", "escalate_drive", "point", "open"}
 MAX_WAIT_MS = 10_000
 MAX_DISPLAY_ID = 16
 MAX_TYPE_CHARS = 2_000

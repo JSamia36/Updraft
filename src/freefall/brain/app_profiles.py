@@ -24,7 +24,8 @@ _VSCODE_PROFILE = """Active app profile — VS Code / Antigravity / Cursor (Wind
 - Editing: ctrl+f find, ctrl+h find and replace, ctrl+/ toggle line comment, f2 rename symbol, ctrl+. quick fix, paste for multi-line code blocks, ctrl+s save, ctrl+z undo, ctrl+shift+z redo."""
 
 _BROWSER_PROFILE = """Active app profile — Web Browser (Chrome / Edge / Firefox, Windows):
-- Navigation & tabs: ctrl+l focus address bar, ctrl+t new tab, ctrl+w close tab, ctrl+shift+t reopen closed tab, ctrl+tab next tab, ctrl+shift+tab previous tab, ctrl+f find on page, alt+left back, alt+right forward, ctrl+r reload, ctrl+=/ctrl+- zoom."""
+- Navigation & tabs: ctrl+l focus address bar, ctrl+t new tab, ctrl+w close tab, ctrl+shift+t reopen closed tab, ctrl+tab next tab, ctrl+shift+tab previous tab, ctrl+f find on page, alt+left back, alt+right forward, ctrl+r reload, ctrl+=/ctrl+- zoom.
+- DevTools & live CSS/DOM inspection: ctrl+shift+c opens DevTools AND activates the Element Picker in one step (then click the target element on the page to inspect its HTML, Styles, and Computed CSS rules). f12 or ctrl+shift+i toggles DevTools; ctrl+shift+j opens Console; ctrl+shift+p inside DevTools opens the DevTools Command Menu. Never tell the user to open DevTools or inspect an element manually — press ctrl+shift+c (or f12), click the element yourself, and confirm the exact CSS/DOM/Console cause in the next screenshot."""
 
 _PHOTOSHOP_PROFILE = """Active app profile — Adobe Photoshop (Windows):
 - Tools: v move, b brush, e eraser, m marquee, l lasso, w quick select, c crop, t type, h hand, z zoom.
@@ -89,7 +90,14 @@ _PROMPT_MENTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:premiere(?:\s+pro)?)\b", re.I), "premiere"),
     (re.compile(r"\bcapcut\b", re.I), "capcut"),
     (re.compile(r"\b(?:vs\s*code|visual\s+studio\s+code|antigravity|cursor)\b", re.I), "vscode"),
-    (re.compile(r"\b(?:google\s+chrome|chrome|microsoft\s+edge|msedge|firefox|brave)\b", re.I), "chrome"),
+    (
+        re.compile(
+            r"\b(?:google\s+chrome|chrome|microsoft\s+edge|msedge|firefox|brave|"
+            r"dev\s*tools|inspect\s+element|flexbox|css\s+(?:rule|grid)|dom)\b",
+            re.I,
+        ),
+        "chrome",
+    ),
     (re.compile(r"\bphotoshop\b", re.I), "photoshop"),
     (re.compile(r"\bblender\b", re.I), "blender"),
     (re.compile(r"\b(?:file\s+explorer|windows\s+explorer)\b", re.I), "explorer"),

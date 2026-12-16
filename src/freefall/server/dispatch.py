@@ -183,10 +183,32 @@ class SessionBrain(Brain):
         name = self.executor.s.state.get("frontmost_app")
         return name if isinstance(name, str) else None
 
+    def _can_escalate_drive(self) -> bool:
+        if not super()._can_escalate_drive():
+            return False
+        s = self.executor.s
+        if not (s.auto_mode and s.consent and "drive" in s.modes):
+            return False
+        if self.executor.scripted and not s.scripted_ok("drive"):
+            return False
+        return True
+
+    async def _on_escalate_drive(self, plan: str) -> None:
+        s = self.executor.s
+        s.mode = "drive"
+        self.cfg.dry_run = False
+        self.gate.live = True
+        self.gate.mode = "mutating"
+        self.pointer = s.pointer()
+        await s.emit("mode.routed", mode="drive", reason=f"escalated: {plan}")
+        await s.publish_tasks()
+        await s.label("Working")
+
     async def _dispatch(self, cmd, timing, frame, assessment=None):
-        if cmd.verb == "point" or self.refuses(cmd):
+        if cmd.verb in ("point", "escalate_drive") or self.refuses(cmd):
             # Not sent to the client: the pointer lane returns lines, and each
             # one comes back through this method (cmd id, gate, client ack).
+            # escalate_drive upgrades Guide -> Drive server-side.
             # Guide mode refuses acting lines before they get a command id.
             return await Brain._dispatch(self, cmd, timing, frame, assessment)
         s = self.executor.s

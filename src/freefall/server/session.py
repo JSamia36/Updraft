@@ -619,7 +619,7 @@ class Session:
         self.recent_history.append((str(mode or self.mode), req, out))
         del self.recent_history[:-RECENT_HISTORY]
 
-    def brain(self, provider=None, decider=None, planning=False, model=None, task_text=None):
+    def brain(self, provider=None, decider=None, planning=False, model=None, task_text=None, auto_escalate=None):
         """planning=True: the provider writes the lines (a task), not the owner (`act`).
         model: a provider object to use instead of building one (instant commands)."""
         cfg = self.cfg
@@ -630,9 +630,15 @@ class Session:
                 decision = get_decider(decider or cfg.decider, cfg)
             except Exception:
                 decision = None  # no key yet: the gate's offline checker answers
-        sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
+        is_scripted = planning and scripted(provider or cfg.provider)
+        sink = WireSink(self, scripted=is_scripted)
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
+        can_auto_escalate = (
+            bool(self.auto_mode and self.consent and "drive" in self.modes)
+            if auto_escalate is None
+            else bool(auto_escalate and self.auto_mode and self.consent and "drive" in self.modes)
+        ) and not (is_scripted and not self.scripted_ok("drive"))
         b = SessionBrain(
             provider=model or get_provider(provider or cfg.provider, cfg),
             decider=decision,
@@ -654,6 +660,7 @@ class Session:
                 app_response_timeout_s=cfg.app_response_timeout_s,
                 coordinate_space=cfg.coordinate_space,
                 guide=guide,
+                auto_escalate=can_auto_escalate,
                 background=self.mode == "background",
             ),
         )
@@ -752,7 +759,13 @@ class Session:
         previous = self.mode
         self.mode = effective_mode
         try:
-            b = self.brain(provider, decider, planning=True, task_text=text)
+            b = self.brain(
+                provider,
+                decider,
+                planning=True,
+                task_text=text,
+                auto_escalate=(restore_mode is not None and self.auto_mode and self.consent and "drive" in self.modes),
+            )
         except Exception:
             self.mode = previous
             raise

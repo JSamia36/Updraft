@@ -40,6 +40,7 @@ done "summary"            (the whole task is complete)
 
 How to work:
 - Start with the single most useful command immediately; speed matters.
+- Act directly — NEVER ask the user to press a key, open DevTools (F12 / {modifier}+shift+c), click a button, scroll, or inspect an element when you can do it yourself. Execute the inspection/action steps directly, verify in the updated screenshot, and report the confirmed answer.
 - Check Open apps and the active window in context first before emitting open. When creating a new spreadsheet, workbook, document, or presentation in an app that is ALREADY open, focus it with open "App Name" then press {modifier}+n for a brand-new blank file — never overwrite the user's open file.
 - When multiple displays are listed in context and what the user asks about (code, Excel, DaVinci, a browser window, etc.) is on another monitor rather than the currently captured one, emit switch_display N (or switch_display 0 to view all monitors together) right away — do NOT say it isn't on screen before checking the other monitor!
 - Prefer keyboard shortcuts and paste "text" over fragile tiny-pixel clicks or slow typing for tables, formulas, and multi-line text.
@@ -117,14 +118,28 @@ Element ids (this turn lists the app's accessibility elements as #N):
 point #N "label"          (point at element #N; exact, use it whenever the element is in the list)
 """
 
+GUIDE_AUTO_ESCALATE_PROMPT = """
+Autonomous Drive escalation (Auto mode has Drive enabled):
+escalate_drive "short plan"   (switch this turn to Drive mode right away so you can act and inspect directly)
+- Auto mode has Drive enabled. If confirming the answer requires hands-on inspection (opening DevTools with F12 / {modifier}+shift+c to inspect CSS/DOM/Console/Network, scrolling to see off-screen code, or clicking to inspect a UI element), DO NOT tell the user to press F12 or inspect it manually! Emit escalate_drive "short plan" immediately instead so Freefall switches to Drive and runs the inspection steps itself right away.
+"""
 
-def system_prompt(space: str = "pixels", *, pointer: bool = False, elements: bool = False, guide: bool = False) -> str:
+
+def system_prompt(
+    space: str = "pixels",
+    *,
+    pointer: bool = False,
+    elements: bool = False,
+    guide: bool = False,
+    auto_escalate: bool = False,
+) -> str:
     """The planner prompt in the coordinate space the model writes.
 
     pointer: add the `point "..."` line. Its instruction carries no
     coordinates, so it reads the same in every space.
     elements: add the element commands (only when this turn has a table).
     guide: the teaching prompt (Guide mode): say, point and ink only.
+    auto_escalate: in Auto mode with Drive consent, allow `escalate_drive`.
     """
     prompt = _GUIDE_TEMPLATE.format(os_name="Windows" if sys.platform == "win32" else "Mac") if guide else _platform_prompt()
     if space == "norm1000":
@@ -132,6 +147,9 @@ def system_prompt(space: str = "pixels", *, pointer: bool = False, elements: boo
         if guide:
             prompt = prompt.replace("radius R around X Y", "radius R (on the grid) around X Y")
     if guide:
+        if auto_escalate:
+            mod = "ctrl" if sys.platform == "win32" else "cmd"
+            prompt += GUIDE_AUTO_ESCALATE_PROMPT.format(modifier=mod)
         return prompt + (GUIDE_ELEMENT_PROMPT if elements else "")
     return prompt + (ELEMENT_PROMPT if elements else "") + (POINT_PROMPT if pointer else "")
 
@@ -210,6 +228,7 @@ def build_context(
     elements: list[str] | None = None,
     elements_truncated: bool = False,
     guide: bool = False,
+    auto_escalate: bool = False,
     background: bool = False,
     frontmost_app: str | None = None,
     open_apps: list[str] | None = None,
@@ -269,10 +288,19 @@ def build_context(
             lines.append(prof)
             injected_profiles.add(prof)
     if guide:
-        lines.append(
-            "Mode: guide. Nothing you write is executed in the app: answer, point and draw, then stop. "
-            "The user does the steps."
-        )
+        if auto_escalate:
+            mod = "ctrl" if sys.platform == "win32" else "cmd"
+            lines.append(
+                "Mode: guide (Auto mode with Drive escalation available). Answer, point and draw when "
+                "the screen already has the answer; if confirming requires opening DevTools "
+                f'(F12 / {mod}+shift+c), scrolling, or clicking to inspect, emit escalate_drive "short plan" '
+                "immediately instead of asking the user to do it."
+            )
+        else:
+            lines.append(
+                "Mode: guide. Nothing you write is executed in the app: answer, point and draw, then stop. "
+                "The user does the steps."
+            )
     elif background:
         lines.append(
             "Mode: background. Your keys and clicks reach only the app in front, never the system: "

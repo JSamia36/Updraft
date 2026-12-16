@@ -85,7 +85,11 @@ SAFE_COMBOS = [
 ]
 WINDOWS_SAFE_COMBOS = [
     {"control", key} for key in ("l", "t", "f", "c", "v", "a", "z", "r", "tab", "=", "+", "-")
-] + [{"shift", "tab"}, {"option", "tab"}, {"control", "shift", "tab"}, {"control", "shift", "t"}, {"control", "shift", "v"}]
+] + [
+    {"shift", "tab"}, {"option", "tab"}, {"control", "shift", "tab"}, {"control", "shift", "t"},
+    {"control", "shift", "v"}, {"control", "shift", "c"}, {"control", "shift", "i"},
+    {"control", "shift", "j"}, {"f12"},
+]
 CHECK_VERBS = {"click", "double", "drag", "type", "press", "el_press", "el_type", "open"}
 # Element commands are gated like the pixel commands they replace: `press #N`
 # like a click (always risk-checked, with the element's role and name in the
@@ -141,6 +145,8 @@ class SafetyGate:
         self.held: set[str] = set()
 
     def rule_check(self, cmd: Command) -> Verdict | None:
+        if cmd.verb == "escalate_drive":
+            return Verdict("allow")
         if cmd.verb in TEXT_VERBS or cmd.verb in PASTE_VERBS:
             text = cmd.args["text"]
             # The Windows check reads the raw text: normalize_for_deny drops

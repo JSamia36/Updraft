@@ -66,6 +66,10 @@ class BrainConfig:
     # refused here before the safety gate or the client sees it. A turn that
     # does not ask to inspect ends the run: the user acts next.
     guide: bool = False
+    # Auto mode mid-turn escalation: only True when Auto mode routed to Guide
+    # AND drive consent is granted AND Drive mode is available. Explicit locked
+    # Guide mode always keeps auto_escalate=False.
+    auto_escalate: bool = False
     # Background mode: input goes to one app's pid, so global shortcuts
     # (Spotlight, the app switcher) never reach the system. They are refused
     # here with feedback to use `open "App"`, and the rest of that turn is
@@ -203,6 +207,8 @@ class Brain:
         self._switch_display_t: float | None = None
         self._showed = False  # guide: this turn had a line that was not refused
         self._refused_turn = False  # background: a global shortcut was refused, skip the rest of the turn
+        self._escalated = False  # auto mode: escalate_drive can upgrade Guide -> Drive at most once per task
+        self._escalated_this_turn = False
         self._opened: str | None = None  # name of the last `open "..."` that ran
         self.said: list[str] = []  # say lines, in order (guide answers, follow-up context)
         # Verbs this turn ran (refused and denied lines included): a turn of
@@ -298,9 +304,22 @@ class Brain:
         self.print(f"target -> {answers[0].choice}{where}")
 
     # ---------------------------------------------------------------- dispatch
+    def _can_escalate_drive(self) -> bool:
+        """True only when in Auto-routed Guide mode with Drive escalation enabled
+        and not yet escalated during this task."""
+        return bool(self.cfg.guide and self.cfg.auto_escalate and not self._escalated)
+
+    async def _on_escalate_drive(self, plan: str) -> None:
+        """Hook for SessionBrain to sync session mode, wire events and UI label."""
+        return None
+
     def refuses(self, cmd: Command) -> bool:
         """Guide mode never acts: True for every line it does not allow.
         Background mode: True for global shortcuts and the rest of their turn."""
+        if cmd.verb == "escalate_drive":
+            if not self.cfg.guide:
+                return False  # already in Drive/acting mode: handled as harmless no-op
+            return not self._can_escalate_drive()
         if self.cfg.background and (self._refused_turn or global_shortcut(cmd)):
             return True
         return self.cfg.guide and cmd.verb not in GUIDE_VERBS
@@ -365,6 +384,11 @@ class Brain:
         if cmd.verb == "inspect":
             self._inspected = True
         cmd = self._snap(cmd)
+        if cmd.verb == "escalate_drive":
+            if assessment is not None:
+                assessment.cancel()
+            await self._escalate_drive(cmd, timing)
+            return
         if cmd.verb == "point":
             if assessment is not None:
                 assessment.cancel()  # each line the pointer returns is gated on its own
@@ -380,7 +404,10 @@ class Brain:
         elif cmd.verb == "inspect":
             self._inspect(cmd, frame)
         elif cmd.verb == "done":
-            self._done_summary = cmd.args["text"] or "done"
+            if self._escalated_this_turn and not self._turn_mutated:
+                self.feedback.append("Finish executing the escalated Drive steps before writing done.")
+            else:
+                self._done_summary = cmd.args["text"] or "done"
 
         if assessment is None:
             context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
@@ -426,6 +453,36 @@ class Brain:
         if res.error:
             timing.extra["error"] = res.error
             self.feedback.append(f"{cmd.as_written} failed: {res.error}")
+        self._finish_timing(timing)
+
+    async def _escalate_drive(self, cmd: Command, timing: ActionTiming) -> None:
+        """Seamlessly upgrade an Auto-mode Guide turn to Drive mode (at most once per task)."""
+        plan = (cmd.args.get("text") or "").strip() or "inspect and verify directly"
+        if not self.cfg.guide:
+            timing.dispatched_t = self.clock.now()
+            timing.extra["verdict"] = "allow"
+            self.confirmed.append(f"{cmd.as_written} (ignored: already in Drive mode)")
+            self._finish_timing(timing)
+            return
+        if not self._can_escalate_drive():
+            self._refuse(cmd, timing, None)
+            return
+        self._escalated = True
+        self._escalated_this_turn = True
+        self.cfg.guide = False
+        self.cfg.background = False
+        self.tasks.note(f"Escalated to Drive: {plan}")
+        self.feedback.append(
+            f"Escalated to Drive mode to: {plan}. Execute the inspection steps directly now "
+            "(e.g., press ctrl+shift+c or f12, click the element, read DevTools in the next screenshot) "
+            "— do not ask the user to do it."
+        )
+        self.confirmed.append(f"{cmd.as_written} (escalated to Drive)")
+        self.print(f"  ESCALATED -> drive: {plan}")
+        self._log("escalate_drive", reason=plan)
+        await self._on_escalate_drive(plan)
+        timing.dispatched_t = self.clock.now()
+        timing.extra["verdict"] = "allow"
         self._finish_timing(timing)
 
     async def _point(self, cmd: Command, timing: ActionTiming, frame: Frame) -> None:
@@ -566,6 +623,7 @@ class Brain:
                 t.feedback_t = request_t
         cursor_px = self._cursor_px(frame)
         a = self.tasks.active()
+        can_escalate = self._can_escalate_drive()
         context = build_context(
             task=self.task,
             frame=frame,
@@ -584,6 +642,7 @@ class Brain:
             elements=table.lines(self.space) if table else None,
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
+            auto_escalate=can_escalate,
             background=self.cfg.background,
             frontmost_app=self.frontmost_app(),
             open_apps=self.open_apps(),
@@ -592,8 +651,13 @@ class Brain:
         self.feedback = []
         images = list(frames) + self.extra_images
         self.extra_images = []
-        prompt = system_prompt(self.space, pointer=self.pointer is not None and not self.cfg.guide, elements=bool(table),
-                               guide=self.cfg.guide)
+        prompt = system_prompt(
+            self.space,
+            pointer=self.pointer is not None and not self.cfg.guide,
+            elements=bool(table),
+            guide=self.cfg.guide,
+            auto_escalate=can_escalate,
+        )
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
@@ -983,7 +1047,7 @@ class Brain:
                 self._hold = asyncio.Event()
                 early = asyncio.create_task(self._early_done())
             self._turn_mutated = False
-            self._inspected = self._showed = self._refused_turn = False
+            self._inspected = self._showed = self._refused_turn = self._escalated_this_turn = False
             self._switched_display = False
             self._switch_display_seq = None
             self._switch_display_t = None

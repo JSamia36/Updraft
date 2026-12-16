@@ -10,10 +10,30 @@ from io import BytesIO
 import pytest
 from PIL import Image
 
+from freefall.brain.app_profiles import profile_for_app, profiles_for_prompt
+from freefall.brain.loop import Brain, BrainConfig
 from freefall.brain.mode_router import route_mode
+from freefall.brain.prompt import build_context, system_prompt
+from freefall.act.executor import Executor
+from freefall.act.quartz import DryRunBackend
+from freefall.capture.ring import FrameRing
+from freefall.clock import SessionClock
+from freefall.commands import (
+    GUIDE_VERBS,
+    MUTATING,
+    STRING_VERBS,
+    VERBS,
+    Command,
+    Rejected,
+    parse_line,
+)
 from freefall.config import Config
+from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
+from freefall.safety.gate import SafetyGate
+from freefall.safety.killswitch import KillSwitch
 from freefall.server.session import HEADER, Session
+from freefall.types import DisplayGeometry, Frame
 
 MOD = "control" if sys.platform == "win32" else "cmd"
 ALL_MODES = {"dry-run", "background", "drive", "guide"}
@@ -458,6 +478,351 @@ def test_pinned_mode_backwards_compatibility(monkeypatch):
         assert s.acted == []
         errors = [e for e in ws.sent if e["type"] == "error" and e["data"].get("code") == "instant"]
         assert errors and "Guide mode never acts" in errors[-1]["data"]["message"]
+        assert s.mode == "guide"
+
+    asyncio.run(run())
+
+
+# ------------------------------------------------------------------ DevTools, polite '?' & do-it-yourself routing
+@pytest.mark.parametrize(
+    "prompt, frontmost_app, expected_mode",
+    [
+        # Active DevTools / DOM / Console / Network inspection -> drive
+        ("Open DevTools with F12 and inspect the Message Center heading", "Google Chrome", "drive"),
+        ("inspect the Message Center heading in DevTools", "Google Chrome", "drive"),
+        ("check the browser console", "Google Chrome", "drive"),
+        ("check the network tab", "Google Chrome", "drive"),
+        ("inspect element on the heading", "Google Chrome", "drive"),
+        ("check the CSS rules", "Google Chrome", "drive"),
+        ("inspect the DOM", "Google Chrome", "drive"),
+        # Polite action questions ending with '?' -> drive
+        ("Can you open DevTools and inspect the Message Center heading?", "Google Chrome", "drive"),
+        ("Could you press F12 and check the heading?", "Google Chrome", "drive"),
+        ("Can you fix this?", "Code.exe", "drive"),
+        ("Can you just do that?", "Google Chrome", "drive"),
+        ("Can you just do it?", "Google Chrome", "drive"),
+        ("Can you check the browser console?", "Google Chrome", "drive"),
+        ("Could you inspect the Message Center heading in DevTools?", "Google Chrome", "drive"),
+        ("Would you click the submit button?", "Google Chrome", "drive"),
+        ("Will you save the file?", "Code.exe", "drive"),
+        ("Can you find the bug and fix it?", "Code.exe", "drive"),
+        ("Hey Freefall, can you open DevTools and inspect the heading?", "Google Chrome", "drive"),
+        # Direct follow-up "do it yourself" phrases -> drive
+        ("do it", "Google Chrome", "drive"),
+        ("just do it", "Google Chrome", "drive"),
+        ("go ahead", "Google Chrome", "drive"),
+        ("go ahead and do it", "Google Chrome", "drive"),
+        ("go ahead and check it", "Google Chrome", "drive"),
+        ("can you just do it", "Google Chrome", "drive"),
+        ("you check it", "Google Chrome", "drive"),
+        ("inspect it yourself", "Google Chrome", "drive"),
+        # Pure questions / explanations ending with '?' MUST stay guide!
+        ("Can you explain this code?", "Code.exe", "guide"),
+        ("Could you tell me why this failed?", "Code.exe", "guide"),
+        ("Can you explain what DevTools is?", "Google Chrome", "guide"),
+        ("Can you explain how to open DevTools?", "Google Chrome", "guide"),
+        ("Can you show me where to click?", "Google Chrome", "guide"),
+        ("Can you review this diff?", "Code.exe", "guide"),
+        ("Can you summarize this pull request?", "Google Chrome", "guide"),
+        ("Can you find bugs in this file?", "Code.exe", "guide"),
+        ("What is DevTools?", "Google Chrome", "guide"),
+        ("How do I open DevTools?", "Google Chrome", "guide"),
+        ("How do I check the browser console?", "Google Chrome", "guide"),
+        ("Why is the Message Center heading misaligned?", "Google Chrome", "guide"),
+        ("do it?", "Google Chrome", "guide"),
+        # Dry-run / preview polite questions still respect dry-run
+        ("Can you preview clicking submit?", "Google Chrome", "dry-run"),
+        ("Could you do a dry run of opening DevTools?", "Google Chrome", "dry-run"),
+    ],
+)
+def test_route_mode_devtools_polite_questions_and_direct_delegation(prompt, frontmost_app, expected_mode):
+    mode, reason = route_mode(
+        prompt,
+        frontmost_app=frontmost_app,
+        drive_consent=True,
+        available_modes=ALL_MODES,
+    )
+    assert mode == expected_mode, f"{prompt!r} (app={frontmost_app!r}) -> {(mode, reason)!r}"
+    assert isinstance(reason, str) and reason.strip()
+
+
+# ------------------------------------------------------------------ Browser DevTools mastery & anti-delegation prompt
+def test_browser_profile_devtools_and_prompt_mentions():
+    prof = profile_for_app("chrome.exe")
+    assert prof is not None
+    assert "ctrl+shift+c" in prof
+    assert "Element Picker" in prof
+    assert "f12" in prof
+    assert "ctrl+shift+i" in prof
+    assert "ctrl+shift+j" in prof
+    assert "ctrl+shift+p" in prof
+    assert "Never tell the user to open DevTools" in prof
+
+    for phrase in (
+        "open devtools and inspect the heading",
+        "check dev tools styles",
+        "inspect element on the button",
+        "why is flexbox wrapping here",
+        "confirm which css rule overrides alignment",
+        "check the css grid track size",
+        "inspect the DOM hierarchy",
+    ):
+        matched = profiles_for_prompt(phrase, exclude_app="Code.exe")
+        assert any("Web Browser" in p for p in matched), f"{phrase!r} did not inject browser profile"
+
+    # Must not false-positive on words containing "dom" as substring
+    assert profiles_for_prompt("random kingdom domain freedom") == []
+
+
+def test_system_prompt_anti_delegation_and_auto_escalate_gating():
+    drive_prompt = system_prompt("pixels", guide=False)
+    assert "Act directly" in drive_prompt
+    assert "NEVER ask the user to press a key, open DevTools" in drive_prompt
+    assert "escalate_drive" not in drive_prompt
+
+    # Explicit Guide mode (auto_escalate=False): NEVER includes escalate_drive
+    locked_guide_prompt = system_prompt("pixels", guide=True, auto_escalate=False)
+    assert "escalate_drive" not in locked_guide_prompt
+
+    # Auto mode Guide with Drive consent (auto_escalate=True): includes escalate_drive
+    auto_guide_prompt = system_prompt("pixels", guide=True, auto_escalate=True)
+    assert 'escalate_drive "short plan"' in auto_guide_prompt
+    assert "DO NOT tell the user to press F12 or inspect it manually" in auto_guide_prompt
+
+    # build_context mirrors auto_escalate gating
+    buf = BytesIO()
+    Image.new("RGB", (640, 360), "white").save(buf, "JPEG")
+    frame = Frame(buf.getvalue(), 640, 360, 1.0, seq=1, display=DisplayGeometry(1, 0, 0, 640, 360, 1.0))
+    ctx_locked = build_context(
+        task="why is this misaligned?",
+        frame=frame,
+        turn=1,
+        max_turns=4,
+        held="none",
+        confirmed=[],
+        feedback=[],
+        guide=True,
+        auto_escalate=False,
+    )
+    assert "escalate_drive" not in ctx_locked
+    assert "The user does the steps." in ctx_locked
+
+    ctx_auto = build_context(
+        task="why is this misaligned?",
+        frame=frame,
+        turn=1,
+        max_turns=4,
+        held="none",
+        confirmed=[],
+        feedback=[],
+        guide=True,
+        auto_escalate=True,
+    )
+    assert "escalate_drive" in ctx_auto
+    assert "The user does the steps." not in ctx_auto
+
+
+# ------------------------------------------------------------------ escalate_drive command & SafetyGate
+def test_escalate_drive_command_parsing_and_safety_gate():
+    assert "escalate_drive" in VERBS
+    assert "escalate_drive" in STRING_VERBS
+    assert "escalate_drive" not in MUTATING
+    assert "escalate_drive" not in GUIDE_VERBS
+
+    cmd = parse_line('escalate_drive "Open DevTools with F12 and inspect Message Center heading"')
+    assert isinstance(cmd, Command)
+    assert cmd.verb == "escalate_drive"
+    assert cmd.args == {"text": "Open DevTools with F12 and inspect Message Center heading"}
+
+    # Unterminated quote rejected cleanly
+    bad = parse_line('escalate_drive "cut off')
+    assert isinstance(bad, Rejected) and "unterminated" in bad.reason
+
+    # SafetyGate NEVER requires confirmation for escalate_drive, even with worst-case risk decider
+    confirm_called = []
+
+    async def fail_confirm(c, v):
+        confirm_called.append(c.raw)
+        return False
+
+    gate = SafetyGate(
+        FakeDecider({"risk": 4}),
+        live=True,
+        confirm=fail_confirm,
+        confirmations=True,
+    )
+    verdict = asyncio.run(gate.check(cmd, None, "Task: delete payment and inspect DevTools"))
+    assert verdict.action == "allow"
+    assert confirm_called == []
+
+
+# ------------------------------------------------------------------ Mid-turn Auto Guide -> Drive escalation
+async def _ack_all(s: Session, ws: _FakeWS) -> list[dict]:
+    seen = set()
+    cmds = []
+    for _ in range(150):
+        for ev in ws.sent:
+            if ev["type"] == "computer.commands":
+                for c in ev["data"]["cmds"]:
+                    if c["cmd_id"] not in seen:
+                        seen.add(c["cmd_id"])
+                        cmds.append(c)
+                        s.resolve(c["cmd_id"], dict(cmd_id=c["cmd_id"], ok=True, at=1.0))
+        if s.job is not None and s.job.done():
+            break
+        await asyncio.sleep(0.01)
+    if s.job is not None:
+        await asyncio.wait_for(s.job, 2)
+    return cmds
+
+
+def test_session_auto_mode_mid_turn_escalate_drive_inspects_devtools_and_restores_mode(monkeypatch):
+    # Turn 1 (Guide, auto_escalate=True): model emits escalate_drive instead of telling user to press F12
+    # Turn 2 (Drive): model presses ctrl+shift+c and clicks the heading
+    # Turn 3 (Drive): model reports the confirmed CSS rule and finishes
+    planner = FakeProvider(
+        script=[
+            'escalate_drive "Open DevTools and inspect the Message Center heading"\n',
+            "press ctrl+shift+c\nclick 320 120\n",
+            'say "Confirmed in DevTools: .msg-heading has margin-left: 24px."\n'
+            'done "Confirmed CSS rule in DevTools"\n',
+        ]
+    )
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        # Resting mode is "dry-run" so we verify Auto routed Guide -> escalated Drive -> restored "dry-run".
+        s, ws = _make_session(
+            mode="dry-run",
+            auto_mode=True,
+            drive_consent=True,
+            frontmost_app="Google Chrome",
+            provider="openai:test",
+            confirmations=True,
+        )
+        await s.start("Why is the Message Center heading misaligned?")
+        cmds = await _ack_all(s, ws)
+
+        # Two mode.routed events: initial Guide route, then mid-turn Drive escalation!
+        routed = [e["data"] for e in ws.sent if e["type"] == "mode.routed"]
+        assert len(routed) == 2
+        assert routed[0] == {"mode": "guide", "reason": "explanation / question"}
+        assert routed[1]["mode"] == "drive"
+        assert routed[1]["reason"].startswith("escalated: ")
+        assert "Message Center heading" in routed[1]["reason"]
+
+        # Turn 1 system prompt exposed escalate_drive; Turn 2 switched to full Drive prompt with feedback!
+        assert len(planner.calls) == 3
+        turn1_sys = planner.calls[0]["messages"][0].content
+        turn2_sys = planner.calls[1]["messages"][0].content
+        turn2_ctx = planner.calls[1]["messages"][1].content
+        assert "escalate_drive" in turn1_sys
+        assert "Act directly" in turn2_sys
+        assert "escalate_drive" not in turn2_sys
+        assert "Escalated to Drive mode to:" in turn2_ctx
+
+        # Wire commands: escalate_drive itself was NOT sent to the client, while ctrl+shift+c & click WERE in drive mode
+        assert not any(c["line"].startswith("escalate_drive") for c in cmds)
+        drive_lines = [c["line"] for c in cmds if c["mode"] == "drive"]
+        assert "press ctrl+shift+c" in drive_lines
+        assert "click 320 120 left" in drive_lines or "click 320 120" in drive_lines
+        assert any(verb == "press" for _, verb, _ in s.acted)
+        assert any(verb == "click" for _, verb, _ in s.acted)
+        assert not any(ev["type"] == "confirm.request" for ev in ws.sent)
+
+        # Resting mode restored cleanly after task completes!
+        assert s.mode == "dry-run"
+        assert s.recent_history and s.recent_history[-1][0] == "drive"
+
+    asyncio.run(run())
+
+
+def test_escalate_drive_one_shot_cap_never_loops():
+    clock = SessionClock()
+    ring = FrameRing()
+    buf = BytesIO()
+    Image.new("RGB", (640, 360), "white").save(buf, "JPEG")
+    ring.push(Frame(buf.getvalue(), 640, 360, clock.now(), seq=1, display=DisplayGeometry(1, 0, 0, 640, 360, 1.0)))
+    ks = KillSwitch()
+    # Turn 1 escalates; Turn 2 redundantly emits escalate_drive again + acts + finishes.
+    provider = FakeProvider(
+        script=[
+            'escalate_drive "inspect heading"\n',
+            'escalate_drive "inspect again"\npress ctrl+shift+c\ndone "checked"\n',
+        ],
+        chunk=64,
+        delay_s=0.0,
+    )
+    decider = FakeDecider({"risk": 0, "step_done": 0.9})
+    brain = Brain(
+        provider=provider,
+        decider=decider,
+        ring=ring,
+        executor=Executor(DryRunBackend(), clock, ks),
+        gate=SafetyGate(decider, mode="mutating", live=False),
+        clock=clock,
+        killswitch=ks,
+        config=BrainConfig(
+            max_turns=4,
+            dry_run=False,
+            guide=True,
+            auto_escalate=True,
+            app_response_timeout_s=0.02,
+            early_done_threshold=None,
+            verify_done=False,
+        ),
+        printer=lambda _m: None,
+    )
+    res = asyncio.run(brain.run("why is heading offset?"))
+    assert res.status == "done"
+    assert brain._escalated is True
+    assert any("escalated to Drive" in c for c in brain.confirmed)
+    assert any("ignored: already in Drive mode" in c for c in brain.confirmed)
+    # Even if guide were flipped back on, one-shot cap prevents a second escalation!
+    brain.cfg.guide = True
+    assert brain._can_escalate_drive() is False
+    assert brain.refuses(parse_line('escalate_drive "second try"')) is True
+
+
+@pytest.mark.parametrize(
+    "auto_mode, drive_consent",
+    [
+        (False, True),   # Explicit locked Guide mode MUST NEVER escalate!
+        (True, False),   # Auto mode without drive_consent MUST NEVER escalate!
+    ],
+)
+def test_escalate_drive_strictly_refused_in_locked_guide_and_without_consent(
+    monkeypatch, auto_mode, drive_consent
+):
+    # Rogue model attempts escalate_drive + press ctrl+shift+c on Turn 1; Turn 2 answers in Guide.
+    planner = FakeProvider(
+        script=[
+            'escalate_drive "open DevTools"\npress ctrl+shift+c\n',
+            'say "Check the margin rule in DevTools."\n',
+        ]
+    )
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        s, ws = _make_session(
+            mode="guide",
+            auto_mode=auto_mode,
+            drive_consent=drive_consent,
+            frontmost_app="Google Chrome",
+            provider="openai:test",
+        )
+        await s.start("Why is the Message Center heading misaligned?")
+        cmds = await _ack_all(s, ws)
+
+        # Turn 1 system prompt MUST NOT expose escalate_drive
+        assert "escalate_drive" not in planner.calls[0]["messages"][0].content
+        # No Drive escalation occurred; zero acting commands ever reached the client
+        assert s.acted == []
+        assert not any(c["mode"] == "drive" for c in cmds)
+        assert not any(c["line"].startswith("press ") for c in cmds)
+        routed = [e["data"] for e in ws.sent if e["type"] == "mode.routed"]
+        assert not any(r["mode"] == "drive" for r in routed)
+        # Mode remained Guide throughout and after!
         assert s.mode == "guide"
 
     asyncio.run(run())

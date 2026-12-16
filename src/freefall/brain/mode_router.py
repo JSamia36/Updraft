@@ -29,6 +29,34 @@ _POLITE_PREFIX = re.compile(
     r"^(?:(?:can\s+you|could\s+you|would\s+you|will\s+you|please|just|go\s+ahead\s+and)[,\s]+)+",
     re.I,
 )
+_POLITE_QUESTION_LEAD = re.compile(
+    r"^(?:can\s+you|could\s+you|would\s+you|will\s+you)\b",
+    re.I,
+)
+
+# Active browser DevTools / Console / Network / live DOM/CSS inspection commands -> Action.
+_ACTIVE_DEVTOOLS_INSPECT = re.compile(
+    r"^(?:"
+    r"(?:open|launch|toggle|press\s+(?:f12|ctrl\+shift\+[cijp])|use)\b[^.?!]*\b"
+    r"(?:dev\s*tools|console|network\s+tab|elements?\s+tab|element\s+picker|inspector)\b"
+    r"|(?:inspect|check|look\s+(?:in|at))\s+(?:the\s+|this\s+|that\s+)?(?:browser\s+)?"
+    r"(?:dev\s*tools|console|network\s+tab|elements?\s+tab|styles?\s+(?:tab|pane|panel)|computed\s+styles?|css(?:\s+rules?)?|dom|element\b)"
+    r"|(?:inspect|check)\b[^.?!]*\b(?:in|with|using|via)\s+(?:browser\s+)?dev\s*tools\b"
+    r"|(?:inspect|check)\b[^.?!]*\b(?:browser\s+)?(?:console|network\s+tab|elements?\s+tab|computed\s+styles?)\b"
+    r")",
+    re.I,
+)
+
+# Direct follow-up "do it yourself" delegation phrases -> Action.
+_DIRECT_DO_IT = re.compile(
+    r"^(?:"
+    r"(?:just\s+)?do\s+(?:it|that|this)(?:\s+(?:for\s+me|yourself|now|please))?[.!]*"
+    r"|go\s+ahead(?:\s+(?:and\s+(?:do|check|inspect|try|run|fix|open)\s+(?:it|that|this)|please|now))?[.!]*"
+    r"|you\s+(?:do|check|inspect|open|fix|click|try|run)\s+(?:it|that|this)(?:\s+(?:for\s+me|yourself|now|please))?[.!]*"
+    r"|(?:check|inspect|open|fix|do|try|run)\s+(?:it|that|this)\s+yourself(?:\s+please)?[.!]*"
+    r")$",
+    re.I,
+)
 
 # 1. Explicit dry-run / preview intent.
 _DRY_RUN_STRONG = re.compile(
@@ -211,8 +239,30 @@ def route_mode(
     if _PREVIEW_WORD.search(raw) and not _PREVIEW_UI_QUESTION.match(stripped):
         return "dry-run", "preview requested"
 
-    # 2. Trailing '?' is a question -> fail-safe Guide (never clicks on questions).
+    # 2. Trailing '?' is a question -> fail-safe Guide UNLESS it is a polite
+    #    action request ("Can you open DevTools and inspect the heading?",
+    #    "Could you press F12 and check?", "Can you fix this?", "Can you just do it?").
     if raw.endswith("?"):
+        if not _POLITE_QUESTION_LEAD.match(body):
+            return _resolve_guide(modes)
+        q_body = stripped.rstrip("? ").strip()
+        if not q_body or _HOW_TO_GUIDE_LEAD.match(q_body):
+            return _resolve_guide(modes)
+        if _DIRECT_DO_IT.match(q_body) or _ACTIVE_DEVTOOLS_INSPECT.match(q_body):
+            return _resolve_action(drive_consent, modes, "action requested")
+        q_intent = instant.match(q_body, frontmost_app=frontmost_app)
+        if q_intent is not None and q_intent.kind not in _GUIDE_ONLY_INSTANT_KINDS:
+            return _resolve_action(drive_consent, modes, "instant command")
+        if _has_mixed_action(q_body):
+            return _resolve_action(drive_consent, modes, "action requested")
+        if _GUIDE_LEAD.match(q_body) or _FIND_BUGS_GUIDE.match(q_body):
+            return _resolve_guide(modes)
+        if (
+            _IMPERATIVE_ACTION.match(q_body)
+            or _CONTEXT_LEAD_ACTION.match(q_body)
+            or _OFFICE_NEW_IMPERATIVE.match(q_body)
+        ):
+            return _resolve_action(drive_consent, modes, "action requested")
         return _resolve_guide(modes)
 
     # 3. Zero-ms instant commands (excluding guide-only intents) -> Action.
@@ -230,7 +280,18 @@ def route_mode(
             return _resolve_action(drive_consent, modes, "action requested")
         return _resolve_guide(modes)
 
-    # 5. Mixed requests: inspection/explanation + explicit edit/action clause
+    # 5. Direct "do it yourself" delegation phrases and active DevTools / Console /
+    #    Network / live DOM-CSS inspection commands -> Action.
+    if (
+        _DIRECT_DO_IT.match(raw)
+        or _DIRECT_DO_IT.match(body)
+        or _DIRECT_DO_IT.match(stripped)
+        or _ACTIVE_DEVTOOLS_INSPECT.match(body)
+        or _ACTIVE_DEVTOOLS_INSPECT.match(stripped)
+    ):
+        return _resolve_action(drive_consent, modes, "action requested")
+
+    # 6. Mixed requests: inspection/explanation + explicit edit/action clause
     #    ("find the bug and fix it", "explain this error and fix it",
     #     "what's wrong here? fix it").
     if _SENTENCE_BREAK_ACTION.search(raw):
@@ -238,11 +299,11 @@ def route_mode(
     if _has_mixed_action(stripped):
         return _resolve_action(drive_consent, modes, "action requested")
 
-    # 6. Pure Guide / question / inspection leads (including "find bugs" without fix/edit).
+    # 7. Pure Guide / question / inspection leads (including "find bugs" without fix/edit).
     if _GUIDE_LEAD.match(body) or _GUIDE_LEAD.match(stripped) or _FIND_BUGS_GUIDE.match(stripped):
         return _resolve_guide(modes)
 
-    # 7. Clear imperative action intent (including short context lead like
+    # 8. Clear imperative action intent (including short context lead like
     #    "in VS Code, rename foo to bar" or "new excel workbook").
     if (
         _IMPERATIVE_ACTION.match(stripped)
@@ -251,5 +312,5 @@ def route_mode(
     ):
         return _resolve_action(drive_consent, modes, "action requested")
 
-    # 8. Fail-safe default: anything ambiguous routes to Guide.
+    # 9. Fail-safe default: anything ambiguous routes to Guide.
     return _resolve_guide(modes)
