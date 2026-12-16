@@ -258,17 +258,40 @@ namespace FreefallWindows
             SyncCaptureDetailMode();
         }
 
+        private static bool IsTextDenseApp(string appName)
+        {
+            if (string.IsNullOrWhiteSpace(appName)) return false;
+            string low = appName.Trim().ToLowerInvariant();
+            if (low.EndsWith(".exe", StringComparison.Ordinal)) low = low.Substring(0, low.Length - 4);
+            return low == "excel" || low == "winword" || low == "powerpnt" ||
+                   low == "code" || low == "code - insiders" || low == "antigravity" ||
+                   low == "cursor" || low == "notion" || low == "windowsterminal" ||
+                   low == "notepad++" || low == "sublime_text" || low == "onenote";
+        }
+
         private void SyncCaptureDetailMode()
         {
             if (_capturer != null)
             {
+                if (IsLiveActive)
+                {
+                    _capturer.HighDetailMode = false;
+                    return;
+                }
+                if (IsTextDenseApp(LastFrontmostApp))
+                {
+                    // Keep crisp 1600px / q82 frames for Word, Excel, PowerPoint, and code editors even in Drive mode
+                    // so small document text and cell values are always sharp and legible.
+                    _capturer.HighDetailMode = true;
+                    return;
+                }
                 if (!string.IsNullOrEmpty(ActiveTurnMode))
                 {
-                    _capturer.HighDetailMode = string.Equals(ActiveTurnMode, "guide", StringComparison.OrdinalIgnoreCase) && !IsLiveActive;
+                    _capturer.HighDetailMode = string.Equals(ActiveTurnMode, "guide", StringComparison.OrdinalIgnoreCase);
                 }
                 else
                 {
-                    _capturer.HighDetailMode = (AutoMode || string.Equals(CurrentMode, "guide", StringComparison.OrdinalIgnoreCase)) && !IsLiveActive;
+                    _capturer.HighDetailMode = AutoMode || string.Equals(CurrentMode, "guide", StringComparison.OrdinalIgnoreCase);
                 }
             }
         }
@@ -621,6 +644,7 @@ namespace FreefallWindows
                 { "pointer", new Dictionary<string, object> { { "x", pt.X }, { "y", pt.Y } } },
                 { "drive_consent", DriveConsent },
                 { "auto_mode", AutoMode },
+                { "mode", CurrentMode },
                 { "walkthrough_active", WalkthroughActive },
                 { "macros", SerializeVoiceMacros(VoiceMacros) }
             };

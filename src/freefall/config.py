@@ -121,8 +121,8 @@ class Config:
     exclude_bundle_ids: list[str] = field(default_factory=list)
 
     # brain
-    max_turns: int = 6
-    max_seconds: float = 120.0
+    max_turns: int = 18
+    max_seconds: float = 180.0
     max_tokens: int = 600
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5

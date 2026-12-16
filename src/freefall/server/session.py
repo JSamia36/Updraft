@@ -357,6 +357,7 @@ class Session:
         self.elements = ElementStore()  # accessibility element tables (ax.elements)
         self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
         self.recent_history = []  # Cross-mode: (mode, request, summary_or_actions), oldest first
+        self.last_asked_mode = None  # remembers mode ("drive"/"background") when the last turn ended in status="asked"
         self.guard_refresh = None
         self.guard_stopped = False
         self.displays = {}  # display id -> session.create display info (origin, size in points)
@@ -663,6 +664,15 @@ class Session:
                         self.mode = "dry-run"
                 if "auto_mode" in d:
                     self.auto_mode = d["auto_mode"] is True
+                if "mode" in d and isinstance(d["mode"], str):
+                    req_mode = d["mode"].strip().lower()
+                    if (
+                        req_mode in MODES
+                        and req_mode in self.modes
+                        and not (req_mode == "drive" and not self.consent)
+                        and not (self.job and not self.job.done())
+                    ):
+                        self.mode = req_mode
                 if "wake_word" in d and isinstance(d["wake_word"], str):
                     self.wake_word = d["wake_word"].strip() or None
                 if "wake_word_only" in d:
@@ -815,7 +825,7 @@ class Session:
         )
         state_hint = {
             k: v for k, v in self.state.items()
-            if k not in ("drive_consent", "open_apps", "macros", "displays_info", "board_context", "elements")
+            if k not in ("drive_consent", "open_apps", "macros", "displays_info", "board_context", "elements", "mode", "auto_mode")
         }
         if state_hint:
             b.hints.append("Client state (untrusted): " + json.dumps(state_hint)[:1024])
@@ -883,19 +893,38 @@ class Session:
         )
         restore_mode = None
         if self.auto_mode and mode is None and key is None:
+            routed_mode, reason = route_mode(
+                text,
+                frontmost_app=frontmost,
+                drive_consent=self.consent,
+                available_modes=self.modes,
+            )
             if clarifying_board:
-                routed_mode, reason = (
-                    ("guide", "step clarification")
-                    if "guide" in self.modes
-                    else ("dry-run", "step clarification")
+                # Never trap explicit action/Drive requests ("Can you do it for me instead please")
+                # inside Guide mode just because the user typed into the Clarify box!
+                if routed_mode in ("drive", "background"):
+                    clarifying_board = False
+                else:
+                    routed_mode, reason = (
+                        ("guide", "step clarification")
+                        if "guide" in self.modes
+                        else ("dry-run", "step clarification")
+                    )
+            elif (
+                self.last_asked_mode in ("drive", "background")
+                and self.last_asked_mode in self.modes
+                and not (self.last_asked_mode == "drive" and not self.consent)
+                and routed_mode == "guide"
+                and not text.strip().endswith("?")
+                and not re.match(
+                    r"^(?:explain|what|why|how|where|who|which|show\s+me|point\s+to|highlight|circle|quiz\s+me)\b",
+                    text.strip(),
+                    re.I,
                 )
-            else:
-                routed_mode, reason = route_mode(
-                    text,
-                    frontmost_app=frontmost,
-                    drive_consent=self.consent,
-                    available_modes=self.modes,
-                )
+            ):
+                # User is answering a clarifying question that Drive mode just asked (e.g. "Excel IP sheet").
+                routed_mode = self.last_asked_mode
+                reason = "answering Drive clarification"
             self.validate_mode(routed_mode)
             await self.emit("mode.routed", mode=routed_mode, reason=reason)
             restore_mode = self.mode
@@ -997,6 +1026,7 @@ class Session:
                     outcome = " | ".join(parts) if parts else result.status
                     self._record_history(self.mode, t.title, outcome)
                 self.tasks.note(result.summary or result.status, t.id)
+                self.last_asked_mode = self.mode if result.status == "asked" else None
                 # "asked": the model put a question to the user (spoken as a say
                 # line); the user answers with a new request. Not a failure.
                 if result.status not in ("done", "asked"):

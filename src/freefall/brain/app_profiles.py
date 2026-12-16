@@ -40,22 +40,30 @@ _BLENDER_PROFILE = """Active app profile — Blender (Windows):
 
 _EXCEL_PROFILE = """Active app profile — Microsoft Excel (Windows):
 - CRITICAL NEW WORKBOOK RULE: If the user asks to create a NEW spreadsheet/workbook and Excel is ALREADY open (frontmost or listed in Open apps), call open "Excel" to focus it, then press ctrl+n for a brand-new blank workbook — NEVER overwrite the user's currently open sheet! If Excel lands on the Start screen, click Blank workbook or press return.
-- Making a hard-to-read / messy existing spreadsheet clean & readable (preserve all existing data!):
-  1. Click a populated cell inside the sheet (or press ctrl+home then ctrl+a to select the whole used table).
-  2. Auto-fit all column widths: press alt+h, then press o, then press i (fixes ### and clipped text immediately!).
-  3. Auto-fit all row heights: press alt+h, then press o, then press a (fixes cramped/cut-off rows).
-  4. Enable Wrap Text if cells contain long notes: press alt+h, then press w.
-  5. Set clean readable font size (e.g. 11pt): press ctrl+a, press alt+h, press f, press s, type "11", press return.
-  6. Bold & style the header row: press ctrl+home, press shift+space, press ctrl+b (and alt+h, f, g to bump header font size).
-  7. Add clean borders (ctrl+a -> alt+h, b, a) or format as a banded filterable Table (ctrl+t -> return), and freeze the top header row (alt+w, f, r).
-  8. Always verify the updated screenshot, then emit say "brief summary of improvements" before done "summary".
+- High-impact visual redesign of an existing messy/hard-to-read spreadsheet (preserve all existing data! Do NOT stop at just AutoFit — deliver a complete visual upgrade!):
+  1. Focus the workbook and click inside the main data table (below any top summary/title rows) or press ctrl+home.
+  2. Instant professional Table styling (dark header row + white bold text + alternating banded rows + filter dropdowns + clean borders in ONE move!): click a cell inside the main data table, press ctrl+t, verify the Create Table dialog range includes the data table, and press return.
+  3. Clean modern typography & generous breathing room across the whole sheet: select all used cells (ctrl+a), set font to Segoe UI or Calibri 11pt (alt+h -> f -> f -> type "Segoe UI" -> return; alt+h -> f -> s -> type "11" -> return), and enable Vertical Middle Align (alt+h -> a -> m).
+  4. Eliminate every clipped cell or ### immediately: with the sheet selected (ctrl+a), AutoFit all column widths (alt+h -> o -> i), AutoFit all row heights (alt+h -> o -> a), and enable Wrap Text (alt+h -> w) for long notes/description columns.
+  5. Polish header & title blocks: if there is a top title or network summary block above the main table, style its header cell bold + larger font (ctrl+b, alt+h -> f -> g) with a clean subtle fill (alt+h -> h) and clean borders (alt+h -> b -> a).
+  6. Freeze the header row so scrolling stays effortless: select the row directly below the main table header and press alt+w -> f -> f (or alt+w -> f -> r for row 1).
+  7. Batch reliable key sequences (6-8 commands per turn) so the full redesign finishes fast; verify the final screenshot visibly looks polished, then emit say "brief summary of redesign" before done "summary".
 - Fast table entry: press ctrl+g (Go To), type "A1", press return (or click the Name Box) to jump to A1 cleanly; then use paste "Header1\\tHeader2\\nVal1\\t=SUM(B2:B5)" to populate entire multi-row, multi-column tables and formulas in ONE shot (\\t = next column, \\n = next row).
-- Formatting & layout: select header row and press ctrl+b to bold; ctrl+1 format cells; alt+= AutoSum; ctrl+shift+l toggle filters.
+- Formatting & layout: ctrl+t Format as Table, ctrl+b bold, ctrl+1 format cells, alt+= AutoSum, ctrl+shift+l toggle filters, alt+h b a all borders, alt+h o i AutoFit columns, alt+h o a AutoFit rows.
 - Cells & sheets: f2 edit cell, ctrl+arrow jump to data edge, ctrl+shift+arrow select to edge, ctrl+space select column, shift+space select row, ctrl+f find, ctrl+h replace, ctrl+pageup/ctrl+pagedown switch sheets, ctrl+s save, ctrl+z undo, ctrl+y redo."""
 
 _WORD_PROFILE = """Active app profile — Microsoft Word (Windows):
 - CRITICAL NEW DOCUMENT RULE: If Word is ALREADY open (frontmost or in Open apps) and the user wants a new document, focus Word with open "Word" then press ctrl+n for a fresh blank document — NEVER overwrite an existing open document!
-- Editing & formatting: use paste "paragraph1\\nparagraph2" for multi-line body text, ctrl+b bold, ctrl+i italic, ctrl+u underline, ctrl+alt+1/2/3 headings, ctrl+e center, ctrl+l left align, ctrl+f find, ctrl+h replace, ctrl+s save, ctrl+z undo, ctrl+y redo."""
+- Filling out AND redesigning an existing Word document (do BOTH content AND visual polish — never leave sections half-done!):
+  1. Read ALL visible headings and content carefully first (scroll down once if the document extends below the viewport) so every single sentence you add matches the document's exact subject, audience, and existing structure.
+  2. Fill out ALL blank, sparse, or placeholder sections systematically: click directly under each section heading (or use ctrl+end for the end), press ctrl+shift+n (Normal body style), and use paste "..." with rich, concise, domain-accurate paragraphs and bullet lists (use single quotes or plain words instead of double quotes inside paste "...").
+  3. Upgrade visual design & typography across the whole document:
+     - Apply a cohesive modern Word Theme/Style Set: Design tab (alt+g -> t to pick a clean modern Theme, or alt+g -> c for a polished color palette) or Home Styles.
+     - Style the document title cleanly (Title style or 20-24pt bold dark accent), section headings with Heading 1 (ctrl+alt+1) and subheadings with Heading 2 (ctrl+alt+2), and body paragraphs with Normal (ctrl+shift+n).
+     - Set crisp readable typography on body text (ctrl+a -> alt+h -> f -> f -> type "Calibri" or "Segoe UI" -> return) and comfortable spacing (alt+h -> k -> 1.15 line spacing).
+     - Use bulleted lists (ctrl+shift+l) with bold lead-ins (ctrl+b) for key points, checklists, or deliverables so the page is scannable and executive-ready.
+  4. Verify the updated document visually (scroll back to top with ctrl+home to inspect the whole look), then emit say "brief summary of what was added and redesigned" before done "summary".
+- Editing & formatting: paste "paragraph1\\nparagraph2" for multi-line body text, ctrl+b bold, ctrl+i italic, ctrl+u underline, ctrl+alt+1/2/3 headings, ctrl+shift+n normal style, ctrl+shift+l bullets, ctrl+e center, ctrl+l left align, ctrl+f find, ctrl+h replace, ctrl+s save, ctrl+z undo, ctrl+y redo."""
 
 _POWERPOINT_PROFILE = """Active app profile — Microsoft PowerPoint (Windows):
 - New deck & slides: if PowerPoint is ALREADY open and user wants a new presentation, focus it with open "PowerPoint" then press ctrl+n (never overwrite the open deck!). Press ctrl+m to insert a new slide, ctrl+d duplicate slide/shape, f5 start slideshow from beginning, shift+f5 present from current slide.

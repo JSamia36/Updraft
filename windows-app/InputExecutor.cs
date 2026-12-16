@@ -4100,6 +4100,9 @@ namespace FreefallWindows
                         return;
                     }
 
+                    // Give Windows clipboard listeners / Office OLE apps a moment to observe the new payload
+                    Thread.Sleep(30);
+
                     BeginKeyInjection();
                     try
                     {
@@ -4116,7 +4119,9 @@ namespace FreefallWindows
                         EndKeyInjection();
                     }
 
-                    Thread.Sleep(80);
+                    // Microsoft Word / Excel / Office apps take 150-320ms to read the clipboard on WM_PASTE;
+                    // restoring prevText too early races Word and pastes the user's previous clipboard instead!
+                    Thread.Sleep(350);
                 }
                 catch (Exception ex)
                 {

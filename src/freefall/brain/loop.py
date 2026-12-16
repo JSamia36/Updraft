@@ -61,8 +61,8 @@ def frame_fingerprint(frame: Frame | None) -> str | None:
 
 @dataclass
 class BrainConfig:
-    max_turns: int = 6
-    max_seconds: float = 120.0
+    max_turns: int = 18
+    max_seconds: float = 180.0
     max_tokens: int = 600
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
@@ -1212,6 +1212,8 @@ class Brain:
             if turn < self.cfg.max_turns:
                 await self._settle()
             self._check_stuck_loop(turn)
+        if result.status == "max_turns" and not result.summary:
+            result.summary = f"Reached the {self.cfg.max_turns}-turn step limit before finishing"
         result.turns = turn
         # Clocks still waiting for a screen change are not worth waiting for.
         for w in self._watchers:

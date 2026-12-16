@@ -54,10 +54,10 @@ _ACTIVE_DEVTOOLS_INSPECT = re.compile(
 # Direct follow-up "do it yourself" delegation phrases -> Action.
 _DIRECT_DO_IT = re.compile(
     r"^(?:"
-    r"(?:just\s+)?do\s+(?:it|that|this)(?:\s+(?:for\s+me|yourself|now|please))?[.!]*"
-    r"|go\s+ahead(?:\s+(?:and\s+(?:do|check|inspect|try|run|fix|open)\s+(?:it|that|this)|please|now))?[.!]*"
-    r"|you\s+(?:do|check|inspect|open|fix|click|try|run)\s+(?:it|that|this)(?:\s+(?:for\s+me|yourself|now|please))?[.!]*"
-    r"|(?:check|inspect|open|fix|do|try|run)\s+(?:it|that|this)\s+yourself(?:\s+please)?[.!]*"
+    r"(?:just\s+)?do\s+(?:it|that|this)(?:\s+(?:for\s+me|yourself|instead|now|please|directly))*[.!]*"
+    r"|go\s+ahead(?:\s+(?:and\s+(?:do|check|inspect|try|run|fix|open|apply)\s+(?:it|that|this)|please|now))*[.!]*"
+    r"|you\s+(?:do|check|inspect|open|fix|click|try|run|apply)\s+(?:it|that|this)(?:\s+(?:for\s+me|yourself|instead|now|please))*[.!]*"
+    r"|(?:check|inspect|open|fix|do|try|run|apply)\s+(?:it|that|this)\s+yourself(?:\s+(?:instead|now|please))*[.!]*"
     r")$",
     re.I,
 )

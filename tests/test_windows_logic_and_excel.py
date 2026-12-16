@@ -682,3 +682,118 @@ def test_mode_router_stays_sub_100us():
             route_mode(text, frontmost_app=app, drive_consent=True, available_modes=ALL_MODES)
     per_call_ms = (time.perf_counter() - t0) * 1000.0 / (rounds * len(samples))
     assert per_call_ms < 0.1, f"route_mode exceeded 0.1 ms budget: {per_call_ms:.4f} ms/call"
+
+
+def test_clarify_action_request_breaks_out_to_drive(monkeypatch):
+    """Action requests like 'Can you do it for me instead please' must route to Drive even from Clarify."""
+    mode, _ = route_mode(
+        "Can you do it for me instead please",
+        frontmost_app="EXCEL.EXE",
+        drive_consent=True,
+        available_modes=ALL_MODES,
+    )
+    assert mode == "drive"
+
+    planner = FakeProvider(script=['press ctrl+t\ndone "Formatted as table"\n'])
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        s, ws = _make_session(
+            mode="guide",
+            auto_mode=True,
+            drive_consent=True,
+            frontmost_app="EXCEL.EXE",
+            provider="openai:test",
+        )
+        s.state["board_context"] = {
+            "active": True,
+            "kind": "guide",
+            "title": "Excel IP sheet",
+            "step_narration": "I'd replace the yellow header with dark navy.",
+            "step_drawings": [],
+            "clarifying": True,
+        }
+        await s.start("Can you do it for me instead please")
+        await _ack_all_commands(s, ws)
+
+        routed = [m["data"]["mode"] for m in ws.sent if m["type"] == "mode.routed"]
+        assert routed == ["drive"]
+
+    asyncio.run(run())
+
+
+def test_drive_asked_clarification_answer_resumes_drive(monkeypatch):
+    """When Drive mode asks a clarifying question, a short noun reply ('Excel IP sheet') resumes Drive."""
+    planner = FakeProvider(
+        script=[
+            'say "Do you mean the Excel IP address sheet?"\n',
+            'press ctrl+t\ndone "Redesigned Excel IP sheet"\n',
+        ]
+    )
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        s, ws = _make_session(
+            mode="guide",
+            auto_mode=True,
+            drive_consent=True,
+            frontmost_app="EXCEL.EXE",
+            provider="openai:test",
+        )
+        await s.start("Can we improve the design more?")
+        await _ack_all_commands(s, ws)
+        assert s.last_asked_mode == "drive"
+
+        # User replies with a short noun phrase without a verb -> must stay in Drive!
+        await s.start("Excel IP sheet")
+        await _ack_all_commands(s, ws)
+        assert s.last_asked_mode is None
+
+        routed = [m["data"]["mode"] for m in ws.sent if m["type"] == "mode.routed"]
+        assert routed == ["drive", "drive"]
+
+    asyncio.run(run())
+
+
+def test_in_place_mode_switch_preserves_session_history():
+    """Switching mode via client.state keeps recent_history and guide_history intact."""
+    async def run():
+        s, _ = _make_session(
+            mode="guide",
+            auto_mode=True,
+            drive_consent=True,
+            frontmost_app="EXCEL.EXE",
+        )
+        s._record_history("guide", "improve sheet", "Use dark navy header and banded rows")
+        s.guide_history.append(("improve sheet", "Use dark navy header and banded rows"))
+
+        await s.receive(
+            json.dumps(
+                {
+                    "type": "client.state",
+                    "data": {
+                        "held": [],
+                        "drive_consent": True,
+                        "auto_mode": False,
+                        "mode": "drive",
+                    },
+                }
+            )
+        )
+        assert s.mode == "drive"
+        assert s.auto_mode is False
+        assert len(s.recent_history) == 1
+        assert "dark navy header" in s.recent_history[0][2]
+        assert len(s.guide_history) == 1
+
+    asyncio.run(run())
+
+
+def test_default_max_turns_generous_and_clear_limit_summary():
+    assert Config().max_turns >= 16
+    assert BrainConfig().max_turns >= 16
+
+    brain, _, _, _ = _make_brain(["wait 1\n", "wait 1\n"], dry_run=False, max_turns=2)
+    res = asyncio.run(brain.run("redesign sheet"))
+    assert res.status == "max_turns"
+    assert "2-turn step limit" in res.summary

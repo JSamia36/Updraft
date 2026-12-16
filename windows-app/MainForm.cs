@@ -2311,6 +2311,21 @@ namespace FreefallWindows
         {
             if (string.IsNullOrWhiteSpace(question)) return;
             if (_explainCard == null || _explainCard.IsDisposed) return;
+            bool isGuideWalkthroughOrGuideAnswer =
+                _walkthrough.IsActive ||
+                string.Equals(EffectiveTurnMode, "guide", StringComparison.OrdinalIgnoreCase);
+            if (!isGuideWalkthroughOrGuideAnswer)
+            {
+                // Answering a Drive-mode clarifying question (e.g. "Excel IP sheet"):
+                // do NOT tag as a Guide step clarification so Auto/Drive keeps driving!
+                _clarifyTurnActive = false;
+                _clarifyFromBoard = false;
+                _clarifyFromGuideCard = false;
+                _explainCard.SetClarifyBusy(false);
+                _explainCard.Hide();
+                await SubmitPromptTextAsync(question.Trim(), null, allowMacroExpand: false, isBoardClarify: false, isGuideClarify: false);
+                return;
+            }
             _clarifyTurnActive = true;
             _clarifyFromBoard = false;
             _clarifyFromGuideCard = true;
@@ -2810,14 +2825,23 @@ namespace FreefallWindows
                 try
                 {
                     _client.VoiceMacros = _macros;
-                    await _client.ConnectAsync(
-                        _brain.WsUrl,
-                        _settings.Mode,
-                        _settings.DriveConsent,
-                        _settings.Confirmations,
-                        _settings.CaptureMode,
-                        _settings.PrivateApp
-                    );
+                    if (_client.IsConnected)
+                    {
+                        // Update mode in-place over the existing WebSocket so conversation memory
+                        // (recent_history & guide_history) is preserved across mode switches!
+                        await _client.SendClientStateAsync();
+                    }
+                    else
+                    {
+                        await _client.ConnectAsync(
+                            _brain.WsUrl,
+                            _settings.Mode,
+                            _settings.DriveConsent,
+                            _settings.Confirmations,
+                            _settings.CaptureMode,
+                            _settings.PrivateApp
+                        );
+                    }
                     AddStatusNote("Mode -> " + norm);
                 }
                 catch (Exception ex)
