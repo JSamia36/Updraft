@@ -27,6 +27,7 @@ namespace FreefallWindows
         private readonly object _ttsLock = new object();
         private readonly PcmVoicePlayer _cloudPlayer = new PcmVoicePlayer();
         private readonly ElevenLabsTts _elevenLabs = new ElevenLabsTts();
+        private readonly NeuralTts _neuralTts = new NeuralTts();
         private readonly VoicePack _voicePack = new VoicePack();
         private readonly Queue<string> _cloudQueue = new Queue<string>();
         private readonly object _cloudLock = new object();
@@ -42,11 +43,14 @@ namespace FreefallWindows
         private bool _cloudPlaying = false;
         private bool _elevenLabsSpeaking = false;
         private bool _voicePackPlaying = false;
+        private bool _neuralPlaying = false;
         private bool _isSpeaking = false;
         private DateTime _lastSpeechEndUtc = DateTime.MinValue;
 
         public bool TtsEnabled = true;
-        public string EngineMode = "windows"; // "windows" | "openai" | "elevenlabs"
+        public string EngineMode = "neural"; // "neural" | "windows" | "openai" | "elevenlabs"
+        public int BrainPort = NeuralTts.DefaultPort;
+        public string NeuralVoiceId = NeuralTts.DefaultVoiceId;
         public string OpenAiApiKey = "";
         public string ElevenLabsApiKey = "";
         public string ElevenLabsVoiceId = ElevenLabsTts.DefaultVoiceId;
@@ -60,7 +64,7 @@ namespace FreefallWindows
         public string TtsProvider
         {
             get { return EngineMode; }
-            set { EngineMode = value ?? "windows"; }
+            set { EngineMode = value ?? "neural"; }
         }
 
         public bool IsSpeaking
@@ -123,6 +127,8 @@ namespace FreefallWindows
             _cloudPlayer.PlayingChanged += OnCloudPlayingChanged;
             _elevenLabs.PlayingChanged += OnElevenLabsPlayingChanged;
             _elevenLabs.ErrorOccurred += OnElevenLabsError;
+            _neuralTts.PlayingChanged += OnNeuralPlayingChanged;
+            _neuralTts.ErrorOccurred += OnNeuralError;
             _voicePack.PlayingChanged += OnVoicePackPlayingChanged;
             ApplyLocalVoiceSettings();
         }
@@ -150,6 +156,22 @@ namespace FreefallWindows
         private void OnVoicePackPlayingChanged(bool playing)
         {
             SetSpeakingSource(3, playing);
+        }
+
+        private void OnNeuralPlayingChanged(bool playing)
+        {
+            SetSpeakingSource(4, playing);
+        }
+
+        private void OnNeuralError(string err)
+        {
+            if (string.IsNullOrWhiteSpace(err)) return;
+            string safe = RedactVoiceError(err);
+            var ev = ErrorOccurred;
+            if (ev != null)
+            {
+                try { ev("Neural TTS: " + safe); } catch { }
+            }
         }
 
         private void OnElevenLabsError(string err)
@@ -180,8 +202,9 @@ namespace FreefallWindows
                 if (source == 0) _localSpeaking = active;
                 else if (source == 1) _cloudPlaying = active;
                 else if (source == 2) _elevenLabsSpeaking = active;
-                else _voicePackPlaying = active;
-                nowSpeaking = _localSpeaking || _cloudPlaying || _elevenLabsSpeaking || _voicePackPlaying;
+                else if (source == 3) _voicePackPlaying = active;
+                else _neuralPlaying = active;
+                nowSpeaking = _localSpeaking || _cloudPlaying || _elevenLabsSpeaking || _voicePackPlaying || _neuralPlaying;
                 if (nowSpeaking != _isSpeaking)
                 {
                     _isSpeaking = nowSpeaking;
@@ -209,7 +232,8 @@ namespace FreefallWindows
                 if (_tts == null) return;
                 try { _tts.Rate = Math.Max(-10, Math.Min(10, _voiceRate)); } catch { }
                 bool isCloud = string.Equals(EngineMode, "openai", StringComparison.OrdinalIgnoreCase) ||
-                               string.Equals(EngineMode, "elevenlabs", StringComparison.OrdinalIgnoreCase);
+                               string.Equals(EngineMode, "elevenlabs", StringComparison.OrdinalIgnoreCase) ||
+                               string.Equals(EngineMode, "neural", StringComparison.OrdinalIgnoreCase);
                 if (!string.IsNullOrWhiteSpace(_voiceName) && !isCloud)
                 {
                     try { _tts.SelectVoice(_voiceName); } catch { }
@@ -242,19 +266,21 @@ namespace FreefallWindows
             if (!TtsEnabled || string.IsNullOrWhiteSpace(text)) return;
             string clean = text.Trim();
 
-            string mode = (EngineMode ?? "windows").Trim();
-            bool isWindowsMode = string.IsNullOrEmpty(mode) ||
-                                 string.Equals(mode, "windows", StringComparison.OrdinalIgnoreCase);
+            string mode = (EngineMode ?? "neural").Trim();
+            bool isNeuralMode = string.IsNullOrEmpty(mode) ||
+                                string.Equals(mode, "neural", StringComparison.OrdinalIgnoreCase);
+            bool isWindowsMode = string.Equals(mode, "windows", StringComparison.OrdinalIgnoreCase);
             bool isElevenDefaultVoice = string.Equals(mode, "elevenlabs", StringComparison.OrdinalIgnoreCase) &&
                                         string.Equals(ElevenLabsTts.NormalizeVoiceId(ElevenLabsVoiceId), ElevenLabsTts.DefaultVoiceId, StringComparison.OrdinalIgnoreCase);
 
-            if (isWindowsMode || isElevenDefaultVoice)
+            if (isNeuralMode || isWindowsMode || isElevenDefaultVoice)
             {
                 string mp3Path;
                 if (_voicePack.TryMatch(clean, out mp3Path))
                 {
                     if (interrupt)
                     {
+                        _neuralTts.Stop();
                         _elevenLabs.Stop();
                         CancelOpenAiOnly();
                         lock (_ttsLock)
@@ -267,6 +293,38 @@ namespace FreefallWindows
                 }
             }
 
+            if (isNeuralMode)
+            {
+                if (interrupt)
+                {
+                    _voicePack.Stop();
+                    _elevenLabs.Stop();
+                    CancelOpenAiOnly();
+                    lock (_ttsLock)
+                    {
+                        if (_tts != null) { try { _tts.SpeakAsyncCancelAll(); } catch { } }
+                    }
+                }
+                _neuralTts.BrainPort = BrainPort;
+                _neuralTts.Speak(
+                    clean,
+                    BrainPort,
+                    NeuralVoiceId,
+                    _voiceRate,
+                    interrupt,
+                    delegate(string fallbackText, string errMsg)
+                    {
+                        string safeErr = RedactVoiceError(errMsg);
+                        var errEv = ErrorOccurred;
+                        if (errEv != null)
+                        {
+                            try { errEv("Neural voice unavailable (" + safeErr + "); using local Windows voice."); } catch { }
+                        }
+                        SpeakLocal(fallbackText, false);
+                    });
+                return;
+            }
+
             if (string.Equals(mode, "elevenlabs", StringComparison.OrdinalIgnoreCase))
             {
                 string elKey = !string.IsNullOrWhiteSpace(ElevenLabsApiKey)
@@ -277,6 +335,7 @@ namespace FreefallWindows
                     if (interrupt)
                     {
                         _voicePack.Stop();
+                        _neuralTts.Stop();
                         CancelOpenAiOnly();
                         lock (_ttsLock)
                         {
@@ -311,6 +370,7 @@ namespace FreefallWindows
                 if (interrupt)
                 {
                     _voicePack.Stop();
+                    _neuralTts.Stop();
                     _elevenLabs.Stop();
                 }
                 EnqueueOpenAiSpeak(clean, interrupt);
@@ -319,6 +379,7 @@ namespace FreefallWindows
             if (interrupt)
             {
                 _voicePack.Stop();
+                _neuralTts.Stop();
                 _elevenLabs.Stop();
                 CancelOpenAiOnly();
             }
@@ -533,6 +594,7 @@ namespace FreefallWindows
         public void StopSpeaking()
         {
             _voicePack.Stop();
+            _neuralTts.Stop();
             _elevenLabs.Stop();
             CancelOpenAiOnly();
             lock (_ttsLock)
@@ -546,6 +608,7 @@ namespace FreefallWindows
                 _cloudPlaying = false;
                 _elevenLabsSpeaking = false;
                 _voicePackPlaying = false;
+                _neuralPlaying = false;
                 if (_isSpeaking)
                 {
                     _isSpeaking = false;
@@ -790,8 +853,11 @@ namespace FreefallWindows
             try { _cloudPlayer.PlayingChanged -= OnCloudPlayingChanged; } catch { }
             try { _elevenLabs.PlayingChanged -= OnElevenLabsPlayingChanged; } catch { }
             try { _elevenLabs.ErrorOccurred -= OnElevenLabsError; } catch { }
+            try { _neuralTts.PlayingChanged -= OnNeuralPlayingChanged; } catch { }
+            try { _neuralTts.ErrorOccurred -= OnNeuralError; } catch { }
             try { _voicePack.PlayingChanged -= OnVoicePackPlayingChanged; } catch { }
             _voicePack.Dispose();
+            _neuralTts.Dispose();
             _elevenLabs.Dispose();
             _cloudPlayer.Dispose();
             if (_tts != null)

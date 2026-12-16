@@ -89,8 +89,8 @@ Start-Process -FilePath "$dest\windows-app\FreefallWindows.exe" -WorkingDirector
 
 Ask Updraft to explain a math proof, statistics concept, network subnet, or system architecture — or press **`Ctrl+Shift+B`** anytime to open the interactive **Updraft Board**.
 
-- **Progressive 60 FPS hand-drawn chalk strokes** with deterministic sketch wobble, glowing chalk-tip sparks, and synchronized step-by-step narration below the canvas (never covering the diagram).
-- **Step controls & co-drawing:** Step **Back / Replay / Next / All**, sketch directly on the board with your own chalk swatches (`AI Sees` lets Updraft inspect your annotations!), toggle **Dark Chalkboard** / **Light Whiteboard**, or click **Copy PNG** to paste straight into notes.
+- **Speech-paced 60 FPS hand-drawn chalk strokes** with deterministic sketch wobble, glowing chalk-tip sparks, adjustable drawing speed (`Slow` / `1×` / `Fast`), exact AST-evaluated math **Function Graphing** (`y = x² - 4`, `sin(x)`, etc.), and synchronized step-by-step narration below the canvas.
+- **Step Clarify, Quiz Mode & Co-Drawing:** Pause on any step and click **Clarify** (or press **`/`**) to ask *"why?"*, *"simpler"*, or *"example"* without losing the rest of the lesson; ask *"quiz me"* for interactive practice; sketch with Chalk (`Shift` for straight lines) + **Eraser**, toggle **Dark Chalkboard** / **Light Whiteboard**, or click **Copy Notes** (Markdown) / **Copy PNG**.
 
 <p align="center">
   <img src="assets/updraft-blackboard-demo.gif" alt="Updraft Board interactive chalkboard drawing Sample Population and Standard Error diagrams step by step with synchronized narration." width="800">
@@ -114,20 +114,20 @@ Built specifically for Windows 10 and 11 with synchronized **Dark & Light themes
 
 ## Feature Highlights
 
-- **Smart Auto Mode (`Auto | Guide | Dry-run | Bg | Drive`) + Autonomous DevTools Inspection**
-  Ask a question and Updraft automatically answers, points, highlights, and walks you through step by step in **Guide** mode. Ask it to act and it clicks, types, pastes structured content, or runs autonomous browser/DevTools diagnostics — while **Dry-run** previews every step without clicking, **Bg** acts in target apps without moving your cursor, and **Drive** uses full mouse & keyboard control.
+- **Smart Auto Mode (`Auto | Guide | Dry-run | Bg | Drive`) + Autonomous DevTools & 1-Click `Fix it`**
+  Ask a question and Updraft automatically answers, points, highlights, and walks you through step by step in **Guide** mode. Ask it to diagnose a layout or code bug and it opens DevTools, finds the exact CSS/code cause, speaks and displays a copyable **UPDRAFT ANSWER** card with a 1-click **`⚡ Fix it`** button, and remembers findings across turns.
 - **Interactive Chalkboard & Visual Tutor (`Ctrl+Shift+B`)**
-  Step-by-step animated chalk lessons on **Updraft Board** with synchronized spoken & written narration, multi-page history, Dark/Light board modes, interactive user chalk pens, and one-click PNG export.
+  Speech-paced animated chalk lessons on **Updraft Board** with step-by-step narration, non-destructive **Clarify** sub-steps (`/`), real math **Function Graphing**, interactive **Quiz Mode**, multi-page history, adjustable speed (`Slow / 1× / Fast`), Chalk + Eraser co-drawing, **Copy Notes** (Markdown), and **Copy PNG**.
 - **Epic Pen Co-Drawing (`Ctrl+Shift+D`)**
   Circle a bug, underline a formula, or draw arrows directly on top of any Windows app — Updraft sees your ink on screen and draws visual callouts right back.
 - **Smart Multi-Monitor Vision**
   Automatically detects which display holds your active code or app, lets you switch displays on the fly from the popover pill or **Choose Monitor — Updraft** quick picker (`1–2` or `B` for **Both Monitors**), and supports dual-display awareness mid-task.
-- **Fast Local Whisper + ElevenLabs Natural Voice**
-  Pre-warmed offline `whisper:base.en` (~280 ms local CPU speech-to-text) via **Push-to-Talk (`Ctrl+Space`)** or **Hands-Free VAD (`Ctrl+Shift+M`)**, paired with local Windows TTS or streaming **ElevenLabs Natural AI** (`eleven_flash_v2_5`, ~75 ms time-to-first-audio, built-in **Fetch Voices** & **Test Voice**).
-- **DaVinci Resolve & Office Automation**
-  Instant 0-ms timeline/navigation shortcuts for **DaVinci Resolve** (plus customizable Voice Macros like *"clean up timeline"* and *"auto color grade"*), alongside fast **Excel**, **Word**, and **PowerPoint** automation.
-- **1-Click Codex, Antigravity & Claude MCP Linking**
-  Expose Updraft's screen vision, guided overlays, and safe action execution directly to **Codex**, **Antigravity**, and **Claude** via local MCP (`127.0.0.1`) with one-click status pills right in the popover.
+- **Free Built-In Natural Neural Voice + Local Whisper + Optional ElevenLabs**
+  Pre-warmed offline `whisper:base.en` (~280 ms local CPU speech-to-text) via **Push-to-Talk (`Ctrl+Space`)** or **Hands-Free VAD (`Ctrl+Shift+M`)**, paired with a **built-in 44-phrase 0-ms offline voice pack** + **free Updraft Neural Voice** (Ava, Andrew, Aria, Brian, Emma — no API key required!), plus optional streaming **ElevenLabs Natural AI** (`eleven_flash_v2_5`).
+- **DaVinci Resolve, Office & 0-ms Windows Power Commands**
+  Instant 0-ms timeline/navigation shortcuts for **DaVinci Resolve**, fast **Excel / Word / PowerPoint** automation, and 20+ instant Windows/Dev voice commands (*"snap left"*, *"open devtools"*, *"inspect element"*, *"open terminal"*, *"format document"*), plus app-aware smart suggestions in **`Ctrl+K`**.
+- **Automatic GitHub Updates + 1-Click MCP Linking**
+  Automatically checks `JSamia36/Updraft` for new releases with a 1-click **Update Now** banner (preserving settings, DPAPI keys, and `.venv`), and exposes Updraft's screen vision, guided overlays, and safe action execution directly to **Codex**, **Antigravity**, and **Claude** via local MCP (`127.0.0.1`).
 - **Privacy & Safety First**
   - **Windows DPAPI key encryption** — API keys stay encrypted on your machine and are passed only to the local brain process; zero telemetry.
   - **Private Mode** — restrict screen capture and UI Automation reads to a single app window; password/secure fields are never read.

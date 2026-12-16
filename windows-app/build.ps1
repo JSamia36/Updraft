@@ -21,6 +21,7 @@ $sources = @(
     'WhiteboardForm.cs',
     'GuideWalkthrough.cs',
     'ElevenLabsTts.cs',
+    'NeuralTts.cs',
     'VoicePack.cs',
     'VoiceEngine.cs',
     'SafetyHooks.cs',

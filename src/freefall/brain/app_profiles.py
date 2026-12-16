@@ -128,6 +128,19 @@ def is_davinci_resolve(frontmost_app: str | None) -> bool:
     return "davinci" in norm or norm == "resolve" or bool(re.search(r"\bresolve\b", norm))
 
 
+def is_code_editor(frontmost_app: str | None) -> bool:
+    """True when `frontmost_app` identifies VS Code, Antigravity, or Cursor."""
+    norm = _normalize_app(frontmost_app)
+    if not norm:
+        return False
+    return (
+        norm in {"code", "code - insiders", "vscode", "vs code", "cursor", "antigravity"}
+        or "visual studio code" in norm
+        or "antigravity" in norm
+        or bool(re.search(r"\b(?:vscode|cursor)\b", norm))
+    )
+
+
 def uses_ctrl_shift_z_redo(frontmost_app: str | None) -> bool:
     """True for apps where Redo is Ctrl+Shift+Z rather than Ctrl+Y on Windows."""
     norm = _normalize_app(frontmost_app)

@@ -7,6 +7,7 @@ from PIL import Image
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import Brain
+from ..brain.math_graph import expand_wb_graph
 from ..clock import ActionTiming
 from ..commands import (
     COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, WB_VERBS,
@@ -152,6 +153,32 @@ class WireSink(Executor):
             await s.emit(
                 "ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200
             )
+        if cmd.verb == "wb_graph":
+            expanded = expand_wb_graph(cmd)
+            if not expanded:
+                return ExecResult(cmd, error="wb_graph produced no drawable commands")
+            items = []
+            last_idx = len(expanded) - 1
+            for idx, sub in enumerate(expanded):
+                sub_id = s.cmd_id if idx == last_idx else f"{s.cmd_id}_g{idx}"
+                items.append(
+                    dict(
+                        cmd_id=sub_id,
+                        line=sub.raw,
+                        seq=frame.seq,
+                        frame_seq=frame.seq,
+                        mode=s.mode,
+                        verb=sub.verb,
+                        args=wb_wire_args(sub),
+                    )
+                )
+            await s.label("Working")
+            reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=items)
+            if not reply or reply.get("ok") is not True:
+                return ExecResult(
+                    cmd, error=(reply or {}).get("error") or "no acknowledgement"
+                )
+            return ExecResult(cmd, posted_t=s.clock.now())
         item = dict(
             cmd_id=s.cmd_id,
             line=cmd.raw,

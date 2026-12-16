@@ -551,11 +551,11 @@ def test_session_cross_mode_recent_history_and_rolling_cap(monkeypatch):
         assert s.recent_history[-1][1] == "undo"
         assert "instant:" in s.recent_history[-1][2]
 
-        # Rolling cap stays at RECENT_HISTORY (6)
+        # Rolling cap stays at RECENT_HISTORY (8)
         for i in range(10):
             s._record_history("drive", f"task {i}", f"done {i}")
         assert len(s.recent_history) == RECENT_HISTORY
-        assert s.recent_history[0][1] == "task 4"
+        assert s.recent_history[0][1] == f"task {10 - RECENT_HISTORY}"
         assert s.recent_history[-1][1] == "task 9"
 
     asyncio.run(run())

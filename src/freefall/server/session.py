@@ -29,8 +29,8 @@ from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
 
 HEADER = struct.Struct(">BdI")
 MODES = {"dry-run", "background", "drive", "guide"}
-GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
-RECENT_HISTORY = 6  # rolling cross-mode turns: (mode, request, summary_or_actions)
+GUIDE_HISTORY = 8  # earlier question/answer pairs a Guide follow-up sees
+RECENT_HISTORY = 8  # rolling cross-mode turns: (mode, request, summary_or_actions)
 MAX_VOICE_MACROS = 50
 MAX_DISPLAYS_INFO = 8
 MAX_BOARD_DRAWINGS = 8
@@ -734,7 +734,7 @@ class Session:
         req = str(request or "").strip()[:300]
         if not req:
             return
-        out = str(outcome or "").strip()[:600] or "(no actions)"
+        out = str(outcome or "").strip()[:800] or "(no actions)"
         self.recent_history.append((str(mode or self.mode), req, out))
         del self.recent_history[:-RECENT_HISTORY]
 
@@ -933,18 +933,34 @@ class Session:
                 async with asyncio.timeout(self.cfg.max_seconds):
                     await self.fresh()
                     result = await b.run(t.title)
+                task_notes = [
+                    n.strip()
+                    for n in self.tasks.notes(t.id)
+                    if isinstance(n, str) and n.strip()
+                ]
+                notes_part = f"Notes: {'; '.join(task_notes[-4:])}" if task_notes else ""
+                summary = (result.summary or "").strip()
+                said_items = [s.strip() for s in b.said[-3:] if isinstance(s, str) and s.strip()]
+                said_part = "; ".join(said_items)
                 if b.cfg.guide:
                     shown = "; ".join(b.confirmed)
-                    self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
+                    guide_parts = [p for p in (shown, notes_part, summary if summary and summary not in shown else "") if p]
+                    guide_outcome = " | ".join(guide_parts) or "(nothing)"
+                    self.guide_history.append((t.title[:300], guide_outcome[:800]))
                     del self.guide_history[:-GUIDE_HISTORY]
-                    self._record_history("guide", t.title, shown or result.summary or "(nothing)")
+                    self._record_history("guide", t.title, guide_outcome)
                 else:
                     actions = "; ".join(b.confirmed[-6:])
-                    summary = (result.summary or "").strip()
-                    if summary and actions:
-                        outcome = f"{summary} ({actions})"
-                    else:
-                        outcome = summary or actions or result.status
+                    parts: list[str] = []
+                    if summary:
+                        parts.append(summary)
+                    if notes_part:
+                        parts.append(notes_part)
+                    if said_part and said_part not in summary:
+                        parts.append(f"Said: {said_part}")
+                    if actions:
+                        parts.append(f"({actions})")
+                    outcome = " | ".join(parts) if parts else result.status
                     self._record_history(self.mode, t.title, outcome)
                 self.tasks.note(result.summary or result.status, t.id)
                 # "asked": the model put a question to the user (spoken as a say

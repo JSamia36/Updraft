@@ -486,6 +486,8 @@ namespace FreefallWindows
         private FreefallToggleSwitch _soundCuesToggle;
         private VoiceEngine _testVoiceEngine;
         private ElevenLabsTts _testElevenLabs;
+        private NeuralTts _testNeuralTts;
+        private string _selectedNeuralVoiceId = NeuralTts.DefaultVoiceId;
 
         // Tab 3: Safety
         private readonly Dictionary<string, FreefallButton> _speedBtns = new Dictionary<string, FreefallButton>();
@@ -1768,17 +1770,24 @@ namespace FreefallWindows
             };
 
             AddFieldLabel(outCard, "Voice engine:", 14, oy + 5);
-            _ttsEngineCombo = new DarkComboBox { Location = new Point(114, oy + 1), Size = new Size(236, 26) };
-            _ttsEngineCombo.AddItem("Windows (Local SAPI)");
-            _ttsEngineCombo.AddItem("ElevenLabs (Natural AI)");
+            _selectedNeuralVoiceId = NeuralTts.NormalizeVoiceId(_settings.NeuralVoiceId);
+            _ttsEngineCombo = new DarkComboBox { Location = new Point(114, oy + 1), Size = new Size(outRightEdge - 114, 26) };
+            _ttsEngineCombo.AddItem("Updraft Neural (Free \u00B7 No Key)");
+            _ttsEngineCombo.AddItem("ElevenLabs (API Key)");
+            _ttsEngineCombo.AddItem("Windows (Offline SAPI)");
             _ttsEngineCombo.AddItem("OpenAI (gpt-4o-mini-tts)");
             _ttsEngineCombo.SetSelectedIndexSilent(TtsEngineKeyToIndex(_settings.VoiceEngine));
             _ttsEngineCombo.SelectedIndexChanged += delegate
             {
                 _hasCustomTestResult = false;
-                if (GetSelectedTtsEngineKey() != "elevenlabs")
+                string eng = GetSelectedTtsEngineKey();
+                if (eng == "neural")
                 {
-                    PopulateVoicesForSelectedEngine("");
+                    PopulateVoicesForSelectedEngine(_selectedNeuralVoiceId);
+                }
+                else if (eng != "elevenlabs")
+                {
+                    PopulateVoicesForSelectedEngine(_settings.VoiceName);
                 }
                 UpdateVoiceControlsState();
             };
@@ -1787,7 +1796,18 @@ namespace FreefallWindows
 
             AddFieldLabel(outCard, "Voice:", 14, oy + 5);
             _voiceNameCombo = new DarkComboBox { Location = new Point(114, oy + 1), Size = new Size(outRightEdge - 114, 26) };
-            PopulateVoicesForSelectedEngine(_settings.VoiceName);
+            _voiceNameCombo.SelectedIndexChanged += delegate
+            {
+                if (GetSelectedTtsEngineKey() == "neural")
+                {
+                    int idx = _voiceNameCombo.SelectedIndex;
+                    if (idx >= 0 && idx < NeuralTts.BuiltInVoices.Length)
+                    {
+                        _selectedNeuralVoiceId = NeuralTts.BuiltInVoices[idx].VoiceId;
+                    }
+                }
+            };
+            PopulateVoicesForSelectedEngine(GetSelectedTtsEngineKey() == "neural" ? _selectedNeuralVoiceId : _settings.VoiceName);
             outCard.Controls.Add(_voiceNameCombo);
 
             const int fetchBtnW = 96;
@@ -2032,7 +2052,7 @@ namespace FreefallWindows
                     _clearedKeys.Remove("ELEVENLABS_API_KEY");
                     if (_ttsEngineCombo != null && GetSelectedTtsEngineKey() != "elevenlabs")
                     {
-                        _ttsEngineCombo.SetSelectedIndexSilent(1);
+                        _ttsEngineCombo.SetSelectedIndexSilent(TtsEngineKeyToIndex("elevenlabs"));
                     }
                 }
                 _hasCustomTestResult = false;
@@ -2191,9 +2211,17 @@ namespace FreefallWindows
                 detail = "Follow-up subtitle clipped (" + subSize.Width + "px > " + _followUpSubLabel.Width + "px)";
                 return false;
             }
-            if (_ttsEngineCombo == null || _ttsEngineCombo.Items.Count < 3)
+            if (_ttsEngineCombo == null || _ttsEngineCombo.Items.Count < 4 ||
+                _ttsEngineCombo.Items[0].IndexOf("Neural", StringComparison.OrdinalIgnoreCase) < 0)
             {
-                detail = "TTS Engine combo missing ElevenLabs option";
+                detail = "TTS Engine combo missing Updraft Neural (Free) first option";
+                return false;
+            }
+            if (GetSelectedTtsEngineKey() == "neural" &&
+                (_voiceNameCombo == null || _voiceNameCombo.Items.Count != NeuralTts.BuiltInVoices.Length ||
+                 _voiceNameCombo.Items[0].IndexOf("Ava", StringComparison.OrdinalIgnoreCase) < 0))
+            {
+                detail = "Neural voice dropdown did not populate 5 curated Microsoft Neural voices";
                 return false;
             }
             if (_elApiKeyBox == null || !_elApiKeyBox.UseSystemPasswordChar || _elVoiceCombo == null || _elVoiceCombo.Items.Count < 8 ||
@@ -2592,16 +2620,18 @@ namespace FreefallWindows
         {
             string e = (engine ?? "").Trim().ToLowerInvariant();
             if (e == "elevenlabs") return 1;
-            if (e == "openai") return 2;
+            if (e == "windows") return 2;
+            if (e == "openai") return 3;
             return 0;
         }
 
         private string GetSelectedTtsEngineKey()
         {
-            if (_ttsEngineCombo == null) return "windows";
+            if (_ttsEngineCombo == null) return "neural";
             if (_ttsEngineCombo.SelectedIndex == 1) return "elevenlabs";
-            if (_ttsEngineCombo.SelectedIndex == 2) return "openai";
-            return "windows";
+            if (_ttsEngineCombo.SelectedIndex == 2) return "windows";
+            if (_ttsEngineCombo.SelectedIndex == 3) return "openai";
+            return "neural";
         }
 
         private string GetSelectedElevenLabsModelId()
@@ -2812,7 +2842,12 @@ namespace FreefallWindows
 
             if (_voiceEngineNoteLabel != null && !_hasCustomTestResult)
             {
-                if (isEleven)
+                if (engine == "neural")
+                {
+                    _voiceEngineNoteLabel.ForeColor = FreefallTheme.Ink2;
+                    _voiceEngineNoteLabel.Text = "Free human-quality Microsoft Neural voices (no API key). Auto-falls back to Windows SAPI if offline.";
+                }
+                else if (isEleven)
                 {
                     if (hasElKey)
                     {
@@ -2841,7 +2876,7 @@ namespace FreefallWindows
                 else
                 {
                     _voiceEngineNoteLabel.ForeColor = FreefallTheme.Ink2;
-                    _voiceEngineNoteLabel.Text = "Spoken on this PC: no key, nothing leaves your computer. Paste an ElevenLabs key below for natural AI voice.";
+                    _voiceEngineNoteLabel.Text = "Spoken offline on this PC via Windows SAPI: no key, nothing leaves your computer.";
                 }
             }
         }
@@ -2854,8 +2889,25 @@ namespace FreefallWindows
         private void PopulateVoicesForSelectedEngine(string selected)
         {
             _voiceNameCombo.ClearItems();
+            string eng = GetSelectedTtsEngineKey();
+            if (eng == "neural")
+            {
+                string targetId = NeuralTts.NormalizeVoiceId(string.IsNullOrWhiteSpace(selected) ? _selectedNeuralVoiceId : selected);
+                int matchIdx = 0;
+                for (int i = 0; i < NeuralTts.BuiltInVoices.Length; i++)
+                {
+                    _voiceNameCombo.AddItem(NeuralTts.BuiltInVoices[i].DisplayLabel);
+                    if (string.Equals(NeuralTts.BuiltInVoices[i].VoiceId, targetId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        matchIdx = i;
+                    }
+                }
+                _selectedNeuralVoiceId = NeuralTts.BuiltInVoices[matchIdx].VoiceId;
+                _voiceNameCombo.SetSelectedIndexSilent(matchIdx);
+                return;
+            }
             _voiceNameCombo.AddItem("(Default Voice)");
-            bool isOpenAi = GetSelectedTtsEngineKey() == "openai";
+            bool isOpenAi = eng == "openai";
             string[] voices = isOpenAi ? VoiceEngine.OpenAiVoices : VoiceEngine.ListVoices();
             foreach (string v in voices) _voiceNameCombo.AddItem(v);
             int idx = string.IsNullOrWhiteSpace(selected) ? 0 : _voiceNameCombo.Items.IndexOf(selected);
@@ -2931,6 +2983,62 @@ namespace FreefallWindows
             string engine = GetSelectedTtsEngineKey();
             int rate = _voiceRateSlider != null ? _voiceRateSlider.Value : 0;
 
+            if (engine == "neural")
+            {
+                string voiceId = NeuralTts.NormalizeVoiceId(_selectedNeuralVoiceId);
+                int brainPort = (_brainHost != null && _brainHost.Port > 0)
+                    ? _brainHost.Port
+                    : (_settings != null && _settings.PreferredPort > 0 ? _settings.PreferredPort : NeuralTts.DefaultPort);
+
+                if (_testVoiceEngine != null) _testVoiceEngine.StopSpeaking();
+                if (_testElevenLabs != null) _testElevenLabs.Stop();
+                if (_testNeuralTts == null) _testNeuralTts = new NeuralTts();
+
+                _testVoiceBtn.Enabled = false;
+                _testVoiceBtn.Text = "Testing...";
+                _hasCustomTestResult = true;
+                _voiceEngineNoteLabel.ForeColor = FreefallTheme.Hold;
+                _voiceEngineNoteLabel.Text = "Testing " + NeuralTts.GetShortVoiceName(voiceId) + " neural voice\u2026";
+
+                NeuralTestResult res = null;
+                try
+                {
+                    res = await _testNeuralTts.TestVoiceAsync(brainPort, voiceId, rate);
+                }
+                catch (Exception ex)
+                {
+                    res = new NeuralTestResult
+                    {
+                        Ok = false,
+                        ElapsedMs = 0,
+                        ErrorMessage = ex.Message
+                    };
+                }
+
+                if (IsDisposed) return;
+
+                _testVoiceBtn.Text = "Test Voice";
+                _testVoiceBtn.Enabled = _ttsToggle == null || _ttsToggle.Checked;
+
+                if (res != null && res.Ok)
+                {
+                    string okMsg = "Played via Updraft Neural (" + NeuralTts.GetShortVoiceName(voiceId) + ") \u00B7 " + res.ElapsedMs.ToString(CultureInfo.InvariantCulture) + " ms";
+                    _voiceEngineNoteLabel.ForeColor = FreefallTheme.Landed;
+                    _voiceEngineNoteLabel.Text = okMsg;
+                    _toolTip.SetToolTip(_voiceEngineNoteLabel, okMsg);
+                }
+                else
+                {
+                    string err = (res != null && !string.IsNullOrWhiteSpace(res.ErrorMessage))
+                        ? res.ErrorMessage.Trim()
+                        : "Updraft Neural voice test failed.";
+                    _voiceEngineNoteLabel.ForeColor = FreefallTheme.Cutaway;
+                    _voiceEngineNoteLabel.Text = "Neural voice error: " + err;
+                    _toolTip.SetToolTip(_voiceEngineNoteLabel, err);
+                }
+                return;
+            }
+
             if (engine == "elevenlabs")
             {
                 bool fromSaved, fromEnv, fromTyped;
@@ -3000,6 +3108,7 @@ namespace FreefallWindows
             try
             {
                 if (_testElevenLabs != null) _testElevenLabs.Stop();
+                if (_testNeuralTts != null) _testNeuralTts.Stop();
                 if (_testVoiceEngine == null) _testVoiceEngine = new VoiceEngine();
                 _testVoiceEngine.StopSpeaking();
                 _testVoiceEngine.TtsEnabled = true;
@@ -3823,7 +3932,11 @@ namespace FreefallWindows
                 chosenVoiceEngine = "elevenlabs";
             }
             _settings.VoiceEngine = chosenVoiceEngine;
-            _settings.VoiceName = _voiceNameCombo.SelectedIndex <= 0 ? "" : (_voiceNameCombo.SelectedItem ?? "");
+            _settings.NeuralVoiceId = NeuralTts.NormalizeVoiceId(_selectedNeuralVoiceId);
+            if (chosenVoiceEngine == "windows" || chosenVoiceEngine == "openai")
+            {
+                _settings.VoiceName = _voiceNameCombo.SelectedIndex <= 0 ? "" : (_voiceNameCombo.SelectedItem ?? "");
+            }
             _settings.VoiceRate = _voiceRateSlider.Value;
             string elVoiceId = ElevenLabsTts.NormalizeVoiceId(_elVoiceIdBox != null ? _elVoiceIdBox.Text : _settings.ElevenLabsVoiceId);
             string elVoiceName = "Custom";
@@ -4005,6 +4118,11 @@ namespace FreefallWindows
             {
                 _testElevenLabs.Dispose();
                 _testElevenLabs = null;
+            }
+            if (_testNeuralTts != null)
+            {
+                _testNeuralTts.Dispose();
+                _testNeuralTts = null;
             }
             _toolTip.Dispose();
             if (_windowIcon != null) _windowIcon.Dispose();
@@ -5987,7 +6105,7 @@ namespace FreefallWindows
             DoubleBuffered = true;
             KeyPreview = true;
             StartPosition = FormStartPosition.Manual;
-            Text = "Choose Monitor \u2014 Updraft";
+            Text = "Quick Actions \u2014 Updraft";
             ClientSize = new Size(PaletteWidth, PaletteHeight);
             BackColor = FreefallTheme.Surface;
             ForeColor = FreefallTheme.Ink;
@@ -6278,6 +6396,12 @@ namespace FreefallWindows
             var list = new List<PaletteCommandItem>();
             string appLow = (activeAppName ?? "").Trim().ToLowerInvariant();
 
+            bool activeBrowser = appLow.IndexOf("chrome", StringComparison.Ordinal) >= 0 ||
+                                 appLow.IndexOf("msedge", StringComparison.Ordinal) >= 0 ||
+                                 appLow.IndexOf("edge", StringComparison.Ordinal) >= 0 ||
+                                 appLow.IndexOf("firefox", StringComparison.Ordinal) >= 0 ||
+                                 appLow.IndexOf("brave", StringComparison.Ordinal) >= 0 ||
+                                 appLow.IndexOf("arc", StringComparison.Ordinal) >= 0;
             bool activeExcel = appLow.IndexOf("excel", StringComparison.Ordinal) >= 0;
             bool activeResolve = appLow.IndexOf("resolve", StringComparison.Ordinal) >= 0 ||
                                  appLow.IndexOf("davinci", StringComparison.Ordinal) >= 0;
@@ -6286,6 +6410,7 @@ namespace FreefallWindows
                               appLow.IndexOf("cursor", StringComparison.Ordinal) >= 0 ||
                               appLow.IndexOf("devenv", StringComparison.Ordinal) >= 0;
 
+            bool hasOpenBrowser = activeBrowser;
             bool hasOpenExcel = activeExcel;
             bool hasOpenResolve = activeResolve;
             bool hasOpenCode = activeCode;
@@ -6294,17 +6419,65 @@ namespace FreefallWindows
                 for (int i = 0; i < openApps.Count; i++)
                 {
                     string oa = (openApps[i] ?? "").ToLowerInvariant();
+                    if (oa.IndexOf("chrome", StringComparison.Ordinal) >= 0 || oa.IndexOf("msedge", StringComparison.Ordinal) >= 0 || oa.IndexOf("firefox", StringComparison.Ordinal) >= 0) hasOpenBrowser = true;
                     if (oa.IndexOf("excel", StringComparison.Ordinal) >= 0) hasOpenExcel = true;
                     if (oa.IndexOf("resolve", StringComparison.Ordinal) >= 0) hasOpenResolve = true;
-                    if (oa.IndexOf("code", StringComparison.Ordinal) >= 0 || oa.IndexOf("antigravity", StringComparison.Ordinal) >= 0) hasOpenCode = true;
+                    if (oa.IndexOf("code", StringComparison.Ordinal) >= 0 || oa.IndexOf("antigravity", StringComparison.Ordinal) >= 0 || oa.IndexOf("cursor", StringComparison.Ordinal) >= 0) hasOpenCode = true;
                 }
             }
 
+            int browserPri = activeBrowser ? 100 : (hasOpenBrowser ? 65 : 35);
             int excelPri = activeExcel ? 100 : (hasOpenExcel ? 65 : 35);
             int resolvePri = activeResolve ? 100 : (hasOpenResolve ? 65 : 35);
             int codePri = activeCode ? 100 : (hasOpenCode ? 65 : 35);
 
+            // Browser (Chrome / Edge / Firefox) workflows
+            list.Add(new PaletteCommandItem
+            {
+                Id = "browser.devtools",
+                Title = "Inspect layout or CSS bug in DevTools",
+                Subtitle = "Diagnose CSS overflow, flex/grid layout, or console errors on this page",
+                Category = "Browser",
+                Prompt = "Inspect this web page and find any layout, overflow, or CSS bug in DevTools",
+                TargetMode = "guide",
+                Keywords = "chrome edge firefox browser devtools css layout bug inspect overflow flex",
+                Priority = browserPri + 4
+            });
+            list.Add(new PaletteCommandItem
+            {
+                Id = "browser.summarize",
+                Title = "Summarize this page",
+                Subtitle = "Give a concise bullet summary of the visible web page",
+                Category = "Browser",
+                Prompt = "Summarize the key points of this page concisely",
+                TargetMode = "guide",
+                Keywords = "chrome edge firefox browser summarize tldr article web page",
+                Priority = browserPri + 3
+            });
+
             // Excel workflows
+            list.Add(new PaletteCommandItem
+            {
+                Id = "excel.summary",
+                Title = "Build a summary table with formulas",
+                Subtitle = "Create a clean summary table using SUM / AVERAGE formulas",
+                Category = "Excel",
+                Prompt = "In Excel, build a clean summary table with SUM and AVERAGE formulas for the visible data",
+                TargetMode = "drive",
+                Keywords = "spreadsheet summary table formula sum average excel",
+                Priority = excelPri + 4
+            });
+            list.Add(new PaletteCommandItem
+            {
+                Id = "excel.autofit",
+                Title = "Format and auto-fit this sheet",
+                Subtitle = "Style headers, format numbers, and auto-fit all column widths",
+                Category = "Excel",
+                Prompt = "In Excel, format the headers cleanly and auto-fit all column widths so no values are clipped",
+                TargetMode = "drive",
+                Keywords = "resize width columns format style spreadsheet excel",
+                Priority = excelPri + 3
+            });
             list.Add(new PaletteCommandItem
             {
                 Id = "excel.budget",
@@ -6313,18 +6486,7 @@ namespace FreefallWindows
                 Category = "Excel",
                 Prompt = "Open Microsoft Excel, create a new blank workbook, and build a clean monthly budget table with Category, Planned, Actual, and Difference columns plus a Total row using SUM formulas",
                 TargetMode = "drive",
-                Keywords = "spreadsheet table formula sum workbook excel",
-                Priority = excelPri + 3
-            });
-            list.Add(new PaletteCommandItem
-            {
-                Id = "excel.autofit",
-                Title = "Auto-fit Excel columns",
-                Subtitle = "Select all cells and auto-fit column widths",
-                Category = "Excel",
-                Prompt = "In Excel, select all cells and auto-fit all column widths so no values are clipped",
-                TargetMode = "drive",
-                Keywords = "resize width columns spreadsheet excel",
+                Keywords = "spreadsheet table formula sum workbook budget excel",
                 Priority = excelPri + 2
             });
             list.Add(new PaletteCommandItem
@@ -6342,6 +6504,28 @@ namespace FreefallWindows
             // DaVinci Resolve workflows
             list.Add(new PaletteCommandItem
             {
+                Id = "davinci.splitripple",
+                Title = "Split clip and ripple delete",
+                Subtitle = "Cut at playhead and ripple delete the unwanted segment",
+                Category = "DaVinci",
+                Prompt = "Split the clip at the playhead in DaVinci Resolve and ripple delete the selected segment",
+                TargetMode = "drive",
+                Keywords = "resolve blade cut ripple delete timeline edit video",
+                Priority = resolvePri + 6
+            });
+            list.Add(new PaletteCommandItem
+            {
+                Id = "davinci.colorpage",
+                Title = "Switch to Color page",
+                Subtitle = "Jump to DaVinci Resolve Color page (Shift+6)",
+                Category = "DaVinci",
+                Prompt = "Switch to the Color page in DaVinci Resolve",
+                TargetMode = "drive",
+                Keywords = "resolve color page grade timeline video",
+                Priority = resolvePri + 5
+            });
+            list.Add(new PaletteCommandItem
+            {
                 Id = "davinci.split",
                 Title = "Split clip at playhead",
                 Subtitle = "Blade cut on timeline (Ctrl+B)",
@@ -6349,17 +6533,6 @@ namespace FreefallWindows
                 Prompt = "split clip",
                 TargetMode = "drive",
                 Keywords = "resolve blade cut timeline edit video",
-                Priority = resolvePri + 5
-            });
-            list.Add(new PaletteCommandItem
-            {
-                Id = "davinci.ripple",
-                Title = "Ripple delete",
-                Subtitle = "Remove selected clip and close gap",
-                Category = "DaVinci",
-                Prompt = "ripple delete",
-                TargetMode = "drive",
-                Keywords = "resolve timeline delete gap edit video",
                 Priority = resolvePri + 4
             });
             list.Add(new PaletteCommandItem
@@ -6396,28 +6569,28 @@ namespace FreefallWindows
                 Priority = resolvePri + 1
             });
 
-            // VS Code / Antigravity workflows
+            // VS Code / Antigravity / Cursor workflows
             list.Add(new PaletteCommandItem
             {
                 Id = "code.explain",
-                Title = "Explain this code step by step",
+                Title = "Explain visible code step by step",
                 Subtitle = "Guide walkthrough of the visible code on screen",
                 Category = "Code",
-                Prompt = "Explain what this code does step by step",
+                Prompt = "Explain the visible code on screen step by step",
                 TargetMode = "guide",
-                Keywords = "vscode antigravity cursor debug read explain",
-                Priority = codePri + 3
+                Keywords = "vscode antigravity cursor debug read explain code",
+                Priority = codePri + 4
             });
             list.Add(new PaletteCommandItem
             {
                 Id = "code.bugs",
-                Title = "Find bugs & edge cases",
-                Subtitle = "Highlight potential bugs or edge cases in visible code",
+                Title = "Find bugs in this file",
+                Subtitle = "Inspect visible code and highlight bugs or edge cases",
                 Category = "Code",
-                Prompt = "Inspect the visible code and highlight any bugs or edge cases you spot",
+                Prompt = "Find bugs, logic issues, or edge cases in this file and explain how to fix them",
                 TargetMode = "guide",
-                Keywords = "vscode antigravity review inspect error bug",
-                Priority = codePri + 2
+                Keywords = "vscode antigravity cursor review inspect error bug file",
+                Priority = codePri + 3
             });
             list.Add(new PaletteCommandItem
             {
@@ -6427,11 +6600,33 @@ namespace FreefallWindows
                 Category = "Code",
                 Prompt = "Refactor and clean up the selected code while preserving behavior",
                 TargetMode = "drive",
-                Keywords = "vscode antigravity cleanup rewrite edit",
+                Keywords = "vscode antigravity cursor cleanup rewrite edit",
                 Priority = codePri + 1
             });
 
-            // General App actions
+            // Always-available Updraft Tutor & Screen actions
+            list.Add(new PaletteCommandItem
+            {
+                Id = "board.breakdown",
+                Title = "Break down a math/concept problem on Updraft Board",
+                Subtitle = "Visual step-by-step animated chalkboard lesson for what's on screen",
+                Category = "Board",
+                Prompt = "Break down the math or concept problem on my screen step by step on Updraft Board",
+                TargetMode = "guide",
+                Keywords = "math concept problem tutor whiteboard chalkboard updraft board explain visual",
+                Priority = 68
+            });
+            list.Add(new PaletteCommandItem
+            {
+                Id = "board.quiz",
+                Title = "Quiz me on what's on screen",
+                Subtitle = "Interactive one-question-at-a-time study check on visible material",
+                Category = "Board",
+                Prompt = "Quiz me on what is currently on my screen, asking one question at a time",
+                TargetMode = "guide",
+                Keywords = "quiz study practice test flashcard learn screen",
+                Priority = 64
+            });
             list.Add(new PaletteCommandItem
             {
                 Id = "app.explain",
@@ -6912,7 +7107,7 @@ namespace FreefallWindows
             DoubleBuffered = true;
             KeyPreview = true;
             StartPosition = FormStartPosition.Manual;
-            Text = "Choose Monitor \u2014 Updraft";
+            Text = "Quick Actions \u2014 Updraft";
             BackColor = FreefallTheme.Surface;
             ForeColor = FreefallTheme.Ink;
             Font = new Font("Segoe UI", 8.8f);

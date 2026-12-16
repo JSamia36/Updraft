@@ -25,7 +25,7 @@ import sys
 from dataclasses import dataclass
 
 from .act.keys import parse_combo
-from .brain.app_profiles import is_davinci_resolve, uses_ctrl_shift_z_redo
+from .brain.app_profiles import is_code_editor, is_davinci_resolve, uses_ctrl_shift_z_redo
 from .commands import MAX_TYPE_CHARS, quote
 
 REPEAT_WINDOW_S = 15.0
@@ -142,6 +142,48 @@ _UNIVERSAL_COMMANDS: dict[str, tuple[str, ...]] = {
     "volume up": ("volumeup",),
     "volume down": ("volumedown",),
 }
+# Windows 0-ms window management & dev/browser power shortcuts.
+# Canonical key names: "cmd" = Win key (0x5B), "control" = Ctrl, "option" = Alt, "`" = grave.
+_WINDOWS_POWER_COMMANDS: dict[str, tuple[str, ...]] = {
+    # Window management & virtual desktops
+    "snap left": ("cmd", "left"),
+    "snap window left": ("cmd", "left"),
+    "snap right": ("cmd", "right"),
+    "snap window right": ("cmd", "right"),
+    "maximize window": ("cmd", "up"),
+    "maximize": ("cmd", "up"),
+    "minimize window": ("cmd", "down"),
+    "minimize": ("cmd", "down"),
+    "show desktop": ("cmd", "d"),
+    "task view": ("cmd", "tab"),
+    "clipboard history": ("cmd", "v"),
+    "open clipboard history": ("cmd", "v"),
+    "next desktop": ("control", "cmd", "right"),
+    "previous desktop": ("control", "cmd", "left"),
+    "prev desktop": ("control", "cmd", "left"),
+    "take screenshot": ("cmd", "shift", "s"),
+    "screenshot": ("cmd", "shift", "s"),
+    # Dev / Browser power shortcuts
+    "open devtools": ("f12",),
+    "open dev tools": ("f12",),
+    "toggle devtools": ("f12",),
+    "toggle dev tools": ("f12",),
+    "inspect element": ("control", "shift", "c"),
+    "open console": ("control", "shift", "j"),
+    "open dev console": ("control", "shift", "j"),
+    "hard reload": ("control", "shift", "r"),
+    "hard refresh": ("control", "shift", "r"),
+    "reopen closed tab": ("control", "shift", "t"),
+    "reopen tab": ("control", "shift", "t"),
+    "format document": ("shift", "option", "f"),
+    "format file": ("shift", "option", "f"),
+    "comment line": ("control", "/"),
+    "toggle comment": ("control", "/"),
+    "command palette": ("control", "shift", "p"),
+    "open command palette": ("control", "shift", "p"),
+    "find on page": ("control", "f"),
+}
+_CODE_EDITOR_TERMINAL_PHRASES = frozenset({"open terminal", "toggle terminal", "show terminal"})
 _WALKTHROUGH_COMMANDS: dict[str, str] = {
     "next": "next",
     "next step": "next",
@@ -267,6 +309,16 @@ def match(
         if not body or len(body) > MAX_TYPE_CHARS or "\n" in body or not body.isprintable():
             return None
         return Intent("type", text=body)
+
+    # Check Windows 0-ms power shortcuts BEFORE generic `open <app>` so phrases like
+    # "open devtools", "open console", "open clipboard history", "open command palette",
+    # and VS Code's "open terminal" map directly to their 0-ms shortcut.
+    if sys.platform == "win32":
+        if low in _CODE_EDITOR_TERMINAL_PHRASES and is_code_editor(frontmost_app):
+            return Intent("press", keys=("control", "grave"))
+        win_keys = _WINDOWS_POWER_COMMANDS.get(low)
+        if win_keys is not None:
+            return Intent("press", keys=win_keys)
 
     if verb == "open" and rest:
         name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()

@@ -89,6 +89,7 @@ def test_wb_verb_membership_and_command_defaults():
         "wb_arrow",
         "wb_line",
         "wb_plot",
+        "wb_graph",
     }
     assert WB_VERBS == expected
     assert WB_VERBS <= VERBS

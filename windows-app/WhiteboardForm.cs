@@ -6,6 +6,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Globalization;
+using System.Text;
 using System.Windows.Forms;
 
 namespace FreefallWindows
@@ -123,6 +124,13 @@ namespace FreefallWindows
         {
             public string ColorName = "yellow";
             public List<PointF> VirtualPoints = new List<PointF>();
+        }
+
+        private sealed class UserBoardEdit
+        {
+            public bool IsErase;
+            public int Index;
+            public UserChalkStroke Stroke;
         }
 
         private sealed class SwatchButton : Control
@@ -338,12 +346,17 @@ namespace FreefallWindows
         private readonly Stopwatch _animClock = Stopwatch.StartNew();
         private readonly Timer _animTimer;
         private readonly Timer _copiedTimer;
+        private readonly Timer _copiedNotesTimer;
         private readonly Timer _micPulseTimer;
+        private readonly Timer _speakPulseTimer;
         private readonly ToolTip _toolTip = new ToolTip();
 
         private readonly List<BoardStep> _steps = new List<BoardStep>();
         private readonly List<UserChalkStroke> _userStrokes = new List<UserChalkStroke>();
+        private readonly Stack<UserBoardEdit> _userUndoStack = new Stack<UserBoardEdit>();
         private UserChalkStroke _activeUserStroke;
+        private PointF _activeStrokeAnchor;
+        private bool _isErasingDrag = false;
         private int _currentStepIndex = 0;
         private int _strokeSeedCounter = 1;
         private bool _sessionActive = false;
@@ -358,6 +371,8 @@ namespace FreefallWindows
         private bool _clarifyBusy = false;
         private bool _clarifyMicRecording = false;
         private double _micPulsePhase = 0.0;
+        private bool _isSpeaking = false;
+        private double _speakPulsePhase = 0.0;
         private readonly object _contextLock = new object();
         private BoardStepContext _cachedContext;
 
@@ -365,7 +380,9 @@ namespace FreefallWindows
         private bool _darkBoard = true;
         private bool _pinnedTopMost = true;
         private bool _visibleToAi = true;
+        private double _drawSpeed = 1.0; // 0.7 = Slow, 1.0 = Normal, 1.45 = Fast
         private bool _chalkPenEnabled = true;
+        private bool _eraserEnabled = false;
         private string _userChalkColor = "yellow";
         private string _lessonTitle = "Updraft Board";
         private string _handFontFamily;
@@ -374,6 +391,7 @@ namespace FreefallWindows
         private readonly Panel _headerPanel;
         private readonly Label _badgeLabel;
         private readonly Label _titleLabel;
+        private readonly BoardPillButton _speedBtn;
         private readonly BoardPillButton _aiSeeBtn;
         private readonly BoardPillButton _themeBtn;
         private readonly BoardPillButton _pinBtn;
@@ -404,9 +422,11 @@ namespace FreefallWindows
         private readonly BoardPillButton _allBtn;
         private readonly BoardPillButton _clarifyBtn;
         private readonly BoardPillButton _chalkBtn;
+        private readonly BoardPillButton _eraserBtn;
         private readonly List<SwatchButton> _swatches = new List<SwatchButton>();
         private readonly BoardPillButton _undoBtn;
         private readonly BoardPillButton _clearMineBtn;
+        private readonly BoardPillButton _copyNotesBtn;
         private readonly BoardPillButton _copyPngBtn;
 
         public event Action<string> StepNarrationRequested;
@@ -416,8 +436,14 @@ namespace FreefallWindows
         public event Action<string> ClarifySubmitted;
         public event Action ClarifyMicDown;
         public event Action ClarifyMicUp;
+        public event Action<double> DrawSpeedChanged;
 
         public bool IsDarkBoard { get { return _darkBoard; } }
+        public double DrawSpeed { get { return _drawSpeed; } }
+        public string SpeedButtonText { get { return _speedBtn != null ? (_speedBtn.Text ?? "") : ""; } }
+        public bool IsSpeaking { get { return _isSpeaking; } }
+        public bool IsEraserEnabled { get { return _eraserEnabled; } }
+        public int UserStrokeCount { get { return _userStrokes.Count; } }
         public bool IsSessionActive { get { return _sessionActive && Visible; } }
         public bool HasSteps { get { return _steps.Count > 0; } }
         public int StepCount { get { return _steps.Count; } }
@@ -489,7 +515,7 @@ namespace FreefallWindows
             DoubleBuffered = true;
             Text = "Updraft Board";
             MinimumSize = new Size(560, 400);
-            Size = new Size(820, 560);
+            Size = new Size(880, 560);
 
             _animTimer = new Timer { Interval = 16 };
             _animTimer.Tick += OnAnimTick;
@@ -505,6 +531,17 @@ namespace FreefallWindows
                 }
             };
 
+            _copiedNotesTimer = new Timer { Interval = 1400 };
+            _copiedNotesTimer.Tick += delegate
+            {
+                _copiedNotesTimer.Stop();
+                if (_copyNotesBtn != null && !_copyNotesBtn.IsDisposed)
+                {
+                    _copyNotesBtn.Text = "Copy Notes";
+                    ApplyBoardChromeColors();
+                }
+            };
+
             _micPulseTimer = new Timer { Interval = 55 };
             _micPulseTimer.Tick += delegate
             {
@@ -516,6 +553,22 @@ namespace FreefallWindows
                 _micPulsePhase += 0.34;
                 if (_micPulsePhase > Math.PI * 2.0) _micPulsePhase -= Math.PI * 2.0;
                 ApplyClarifyMicStyle();
+            };
+
+            _speakPulseTimer = new Timer { Interval = 60 };
+            _speakPulseTimer.Tick += delegate
+            {
+                if (IsDisposed || !_isSpeaking || !Visible)
+                {
+                    _speakPulseTimer.Stop();
+                    return;
+                }
+                _speakPulsePhase += 0.28;
+                if (_speakPulsePhase > Math.PI * 2.0) _speakPulsePhase -= Math.PI * 2.0;
+                if (_narrationPanel != null && !_narrationPanel.IsDisposed)
+                {
+                    _narrationPanel.Invalidate(new Rectangle(0, 0, _narrationPanel.Width, 24));
+                }
             };
 
             // =================================================================
@@ -546,6 +599,10 @@ namespace FreefallWindows
             };
             _titleLabel.MouseDown += DragHeaderMouseDown;
 
+            _speedBtn = MakeToolbarPill("1\u00D7", 48, 24);
+            _speedBtn.Click += delegate { CycleDrawSpeed(); };
+            _toolTip.SetToolTip(_speedBtn, "Chalk drawing speed (Slow 0.7\u00D7 \u2192 1\u00D7 \u2192 Fast 1.45\u00D7)");
+
             _aiSeeBtn = MakeToolbarPill("AI Sees", 66, 24);
             _aiSeeBtn.Click += delegate { SetVisibleToAi(!_visibleToAi); };
             _toolTip.SetToolTip(_aiSeeBtn, "Toggle whether Updraft can see what you draw on this board");
@@ -564,6 +621,7 @@ namespace FreefallWindows
 
             _headerPanel.Controls.Add(_badgeLabel);
             _headerPanel.Controls.Add(_titleLabel);
+            _headerPanel.Controls.Add(_speedBtn);
             _headerPanel.Controls.Add(_aiSeeBtn);
             _headerPanel.Controls.Add(_themeBtn);
             _headerPanel.Controls.Add(_pinBtn);
@@ -609,9 +667,18 @@ namespace FreefallWindows
                 AutoSize = false,
                 AutoEllipsis = true,
                 UseMnemonic = false,
+                Cursor = Cursors.Hand,
                 Location = new Point(14, 21),
                 Size = new Size(780, 32)
             };
+            _narrationLabel.Click += delegate
+            {
+                if (HasLessonContent())
+                {
+                    ReplayCurrentStep(speakNarration: true);
+                }
+            };
+            _toolTip.SetToolTip(_narrationLabel, "Click to replay this step's voice & chalk animation (R)");
             _narrationPanel.Controls.Add(_narrationStepTag);
             _narrationPanel.Controls.Add(_clarifyStatusLabel);
             _narrationPanel.Controls.Add(_narrationLabel);
@@ -719,7 +786,7 @@ namespace FreefallWindows
             _toolbarPanel = new Panel { Height = ToolbarHeight };
             _toolbarPanel.Paint += OnToolbarPanelPaint;
 
-            _backBtn = MakeToolbarPill("\u25C0 Back", 62, 26);
+            _backBtn = MakeToolbarPill("\u25C0 Back", 58, 26);
             _backBtn.Click += delegate { StepBack(speakNarration: true); };
 
             _stepCountLabel = new Label
@@ -729,13 +796,13 @@ namespace FreefallWindows
                 AutoSize = false,
                 TextAlign = ContentAlignment.MiddleCenter,
                 UseMnemonic = false,
-                Size = new Size(64, 26)
+                Size = new Size(60, 26)
             };
 
-            _replayBtn = MakeToolbarPill("\u21BB Replay", 64, 26);
+            _replayBtn = MakeToolbarPill("\u21BB Replay", 60, 26);
             _replayBtn.Click += delegate { ReplayCurrentStep(speakNarration: true); };
 
-            _nextBtn = MakeToolbarPill("Next \u25B6", 66, 26);
+            _nextBtn = MakeToolbarPill("Next \u25B6", 64, 26);
             _nextBtn.Click += delegate
             {
                 if (_currentStepIndex + 1 < _steps.Count)
@@ -753,22 +820,33 @@ namespace FreefallWindows
                 }
             };
 
-            _allBtn = MakeToolbarPill("All", 36, 26);
+            _allBtn = MakeToolbarPill("All", 32, 26);
             _allBtn.Click += delegate { ShowAllStepsInstant(); };
             _toolTip.SetToolTip(_allBtn, "Jump to final step with all strokes drawn");
 
-            _clarifyBtn = MakeToolbarPill("Clarify", 56, 26);
+            _clarifyBtn = MakeToolbarPill("Clarify", 52, 26);
             _clarifyBtn.Click += delegate { ToggleClarifyBar(true); };
             _toolTip.SetToolTip(_clarifyBtn, "Ask a follow-up question about this step without losing upcoming steps (C or /)");
 
-            _chalkBtn = MakeToolbarPill("Chalk", 52, 26);
+            _chalkBtn = MakeToolbarPill("Chalk", 46, 26);
             _chalkBtn.Click += delegate
             {
                 _chalkPenEnabled = !_chalkPenEnabled;
-                _canvasPanel.Cursor = _chalkPenEnabled ? Cursors.Cross : Cursors.Default;
+                if (_chalkPenEnabled) _eraserEnabled = false;
+                UpdateCanvasCursor();
                 ApplyBoardChromeColors();
             };
-            _toolTip.SetToolTip(_chalkBtn, "Toggle interactive user chalk pen");
+            _toolTip.SetToolTip(_chalkBtn, "Toggle interactive user chalk pen (hold Shift while dragging for straight lines)");
+
+            _eraserBtn = MakeToolbarPill("Eraser", 48, 26);
+            _eraserBtn.Click += delegate
+            {
+                _eraserEnabled = !_eraserEnabled;
+                if (_eraserEnabled) _chalkPenEnabled = false;
+                UpdateCanvasCursor();
+                ApplyBoardChromeColors();
+            };
+            _toolTip.SetToolTip(_eraserBtn, "Erase your own chalk strokes by clicking or dragging over them (Undo restores)");
 
             for (int i = 0; i < UserSwatchNames.Length; i++)
             {
@@ -783,7 +861,8 @@ namespace FreefallWindows
                 {
                     _userChalkColor = cname;
                     _chalkPenEnabled = true;
-                    _canvasPanel.Cursor = Cursors.Cross;
+                    _eraserEnabled = false;
+                    UpdateCanvasCursor();
                     RefreshSwatchSelection();
                     ApplyBoardChromeColors();
                 };
@@ -792,15 +871,19 @@ namespace FreefallWindows
                 _toolbarPanel.Controls.Add(sw);
             }
 
-            _undoBtn = MakeToolbarPill("Undo", 46, 26);
+            _undoBtn = MakeToolbarPill("Undo", 42, 26);
             _undoBtn.Click += delegate { UndoUserStroke(); };
-            _toolTip.SetToolTip(_undoBtn, "Undo last user chalk stroke (Ctrl+Z)");
+            _toolTip.SetToolTip(_undoBtn, "Undo last user chalk draw or erase (Ctrl+Z)");
 
-            _clearMineBtn = MakeToolbarPill("Clear Mine", 68, 26);
+            _clearMineBtn = MakeToolbarPill("Clear Mine", 62, 26);
             _clearMineBtn.Click += delegate { ClearUserStrokes(); };
             _toolTip.SetToolTip(_clearMineBtn, "Clear your own chalk drawings (keeps AI lesson)");
 
-            _copyPngBtn = MakeToolbarPill("Copy PNG", 72, 26);
+            _copyNotesBtn = MakeToolbarPill("Copy Notes", 74, 26);
+            _copyNotesBtn.Click += delegate { CopyNotesToClipboard(); };
+            _toolTip.SetToolTip(_copyNotesBtn, "Copy full lesson (steps, narrations, chalk text & clarifications) as Markdown study notes");
+
+            _copyPngBtn = MakeToolbarPill("Copy PNG", 66, 26);
             _copyPngBtn.Click += delegate { CopyCanvasToClipboard(); };
             _toolTip.SetToolTip(_copyPngBtn, "Copy high-res blackboard PNG to clipboard");
 
@@ -811,8 +894,10 @@ namespace FreefallWindows
             _toolbarPanel.Controls.Add(_allBtn);
             _toolbarPanel.Controls.Add(_clarifyBtn);
             _toolbarPanel.Controls.Add(_chalkBtn);
+            _toolbarPanel.Controls.Add(_eraserBtn);
             _toolbarPanel.Controls.Add(_undoBtn);
             _toolbarPanel.Controls.Add(_clearMineBtn);
+            _toolbarPanel.Controls.Add(_copyNotesBtn);
             _toolbarPanel.Controls.Add(_copyPngBtn);
 
             Controls.Add(_headerPanel);
@@ -947,6 +1032,75 @@ namespace FreefallWindows
                 Win32.SetCaptureVisibility(Handle, _visibleToAi);
             }
             ApplyBoardChromeColors();
+        }
+
+        public static string FormatDrawSpeedLabel(double speed)
+        {
+            double norm = SecureConfig.NormalizeBoardDrawSpeed(speed);
+            if (norm <= 0.85) return "Slow";
+            if (norm >= 1.25) return "Fast";
+            return "1\u00D7";
+        }
+
+        public void SetDrawSpeed(double speed, bool notify = false)
+        {
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action<double, bool>(SetDrawSpeed), speed, notify); } catch { }
+                return;
+            }
+            double norm = SecureConfig.NormalizeBoardDrawSpeed(speed);
+            bool changed = Math.Abs(_drawSpeed - norm) > 0.001;
+            _drawSpeed = norm;
+            ApplyBoardChromeColors();
+            if (notify && changed)
+            {
+                var ev = DrawSpeedChanged;
+                if (ev != null)
+                {
+                    try { ev(_drawSpeed); } catch { }
+                }
+            }
+        }
+
+        public double CycleDrawSpeed()
+        {
+            double next;
+            if (_drawSpeed <= 0.85) next = 1.0;
+            else if (_drawSpeed < 1.25) next = 1.45;
+            else next = 0.7;
+            SetDrawSpeed(next, notify: true);
+            return _drawSpeed;
+        }
+
+        public void SetSpeaking(bool speaking)
+        {
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action<bool>(SetSpeaking), speaking); } catch { }
+                return;
+            }
+            if (_isSpeaking == speaking) return;
+            _isSpeaking = speaking;
+            if (speaking && Visible)
+            {
+                _speakPulsePhase = 0.0;
+                if (!_speakPulseTimer.Enabled) _speakPulseTimer.Start();
+            }
+            else
+            {
+                _speakPulseTimer.Stop();
+            }
+            if (_narrationPanel != null && !_narrationPanel.IsDisposed)
+            {
+                _narrationPanel.Invalidate(new Rectangle(0, 0, _narrationPanel.Width, 24));
+            }
+        }
+
+        private void UpdateCanvasCursor()
+        {
+            if (_canvasPanel == null || _canvasPanel.IsDisposed) return;
+            _canvasPanel.Cursor = _eraserEnabled ? Cursors.Hand : (_chalkPenEnabled ? Cursors.Cross : Cursors.Default);
         }
 
         public void ShowOrFocus()
@@ -1547,10 +1701,14 @@ namespace FreefallWindows
             }
 
             ChalkStroke stroke = BuildStroke(cmd, _strokeSeedCounter++, startAt);
+            if (_drawSpeed > 0.01 && Math.Abs(_drawSpeed - 1.0) > 0.001)
+            {
+                stroke.DurationSec = Math.Max(0.15, stroke.DurationSec / _drawSpeed);
+            }
             activeStep.Strokes.Add(stroke);
             if (drawingOnVisibleStep && !_showAllMode && !string.IsNullOrWhiteSpace(activeStep.Narration))
             {
-                PacePendingStrokesToSpeech(activeStep, now);
+                PacePendingStrokesToSpeech(activeStep, now, _drawSpeed);
             }
 
             if (_showAllMode)
@@ -1624,7 +1782,7 @@ namespace FreefallWindows
                     isCurrentStep = (_currentStepIndex == _steps.Count - 1);
                     if (isCurrentStep && !_showAllMode)
                     {
-                        PacePendingStrokesToSpeech(last, _animClock.Elapsed.TotalSeconds);
+                        PacePendingStrokesToSpeech(last, _animClock.Elapsed.TotalSeconds, _drawSpeed);
                     }
                 }
                 else
@@ -1776,6 +1934,24 @@ namespace FreefallWindows
 
         public void UndoUserStroke()
         {
+            if (_userUndoStack.Count > 0)
+            {
+                UserBoardEdit edit = _userUndoStack.Pop();
+                if (edit.IsErase && edit.Stroke != null)
+                {
+                    int insertIdx = Math.Max(0, Math.Min(_userStrokes.Count, edit.Index));
+                    _userStrokes.Insert(insertIdx, edit.Stroke);
+                }
+                else if (edit.Stroke != null)
+                {
+                    int idx = _userStrokes.LastIndexOf(edit.Stroke);
+                    if (idx >= 0) _userStrokes.RemoveAt(idx);
+                    else if (_userStrokes.Count > 0) _userStrokes.RemoveAt(_userStrokes.Count - 1);
+                }
+                UpdateStepControls();
+                _canvasPanel.Invalidate();
+                return;
+            }
             if (_userStrokes.Count == 0) return;
             _userStrokes.RemoveAt(_userStrokes.Count - 1);
             UpdateStepControls();
@@ -1784,10 +1960,101 @@ namespace FreefallWindows
 
         public void ClearUserStrokes()
         {
-            if (_userStrokes.Count == 0) return;
+            if (_userStrokes.Count == 0 && _userUndoStack.Count == 0) return;
             _userStrokes.Clear();
+            _userUndoStack.Clear();
             UpdateStepControls();
             _canvasPanel.Invalidate();
+        }
+
+        public void AddUserStrokeForTest(IList<PointF> virtualPoints, string colorName = "yellow")
+        {
+            if (virtualPoints == null || virtualPoints.Count < 2) return;
+            var stroke = new UserChalkStroke
+            {
+                ColorName = string.IsNullOrWhiteSpace(colorName) ? _userChalkColor : colorName.Trim()
+            };
+            for (int i = 0; i < virtualPoints.Count; i++)
+            {
+                stroke.VirtualPoints.Add(virtualPoints[i]);
+            }
+            _userStrokes.Add(stroke);
+            _userUndoStack.Push(new UserBoardEdit
+            {
+                IsErase = false,
+                Index = _userStrokes.Count - 1,
+                Stroke = stroke
+            });
+            UpdateStepControls();
+            _canvasPanel.Invalidate();
+        }
+
+        public int EraseUserStrokesNear(PointF virtualPt, float radiusVirtual = 20f)
+        {
+            if (_userStrokes.Count == 0) return 0;
+            float rSq = radiusVirtual * radiusVirtual;
+            int erased = 0;
+            for (int i = _userStrokes.Count - 1; i >= 0; i--)
+            {
+                UserChalkStroke s = _userStrokes[i];
+                if (s == null || s.VirtualPoints == null || s.VirtualPoints.Count == 0) continue;
+                bool hit = false;
+                if (s.VirtualPoints.Count == 1)
+                {
+                    float dx = virtualPt.X - s.VirtualPoints[0].X;
+                    float dy = virtualPt.Y - s.VirtualPoints[0].Y;
+                    hit = (dx * dx + dy * dy) <= rSq;
+                }
+                else
+                {
+                    for (int j = 0; j < s.VirtualPoints.Count - 1; j++)
+                    {
+                        if (DistancePointToSegmentSquared(virtualPt, s.VirtualPoints[j], s.VirtualPoints[j + 1]) <= rSq)
+                        {
+                            hit = true;
+                            break;
+                        }
+                    }
+                }
+                if (hit)
+                {
+                    _userStrokes.RemoveAt(i);
+                    _userUndoStack.Push(new UserBoardEdit
+                    {
+                        IsErase = true,
+                        Index = i,
+                        Stroke = s
+                    });
+                    erased++;
+                }
+            }
+            if (erased > 0)
+            {
+                UpdateStepControls();
+                _canvasPanel.Invalidate();
+            }
+            return erased;
+        }
+
+        private static float DistancePointToSegmentSquared(PointF p, PointF a, PointF b)
+        {
+            float dx = b.X - a.X;
+            float dy = b.Y - a.Y;
+            float lenSq = dx * dx + dy * dy;
+            if (lenSq <= 0.0001f)
+            {
+                float ex = p.X - a.X;
+                float ey = p.Y - a.Y;
+                return ex * ex + ey * ey;
+            }
+            float t = ((p.X - a.X) * dx + (p.Y - a.Y) * dy) / lenSq;
+            if (t < 0f) t = 0f;
+            else if (t > 1f) t = 1f;
+            float projX = a.X + t * dx;
+            float projY = a.Y + t * dy;
+            float rx = p.X - projX;
+            float ry = p.Y - projY;
+            return rx * rx + ry * ry;
         }
 
         private void EmitStepActivated()
@@ -1855,16 +2122,17 @@ namespace FreefallWindows
             return 0.72;
         }
 
-        private static void PacePendingStrokesToSpeech(BoardStep step, double now)
+        private static void PacePendingStrokesToSpeech(BoardStep step, double now, double drawSpeed)
         {
             if (step == null || step.Strokes.Count == 0) return;
+            double speedFactor = Math.Max(0.5, Math.Min(2.0, drawSpeed > 0.01 ? drawSpeed : 1.0));
             List<ChalkStroke> list = step.Strokes;
-            double speechTarget = EstimateSpeechDurationSec(step.Narration) * 0.88;
-            double baseGap = 0.16;
+            double speechTarget = (EstimateSpeechDurationSec(step.Narration) * 0.88) / speedFactor;
+            double baseGap = 0.16 / speedFactor;
             double naturalTotal = 0.0;
             for (int i = 0; i < list.Count; i++)
             {
-                naturalTotal += BaseStrokeDurationSec(list[i]);
+                naturalTotal += BaseStrokeDurationSec(list[i]) / speedFactor;
                 if (i > 0) naturalTotal += baseGap;
             }
             if (naturalTotal <= 0.01) return;
@@ -1878,7 +2146,7 @@ namespace FreefallWindows
             for (int i = 0; i < list.Count; i++)
             {
                 ChalkStroke st = list[i];
-                double pacedDur = BaseStrokeDurationSec(st) * scale;
+                double pacedDur = (BaseStrokeDurationSec(st) / speedFactor) * scale;
                 // Preserve already-started strokes smoothly; reschedule upcoming strokes cleanly
                 if (st.StartTimeSec > now)
                 {
@@ -1900,12 +2168,13 @@ namespace FreefallWindows
             List<ChalkStroke> list = step.Strokes;
             if (list.Count == 0) return;
 
-            double speechTarget = EstimateSpeechDurationSec(step.Narration) * 0.88;
-            double baseGap = 0.16;
+            double speedFactor = Math.Max(0.5, Math.Min(2.0, _drawSpeed > 0.01 ? _drawSpeed : 1.0));
+            double speechTarget = (EstimateSpeechDurationSec(step.Narration) * 0.88) / speedFactor;
+            double baseGap = 0.16 / speedFactor;
             double naturalTotal = 0.0;
             for (int i = 0; i < list.Count; i++)
             {
-                naturalTotal += BaseStrokeDurationSec(list[i]);
+                naturalTotal += BaseStrokeDurationSec(list[i]) / speedFactor;
                 if (i > 0) naturalTotal += baseGap;
             }
             double scale = naturalTotal > 0.01 ? (speechTarget / naturalTotal) : 1.0;
@@ -1916,7 +2185,7 @@ namespace FreefallWindows
             double cursor = _animClock.Elapsed.TotalSeconds + 0.08;
             for (int i = 0; i < list.Count; i++)
             {
-                list[i].DurationSec = BaseStrokeDurationSec(list[i]) * scale;
+                list[i].DurationSec = (BaseStrokeDurationSec(list[i]) / speedFactor) * scale;
                 list[i].StartTimeSec = cursor;
                 cursor += list[i].DurationSec + gap;
             }
@@ -2632,11 +2901,22 @@ namespace FreefallWindows
         private void OnCanvasMouseDown(object sender, MouseEventArgs e)
         {
             if (e.Button != MouseButtons.Left) return;
-            // Allow drawing whenever Chalk Pen is ON (default ON!)
-            if (!_chalkPenEnabled) return;
 
             RectangleF vp = ComputeVirtualViewport(_canvasPanel.ClientRectangle);
             PointF vpt = CanvasToVirtual(e.Location, vp);
+
+            if (_eraserEnabled)
+            {
+                _isErasingDrag = true;
+                _canvasPanel.Capture = true;
+                EraseUserStrokesNear(vpt);
+                return;
+            }
+
+            // Allow drawing whenever Chalk Pen is ON (default ON!)
+            if (!_chalkPenEnabled) return;
+
+            _activeStrokeAnchor = vpt;
             _activeUserStroke = new UserChalkStroke { ColorName = _userChalkColor };
             _activeUserStroke.VirtualPoints.Add(vpt);
             _canvasPanel.Capture = true;
@@ -2645,9 +2925,27 @@ namespace FreefallWindows
 
         private void OnCanvasMouseMove(object sender, MouseEventArgs e)
         {
-            if (_activeUserStroke == null) return;
             RectangleF vp = ComputeVirtualViewport(_canvasPanel.ClientRectangle);
             PointF vpt = CanvasToVirtual(e.Location, vp);
+
+            if (_isErasingDrag && _eraserEnabled)
+            {
+                EraseUserStrokesNear(vpt);
+                return;
+            }
+
+            if (_activeUserStroke == null) return;
+            bool shiftHeld = (Control.ModifierKeys & Keys.Shift) == Keys.Shift;
+            if (shiftHeld)
+            {
+                // Snap cleanly to a straight line from stroke anchor to current pointer!
+                _activeUserStroke.VirtualPoints.Clear();
+                _activeUserStroke.VirtualPoints.Add(_activeStrokeAnchor);
+                _activeUserStroke.VirtualPoints.Add(vpt);
+                _canvasPanel.Invalidate();
+                return;
+            }
+
             PointF last = _activeUserStroke.VirtualPoints[_activeUserStroke.VirtualPoints.Count - 1];
             float dx = vpt.X - last.X;
             float dy = vpt.Y - last.Y;
@@ -2660,6 +2958,12 @@ namespace FreefallWindows
 
         private void OnCanvasMouseUp(object sender, MouseEventArgs e)
         {
+            if (_isErasingDrag)
+            {
+                _isErasingDrag = false;
+                _canvasPanel.Capture = false;
+                return;
+            }
             if (_activeUserStroke == null) return;
             _canvasPanel.Capture = false;
             if (_activeUserStroke.VirtualPoints.Count == 1)
@@ -2669,6 +2973,12 @@ namespace FreefallWindows
                 _activeUserStroke.VirtualPoints.Add(new PointF(Math.Min(VirtualWidth, p.X + 3f), p.Y + 1f));
             }
             _userStrokes.Add(_activeUserStroke);
+            _userUndoStack.Push(new UserBoardEdit
+            {
+                IsErase = false,
+                Index = _userStrokes.Count - 1,
+                Stroke = _activeUserStroke
+            });
             _activeUserStroke = null;
             UpdateStepControls();
             _canvasPanel.Invalidate();
@@ -2696,6 +3006,91 @@ namespace FreefallWindows
             var bmp = new Bitmap(Math.Max(1, Width), Math.Max(1, Height), PixelFormat.Format32bppArgb);
             DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
             return bmp;
+        }
+
+        public string BuildMarkdownNotes()
+        {
+            var sb = new StringBuilder();
+            string title = string.IsNullOrWhiteSpace(_lessonTitle) ? "Updraft Board Notes" : _lessonTitle.Trim();
+            sb.AppendLine("# " + title);
+            sb.AppendLine();
+
+            int stepNum = 0;
+            for (int i = 0; i < _steps.Count; i++)
+            {
+                BoardStep st = _steps[i];
+                if (st == null) continue;
+                string narr = (st.Narration ?? "").Trim();
+                bool hasStrokes = st.Strokes != null && st.Strokes.Count > 0;
+                if (string.IsNullOrEmpty(narr) && !hasStrokes && string.IsNullOrWhiteSpace(st.ClarificationTitle))
+                {
+                    continue;
+                }
+
+                if (st.IsClarification)
+                {
+                    int parentNum = st.ParentLessonStepNumber > 0 ? st.ParentLessonStepNumber : Math.Max(1, stepNum);
+                    string clarTitle = (st.ClarificationTitle ?? "").Trim();
+                    sb.Append("### Clarification (Step " + parentNum.ToString(CultureInfo.InvariantCulture) + ")");
+                    if (!string.IsNullOrEmpty(clarTitle))
+                    {
+                        sb.Append(": " + clarTitle);
+                    }
+                    sb.AppendLine();
+                }
+                else
+                {
+                    stepNum++;
+                    sb.AppendLine("## Step " + stepNum.ToString(CultureInfo.InvariantCulture));
+                }
+
+                if (!string.IsNullOrEmpty(narr))
+                {
+                    sb.AppendLine(narr);
+                }
+
+                if (hasStrokes)
+                {
+                    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    bool wroteBoardItems = false;
+                    for (int k = 0; k < st.Strokes.Count; k++)
+                    {
+                        WhiteboardCommand cmd = st.Strokes[k] != null ? st.Strokes[k].Cmd : null;
+                        if (cmd == null) continue;
+                        string rawText = (cmd.Text ?? "").Trim();
+                        if (string.IsNullOrEmpty(rawText)) continue;
+                        string cleanLine = rawText.Replace("\r\n", " / ").Replace("\n", " / ").Replace("\r", " / ").Trim();
+                        if (string.IsNullOrEmpty(cleanLine) || !seen.Add(cleanLine)) continue;
+                        if (!wroteBoardItems && !string.IsNullOrEmpty(narr))
+                        {
+                            sb.AppendLine();
+                        }
+                        sb.AppendLine("- " + cleanLine);
+                        wroteBoardItems = true;
+                    }
+                }
+                sb.AppendLine();
+            }
+
+            return sb.ToString().TrimEnd() + Environment.NewLine;
+        }
+
+        private void CopyNotesToClipboard()
+        {
+            try
+            {
+                string md = BuildMarkdownNotes();
+                if (!string.IsNullOrWhiteSpace(md))
+                {
+                    Clipboard.SetText(md);
+                    _copyNotesBtn.Text = "Copied!";
+                    _copyNotesBtn.TextColor = ResolveChalkColor("green", _darkBoard);
+                    _copyNotesBtn.Invalidate();
+                    _copiedNotesTimer.Stop();
+                    _copiedNotesTimer.Start();
+                }
+            }
+            catch { }
         }
 
         private void CopyCanvasToClipboard()
@@ -2773,6 +3168,12 @@ namespace FreefallWindows
             _titleLabel.BackColor = chrome;
             _titleLabel.ForeColor = ink;
 
+            Color speedTint = Math.Abs(_drawSpeed - 1.0) > 0.05 ? Color.FromArgb(_darkBoard ? 36 : 24, cyan) : pillFill;
+            Color speedTxt = Math.Abs(_drawSpeed - 1.0) > 0.05 ? cyan : ink;
+            Color speedBorder = Math.Abs(_drawSpeed - 1.0) > 0.05 ? cyan : border;
+            StylePill(_speedBtn, speedTint, speedTxt, speedBorder);
+            _speedBtn.Text = FormatDrawSpeedLabel(_drawSpeed);
+
             StylePill(_aiSeeBtn, _visibleToAi ? Color.FromArgb(_darkBoard ? 36 : 26, green) : pillFill, _visibleToAi ? green : ink2, _visibleToAi ? green : border);
             _aiSeeBtn.Text = _visibleToAi ? "AI Sees" : "AI Off";
 
@@ -2821,8 +3222,11 @@ namespace FreefallWindows
 
             Color activeChalk = ResolveChalkColor(_userChalkColor, _darkBoard);
             StylePill(_chalkBtn, _chalkPenEnabled ? Color.FromArgb(_darkBoard ? 42 : 26, activeChalk) : pillFill, _chalkPenEnabled ? activeChalk : ink2, _chalkPenEnabled ? activeChalk : border);
+            Color pink = ResolveChalkColor("pink", _darkBoard);
+            StylePill(_eraserBtn, _eraserEnabled ? Color.FromArgb(_darkBoard ? 44 : 26, pink) : pillFill, _eraserEnabled ? pink : ink2, _eraserEnabled ? pink : border);
             StylePill(_undoBtn, pillFill, ink2, border);
             StylePill(_clearMineBtn, pillFill, ink2, border);
+            StylePill(_copyNotesBtn, Color.FromArgb(_darkBoard ? 34 : 22, cyan), _darkBoard ? cyan : Color.FromArgb(255, 0x03, 0x69, 0xA1), Color.FromArgb(120, cyan));
             StylePill(_copyPngBtn, Color.FromArgb(_darkBoard ? 34 : 22, orange), orange, Color.FromArgb(120, orange));
 
             RefreshSwatchSelection();
@@ -2868,6 +3272,29 @@ namespace FreefallWindows
                 using (var br = new SolidBrush(cyan))
                 {
                     e.Graphics.FillRectangle(br, 0, 1, 3, _narrationPanel.Height - 1);
+                }
+            }
+            if (_isSpeaking && _narrationStepTag != null)
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                double pulse = 0.5 + 0.5 * Math.Sin(_speakPulsePhase);
+                Color sky = ResolveChalkColor("cyan", _darkBoard);
+                Color canopy = ResolveChalkColor("orange", _darkBoard);
+                int r = (int)Math.Round(sky.R + (canopy.R - sky.R) * (pulse * 0.45));
+                int g = (int)Math.Round(sky.G + (canopy.G - sky.G) * (pulse * 0.45));
+                int b = (int)Math.Round(sky.B + (canopy.B - sky.B) * (pulse * 0.45));
+                Color dotCol = Color.FromArgb(255, r, g, b);
+                float cx = _narrationStepTag.Right + 10f;
+                float cy = _narrationStepTag.Top + (_narrationStepTag.Height * 0.5f);
+                float haloR = (float)(4.6 + pulse * 2.2);
+                int haloA = (int)Math.Round(55 + pulse * 55);
+                using (var haloBr = new SolidBrush(Color.FromArgb(haloA, dotCol)))
+                {
+                    e.Graphics.FillEllipse(haloBr, cx - haloR, cy - haloR, haloR * 2f, haloR * 2f);
+                }
+                using (var coreBr = new SolidBrush(dotCol))
+                {
+                    e.Graphics.FillEllipse(coreBr, cx - 3.0f, cy - 3.0f, 6.0f, 6.0f);
                 }
             }
         }
@@ -2946,9 +3373,11 @@ namespace FreefallWindows
             _themeBtn.Location = new Point(rightX - _themeBtn.Width, 7);
             rightX = _themeBtn.Left - 6;
             _aiSeeBtn.Location = new Point(rightX - _aiSeeBtn.Width, 7);
+            rightX = _aiSeeBtn.Left - 6;
+            _speedBtn.Location = new Point(rightX - _speedBtn.Width, 7);
             int titleLeft = Math.Max(116, _badgeLabel.Right + 10);
             _titleLabel.Location = new Point(titleLeft, 9);
-            _titleLabel.Size = new Size(Math.Max(80, _aiSeeBtn.Left - titleLeft - 10), 20);
+            _titleLabel.Size = new Size(Math.Max(80, _speedBtn.Left - titleLeft - 10), 20);
 
             int clarifyH = _clarifyBarVisible ? ClarifyBarHeight : 0;
             int canvasTop = HeaderHeight + 1;
@@ -2987,30 +3416,38 @@ namespace FreefallWindows
             _stepCountLabel.Location = new Point(lx, ty); lx = _stepCountLabel.Right + 4;
             _replayBtn.Location = new Point(lx, ty); lx = _replayBtn.Right + 4;
             _nextBtn.Location = new Point(lx, ty); lx = _nextBtn.Right + 4;
-            _allBtn.Location = new Point(lx, ty); lx = _allBtn.Right + 6;
-            _clarifyBtn.Location = new Point(lx, ty); lx = _clarifyBtn.Right + 8;
+            _allBtn.Location = new Point(lx, ty); lx = _allBtn.Right + 4;
+            _clarifyBtn.Location = new Point(lx, ty); lx = _clarifyBtn.Right + 6;
 
             int rx = _toolbarPanel.Width - 10;
-            _copyPngBtn.Location = new Point(rx - _copyPngBtn.Width, ty); rx = _copyPngBtn.Left - 6;
+            _copyPngBtn.Location = new Point(rx - _copyPngBtn.Width, ty); rx = _copyPngBtn.Left - 4;
+            _copyNotesBtn.Location = new Point(rx - _copyNotesBtn.Width, ty); rx = _copyNotesBtn.Left - 4;
             _clearMineBtn.Location = new Point(rx - _clearMineBtn.Width, ty); rx = _clearMineBtn.Left - 4;
-            _undoBtn.Location = new Point(rx - _undoBtn.Width, ty); rx = _undoBtn.Left - 8;
+            _undoBtn.Location = new Point(rx - _undoBtn.Width, ty); rx = _undoBtn.Left - 6;
 
-            // Place chalk pen toggle + swatches cleanly in remaining middle band
+            // Place chalk pen + eraser + swatches cleanly in remaining middle band (never overlapping)
             int middleAvail = rx - lx;
-            bool showSwatches = middleAvail >= (_chalkBtn.Width + 5 * 22 + 8);
             bool showChalk = middleAvail >= (_chalkBtn.Width + 4);
+            bool showEraser = middleAvail >= (_chalkBtn.Width + 4 + _eraserBtn.Width + 4);
+            bool showSwatches = middleAvail >= (_chalkBtn.Width + 4 + _eraserBtn.Width + 6 + 5 * 20);
             _chalkBtn.Visible = showChalk;
             if (showChalk)
             {
                 _chalkBtn.Location = new Point(lx, ty);
-                lx = _chalkBtn.Right + 6;
+                lx = _chalkBtn.Right + 4;
+            }
+            _eraserBtn.Visible = showEraser;
+            if (showEraser)
+            {
+                _eraserBtn.Location = new Point(lx, ty);
+                lx = _eraserBtn.Right + 5;
             }
             for (int i = 0; i < _swatches.Count; i++)
             {
                 _swatches[i].Visible = showSwatches;
                 if (showSwatches)
                 {
-                    _swatches[i].Location = new Point(lx + i * 22, ty + 3);
+                    _swatches[i].Location = new Point(lx + i * 20, ty + 3);
                 }
             }
         }
@@ -3094,7 +3531,7 @@ namespace FreefallWindows
 
             _backBtn.Enabled = (cur > 0);
             UpdateNextButtonStyle();
-            _undoBtn.Enabled = (_userStrokes.Count > 0);
+            _undoBtn.Enabled = (_userUndoStack.Count > 0 || _userStrokes.Count > 0);
             _clearMineBtn.Enabled = (_userStrokes.Count > 0);
 
             string narr = curStep != null ? (curStep.Narration ?? "").Trim() : "";
@@ -3260,11 +3697,16 @@ namespace FreefallWindows
             if (Visible)
             {
                 ClampToWorkingArea();
+                if (_isSpeaking && !_speakPulseTimer.Enabled)
+                {
+                    _speakPulseTimer.Start();
+                }
             }
             else
             {
                 _animTimer.Stop();
                 _micPulseTimer.Stop();
+                _speakPulseTimer.Stop();
                 _clarifyMicRecording = false;
             }
             RefreshCachedStepContext();
@@ -3316,7 +3758,9 @@ namespace FreefallWindows
             {
                 try { _animTimer.Stop(); _animTimer.Dispose(); } catch { }
                 try { _copiedTimer.Stop(); _copiedTimer.Dispose(); } catch { }
+                try { _copiedNotesTimer.Stop(); _copiedNotesTimer.Dispose(); } catch { }
                 try { _micPulseTimer.Stop(); _micPulseTimer.Dispose(); } catch { }
+                try { _speakPulseTimer.Stop(); _speakPulseTimer.Dispose(); } catch { }
                 try { _toolTip.Dispose(); } catch { }
             }
             base.Dispose(disposing);

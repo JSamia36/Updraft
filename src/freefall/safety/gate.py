@@ -84,11 +84,16 @@ SAFE_COMBOS = [
     {"control", "shift", "tab"},
 ]
 WINDOWS_SAFE_COMBOS = [
-    {"control", key} for key in ("l", "t", "f", "c", "v", "a", "z", "r", "tab", "=", "+", "-")
+    {"control", key} for key in ("l", "t", "f", "c", "v", "a", "z", "r", "tab", "=", "+", "-", "`", "/")
 ] + [
     {"shift", "tab"}, {"option", "tab"}, {"control", "shift", "tab"}, {"control", "shift", "t"},
     {"control", "shift", "v"}, {"control", "shift", "c"}, {"control", "shift", "i"},
-    {"control", "shift", "j"}, {"f12"},
+    {"control", "shift", "j"}, {"control", "shift", "r"}, {"control", "shift", "p"},
+    {"shift", "option", "f"}, {"f12"},
+    # Safe Windows window-management, virtual desktop, clipboard history, and snipping combos:
+    {"cmd", "left"}, {"cmd", "right"}, {"cmd", "up"}, {"cmd", "down"},
+    {"cmd", "d"}, {"cmd", "tab"}, {"cmd", "v"}, {"cmd", "shift", "s"},
+    {"control", "cmd", "right"}, {"control", "cmd", "left"},
 ]
 CHECK_VERBS = {"click", "double", "drag", "type", "press", "el_press", "el_type", "open"}
 # Element commands are gated like the pixel commands they replace: `press #N`

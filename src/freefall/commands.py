@@ -23,6 +23,7 @@ One command per line; a line is executed as soon as its newline arrives.
     wb_ellipse X Y RX RY [color] ["label"] | wb_box X Y W H [color] ["label"]
     wb_arrow X1 Y1 X2 Y2 [color] [curved|straight] ["label"]
     wb_line X1 Y1 X2 Y2 [color] | wb_plot "x1,y1;x2,y2;..." [color] ["label"]
+    wb_graph X Y W H "expr" XMIN XMAX [color] ["label"]
                                                     (blackboard 1000x600 canvas)
 
 Coordinates are screenshot pixels. Element lines are valid only when the
@@ -43,6 +44,7 @@ from .act.keys import MODIFIERS, normalize_key, parse_combo
 INK_VERBS = {"circle", "arrow", "highlight", "clear"}
 WB_VERBS = {
     "wb_open", "wb_clarify", "wb_clear", "wb_text", "wb_ellipse", "wb_box", "wb_arrow", "wb_line", "wb_plot",
+    "wb_graph",
 }
 WB_WIDTH = 1000
 WB_HEIGHT = 600
@@ -203,8 +205,10 @@ def _unterminated_quote(text: str) -> bool:
 
 def _clean(line: str) -> str:
     s = line.translate(_SMART).strip()
+    had_backtick = s.startswith("`")
     s = _PREFIX.sub("", s, count=1)
-    s = s.rstrip("`").strip()
+    if had_backtick or not s.endswith("+`"):
+        s = s.rstrip("`").strip()
     # click(10, 20) / click 10,20 -> click 10 20
     s = re.sub(r"^([A-Za-z_]+)\((.*)\)\s*;?$", r"\1 \2", s)
     return s
@@ -541,6 +545,67 @@ def _wb_line(verb: str, rest: str, raw: str, index: int) -> Parsed:
             c = val.lower()
         return make({"x1": v[0], "y1": v[1], "x2": v[2], "y2": v[3], "color": c}, color=c)
 
+    if verb == "wb_graph":
+        if len(tokens) < 7 or any(tokens[i][1] for i in range(4)):
+            return bad('wb_graph needs X Y W H "expr" XMIN XMAX [color] ["label"]')
+        box = _nums([tokens[i][0] for i in range(4)], 4)
+        if box is None:
+            return bad('wb_graph needs X Y W H "expr" XMIN XMAX [color] ["label"]')
+        if not _wb_in_bounds(box[0], box[1]):
+            return bad(f"wb_graph origin {box[0]},{box[1]} outside {WB_WIDTH}x{WB_HEIGHT} blackboard")
+        if not (0 < box[2] <= WB_WIDTH and 0 < box[3] <= WB_HEIGHT):
+            return bad(f"wb_graph needs positive dimensions within {WB_WIDTH}x{WB_HEIGHT}")
+        if not tokens[4][1]:
+            return bad('wb_graph needs quoted expression: wb_graph X Y W H "expr" XMIN XMAX [color] ["label"]')
+        expr = tokens[4][0].strip()
+        if not expr or not _wb_printable(expr):
+            return bad("wb_graph needs a printable math expression")
+        if tokens[5][1] or tokens[6][1]:
+            return bad("wb_graph XMIN and XMAX must be numbers")
+        if not (re.fullmatch(_NUM, tokens[5][0]) and re.fullmatch(_NUM, tokens[6][0])):
+            return bad("wb_graph XMIN and XMAX must be numbers")
+        xmin, xmax = float(tokens[5][0]), float(tokens[6][0])
+        if not (-(1e9) <= xmin < xmax <= 1e9):
+            return bad("wb_graph requires finite XMIN < XMAX")
+        from .brain.math_graph import MathExprError, validate_math_expr
+
+        try:
+            validate_math_expr(expr)
+        except MathExprError as exc:
+            return bad(f"invalid wb_graph expression: {exc}")
+        tail_color: str | None = None
+        tail_label: str | None = None
+        for val, quoted in tokens[7:]:
+            if quoted:
+                if tail_label is not None:
+                    return bad("wb_graph accepts at most one quoted label")
+                cleaned = " ".join(val.split())
+                if len(cleaned) > WB_MAX_LABEL_CHARS or not _wb_printable(cleaned):
+                    return bad(f"wb_graph label must be printable and at most {WB_MAX_LABEL_CHARS} chars")
+                tail_label = cleaned
+            else:
+                low = val.lower()
+                if low in WB_COLORS and tail_color is None:
+                    tail_color = low
+                else:
+                    return bad(f"unknown wb_graph option {val!r}")
+        c = tail_color or "cyan"
+        lbl = tail_label or ""
+        return make(
+            {
+                "x": box[0],
+                "y": box[1],
+                "w": box[2],
+                "h": box[3],
+                "expr": expr,
+                "xmin": xmin,
+                "xmax": xmax,
+                "color": c,
+                "text": lbl,
+            },
+            color=c,
+        )
+
     # wb_plot "x1,y1;x2,y2;..." [color] ["label"]
     if not tokens or not tokens[0][1]:
         return bad('wb_plot needs quoted points: wb_plot "x1,y1;x2,y2;..." [color] ["label"]')
@@ -625,6 +690,18 @@ def wb_wire_args(cmd: Command) -> dict[str, Any]:
         return {
             "points": [[int(p[0]), int(p[1])] for p in raw_pts],
             "color": str(a.get("color") or cmd.color or "white"),
+            "text": str(a.get("text", "")),
+        }
+    if cmd.verb == "wb_graph":
+        return {
+            "x": int(a["x"]),
+            "y": int(a["y"]),
+            "w": int(a["w"]),
+            "h": int(a["h"]),
+            "expr": str(a["expr"]),
+            "xmin": float(a["xmin"]),
+            "xmax": float(a["xmax"]),
+            "color": str(a.get("color") or cmd.color or "cyan"),
             "text": str(a.get("text", "")),
         }
     return dict(a)
@@ -896,6 +973,15 @@ def format_command(cmd: Command) -> str:
         pts = ";".join(f"{p[0]},{p[1]}" for p in a["points"])
         lbl = f" {quote(a['text'])}" if a.get("text") else ""
         return f"wb_plot {quote(pts)} {a['color']}{lbl}"
+    if cmd.verb == "wb_graph":
+        def _fmt_bound(v: float) -> str:
+            return str(int(v)) if float(v).is_integer() else f"{float(v):g}"
+
+        lbl = f" {quote(a['text'])}" if a.get("text") else ""
+        return (
+            f"wb_graph {a['x']} {a['y']} {a['w']} {a['h']} {quote(a['expr'])} "
+            f"{_fmt_bound(a['xmin'])} {_fmt_bound(a['xmax'])} {a['color']}{lbl}"
+        )
     return cmd.raw
 
 

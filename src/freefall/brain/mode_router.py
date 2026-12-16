@@ -80,6 +80,9 @@ _WHITEBOARD_TUTOR = re.compile(
     r"|^(?:open|pull\s+up|bring\s+up|show|start|use|launch)\s+(?:a\s+|the\s+|your\s+)?(?:white\s*board|black\s*board|chalk\s*board)\b"
     r"|^(?:draw|sketch|diagram|illustrate|plot|graph|solve|work\s+(?:out|through)|break\s+down)\b"
     r"[^.?!]*\b(?:white\s*board|black\s*board|chalk\s*board|step[\s-]+by[\s-]+step|visually|diagram)\b"
+    r"|\b(?:quiz|test)\s+me\b"
+    r"|\bpractice\s+(?:problems?|questions?|quiz|exercises?)\b"
+    r"|^(?:graph|plot)\s+(?!.*\bexcel\b)(?:(?:the\s+(?:function|equation|curve|parabola|line|wave)\s+)?(?:(?:y|f\s*\(\s*x\s*\))\s*=|[0-9a-zA-Z(\-][^?!]*))"
     r")",
     re.I,
 )

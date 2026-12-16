@@ -40,9 +40,11 @@ namespace FreefallWindows
         public string Speed = "normal"; // "careful" | "normal" | "fast"
         public int CountdownSec = 5;
         public string PointerTolerance = "standard"; // "sensitive" | "standard" | "assistive"
-        public string VoiceEngine = "windows"; // "windows" | "openai" | "elevenlabs"
+        public string VoiceEngine = "neural"; // "neural" | "windows" | "openai" | "elevenlabs"
         public string VoiceName = "";
         public int VoiceRate = 1; // -10..10
+        public string NeuralVoiceId = NeuralTts.DefaultVoiceId;
+        public double BoardDrawSpeed = 1.0; // 0.7 (Slow) | 1.0 (Normal) | 1.45 (Fast)
         public string ElevenLabsVoiceId = "21m00Tcm4TlvDq8ikWAM";
         public string ElevenLabsVoiceName = "Rachel";
         public string ElevenLabsModelId = "eleven_flash_v2_5";
@@ -53,7 +55,7 @@ namespace FreefallWindows
         public string TtsProvider
         {
             get { return VoiceEngine; }
-            set { VoiceEngine = value ?? "windows"; }
+            set { VoiceEngine = value ?? "neural"; }
         }
         public string BrainUrl = "";
         public bool AutoStartBrain = true;
@@ -163,6 +165,8 @@ namespace FreefallWindows
                         s.VoiceEngine = NormalizeVoiceEngine(rawVoiceEngine);
                         s.VoiceName = ReadString(raw, "VoiceName", s.VoiceName);
                         s.VoiceRate = Math.Max(-10, Math.Min(10, ReadInt(raw, "VoiceRate", s.VoiceRate)));
+                        s.NeuralVoiceId = NeuralTts.NormalizeVoiceId(ReadString(raw, "NeuralVoiceId", s.NeuralVoiceId));
+                        s.BoardDrawSpeed = NormalizeBoardDrawSpeed(ReadDouble(raw, "BoardDrawSpeed", s.BoardDrawSpeed));
                         string elVoiceId = ReadString(raw, "ElevenLabsVoiceId", s.ElevenLabsVoiceId);
                         s.ElevenLabsVoiceId = string.IsNullOrWhiteSpace(elVoiceId) ? "21m00Tcm4TlvDq8ikWAM" : elVoiceId.Trim();
                         string elVoiceName = ReadString(raw, "ElevenLabsVoiceName", s.ElevenLabsVoiceName);
@@ -243,6 +247,8 @@ namespace FreefallWindows
                 { "TtsProvider", NormalizeVoiceEngine(s.VoiceEngine) },
                 { "VoiceName", s.VoiceName ?? "" },
                 { "VoiceRate", Math.Max(-10, Math.Min(10, s.VoiceRate)) },
+                { "NeuralVoiceId", NeuralTts.NormalizeVoiceId(s.NeuralVoiceId) },
+                { "BoardDrawSpeed", NormalizeBoardDrawSpeed(s.BoardDrawSpeed) },
                 { "ElevenLabsVoiceId", string.IsNullOrWhiteSpace(s.ElevenLabsVoiceId) ? "21m00Tcm4TlvDq8ikWAM" : s.ElevenLabsVoiceId.Trim() },
                 { "ElevenLabsVoiceName", string.IsNullOrWhiteSpace(s.ElevenLabsVoiceName) ? "Rachel" : s.ElevenLabsVoiceName.Trim() },
                 { "ElevenLabsModelId", string.IsNullOrWhiteSpace(s.ElevenLabsModelId) ? "eleven_flash_v2_5" : s.ElevenLabsModelId.Trim() },
@@ -297,8 +303,26 @@ namespace FreefallWindows
         private static string NormalizeVoiceEngine(string engine)
         {
             string e = (engine ?? "").Trim().ToLowerInvariant();
-            if (e == "openai" || e == "elevenlabs") return e;
-            return "windows";
+            if (e == "neural" || e == "windows" || e == "openai" || e == "elevenlabs") return e;
+            return "neural";
+        }
+
+        public static double NormalizeBoardDrawSpeed(double speed)
+        {
+            if (double.IsNaN(speed) || double.IsInfinity(speed) || speed <= 0.0) return 1.0;
+            if (speed <= 0.85) return 0.7;
+            if (speed >= 1.25) return 1.45;
+            return 1.0;
+        }
+
+        private static double ReadDouble(Dictionary<string, object> d, string key, double fallback)
+        {
+            object v;
+            if (d.TryGetValue(key, out v) && v != null)
+            {
+                try { return Convert.ToDouble(v, CultureInfo.InvariantCulture); } catch { }
+            }
+            return fallback;
         }
 
         private static string NormalizeWakeWord(string wakeWord)

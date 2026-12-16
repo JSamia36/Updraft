@@ -354,7 +354,7 @@ namespace FreefallWindows
                 using (var br = new SolidBrush(_statusDotColor))
                     e.Graphics.FillEllipse(br, 1f, 1f, 6f, 6f);
             };
-            _statusDotPanel.MouseDown += DragWindowMouseDown;
+            _statusDotPanel.MouseDown += OnStatusHeaderMouseDown;
 
             _statusLabel = new Label
             {
@@ -365,7 +365,7 @@ namespace FreefallWindows
                 UseMnemonic = false,
                 Location = new Point(204, 12)
             };
-            _statusLabel.MouseDown += DragWindowMouseDown;
+            _statusLabel.MouseDown += OnStatusHeaderMouseDown;
 
             _quickActionsBtn = MakeQuietHeaderIconBtn(FreefallIconGlyph.Bolt, PopoverWidth - 114, "Quick Workflow Actions (Ctrl+K)");
             _quickActionsBtn.Click += delegate { OpenQuickActionsMenu(); };
@@ -1261,9 +1261,11 @@ namespace FreefallWindows
             _explainCard.ReplayRequested += OnGuideReplayClicked;
             _explainCard.DismissRequested += AcknowledgeAndDismissGuide;
             _explainCard.ClarifyRequested += OnExplainCardClarifyRequested;
+            _explainCard.FixRequested += OnExplainCardFixRequested;
             _walkthrough.Dismissed += delegate { SafeUi(OnWalkthroughDismissed); };
 
             _whiteboard.StepActivated += OnWhiteboardStepActivated;
+            _whiteboard.DrawSpeedChanged += OnWhiteboardDrawSpeedChanged;
             _whiteboard.ClarifySubmitted += OnWhiteboardClarifySubmitted;
             _whiteboard.ClarifyMicDown += OnWhiteboardClarifyMicDown;
             _whiteboard.ClarifyMicUp += OnWhiteboardClarifyMicUp;
@@ -1496,7 +1498,11 @@ namespace FreefallWindows
             _hooks.Tolerance = _settings.PointerTolerance ?? "standard";
 
             _voice.TtsEnabled = _settings.TtsEnabled;
-            _voice.EngineMode = _settings.VoiceEngine ?? "windows";
+            _voice.EngineMode = _settings.VoiceEngine ?? "neural";
+            _voice.BrainPort = (_brain != null && _brain.Port > 0)
+                ? _brain.Port
+                : (_settings.PreferredPort > 0 ? _settings.PreferredPort : NeuralTts.DefaultPort);
+            _voice.NeuralVoiceId = NeuralTts.NormalizeVoiceId(_settings.NeuralVoiceId);
             _voice.VoiceName = _settings.VoiceName ?? "";
             _voice.VoiceRate = _settings.VoiceRate;
             string openAiKey;
@@ -1506,6 +1512,10 @@ namespace FreefallWindows
             _voice.ElevenLabsVoiceId = ElevenLabsTts.NormalizeVoiceId(_settings.ElevenLabsVoiceId);
             _voice.ElevenLabsModelId = ElevenLabsTts.NormalizeModelId(_settings.ElevenLabsModelId);
             _sounds.Enabled = _settings.SoundCuesEnabled;
+            if (_whiteboard != null && !_whiteboard.IsDisposed)
+            {
+                _whiteboard.SetDrawSpeed(_settings.BoardDrawSpeed, notify: false);
+            }
 
             _handsFree.Sensitivity = Math.Max(1, Math.Min(10, _settings.VadSensitivity));
             _macros = MacroStore.Load();
@@ -2157,6 +2167,42 @@ namespace FreefallWindows
             await SubmitPromptTextAsync(question.Trim(), null, allowMacroExpand: false, isBoardClarify: false, isGuideClarify: true);
         }
 
+        private async void OnExplainCardFixRequested()
+        {
+            if (IsDisposed || _cleanedUp) return;
+            if (_explainCard != null && !_explainCard.IsDisposed)
+            {
+                _explainCard.Hide();
+            }
+            bool ok = await EnsureModeAsync("drive");
+            if (!ok) return;
+            await SubmitPromptTextAsync("Go ahead and apply the fix you just found", null, allowMacroExpand: false);
+        }
+
+        private void OnWhiteboardDrawSpeedChanged(double speed)
+        {
+            _settings.BoardDrawSpeed = SecureConfig.NormalizeBoardDrawSpeed(speed);
+            try { SecureConfig.SaveSettings(_settings); } catch { }
+        }
+
+        internal static bool ShouldOfferFixAction(string answerText)
+        {
+            if (string.IsNullOrWhiteSpace(answerText)) return false;
+            string low = answerText.ToLowerInvariant();
+            string[] cues = new[]
+            {
+                "bug", "issue", "error", "css", "overflow", "flex", "fix", "broken",
+                "missing", "syntax", "exception", "crash", "misaligned", "clipped",
+                "typo", "invalid", "failed", ".css", ".js", ".ts", ".py", ".cs", ".html",
+                "style", "layout", "line ", "change ", "replace ", "add `"
+            };
+            for (int i = 0; i < cues.Length; i++)
+            {
+                if (low.IndexOf(cues[i], StringComparison.Ordinal) >= 0) return true;
+            }
+            return false;
+        }
+
         private void OnWhiteboardStepActivated(int stepIndex, string narration)
         {
             SafeUi(() =>
@@ -2498,6 +2544,11 @@ namespace FreefallWindows
                     UpdateBrainStatus("Error");
                     return;
                 }
+                if (_brain.Port > 0)
+                {
+                    _voice.BrainPort = _brain.Port;
+                }
+                _voice.NeuralVoiceId = NeuralTts.NormalizeVoiceId(_settings.NeuralVoiceId);
                 UpdateBrainStatus("Connecting...");
                 _client.VoiceMacros = _macros;
                 await _client.ConnectAsync(
@@ -4214,16 +4265,20 @@ namespace FreefallWindows
         {
             bool sup = speaking || _livePlayer.IsPlaying;
             _handsFree.Suppressed = sup;
+            SafeUi(() =>
+            {
+                if (_whiteboard != null && !_whiteboard.IsDisposed)
+                {
+                    _whiteboard.SetSpeaking(speaking);
+                }
+                if (!sup && _turnCompletedAwaitingFollowUp)
+                {
+                    ScheduleFollowUpArmCheck(250);
+                }
+            });
             if (!sup)
             {
                 _handsFree.SuppressForMs(350);
-                SafeUi(() =>
-                {
-                    if (_turnCompletedAwaitingFollowUp)
-                    {
-                        ScheduleFollowUpArmCheck(250);
-                    }
-                });
             }
         }
 
@@ -5120,7 +5175,7 @@ namespace FreefallWindows
                     }
                     else
                     {
-                        _explainCard.ShowAnswer(trimmedSay, Location);
+                        _explainCard.ShowAnswer(trimmedSay, Location, ShouldOfferFixAction(trimmedSay));
                     }
                     _sounds.PlayStep();
                     _voice.Speak(trimmedSay, interrupt: true);
@@ -5389,11 +5444,12 @@ namespace FreefallWindows
 
             bool boardActive = (_whiteboard != null && !_whiteboard.IsDisposed && (_whiteboardSessionActive || _whiteboard.IsSessionActive));
             bool showAnswerCard = _taskWasEscalated || (wasSilentBefore && summary.Length >= 28);
+            bool offerFix = ShouldOfferFixAction(summary);
             if (showAnswerCard && !boardActive)
             {
                 _overlay.Buddy.DismissTranscriptBubble();
                 _overlay.Buddy.ClearBubble();
-                _explainCard.ShowAnswer(summary, Location);
+                _explainCard.ShowAnswer(summary, Location, offerFix);
             }
             else if (!alreadySpoken && !_walkthrough.IsActive && !boardActive)
             {
@@ -5401,7 +5457,7 @@ namespace FreefallWindows
                 {
                     _overlay.Buddy.DismissTranscriptBubble();
                     _overlay.Buddy.ClearBubble();
-                    _explainCard.ShowAnswer(summary, Location);
+                    _explainCard.ShowAnswer(summary, Location, offerFix);
                 }
                 else
                 {
@@ -5918,6 +5974,25 @@ namespace FreefallWindows
             Relayout(positionOnScreen: false);
         }
 
+        private bool IsBrainStatusReconnectable()
+        {
+            string s = (_currentBrainLabel ?? "").Trim();
+            return string.Equals(s, "Offline", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(s, "Error", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(s, "Disconnected", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private async void OnStatusHeaderMouseDown(object sender, MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left && IsBrainStatusReconnectable())
+            {
+                AddStatusNote("Reconnecting local brain...");
+                await StartBrainAndConnectAsync();
+                return;
+            }
+            DragWindowMouseDown(sender, e);
+        }
+
         private void UpdateBrainStatus(string status)
         {
             SafeUi(() =>
@@ -5934,6 +6009,14 @@ namespace FreefallWindows
                 else if (display.Contains("Wait") || display.Contains("Pause") || display.Contains("Start") || display.Contains("Connect") || display.Contains("Consent"))
                     _statusDotColor = FreefallTheme.Hold;
                 else _statusDotColor = FreefallTheme.Cutaway;
+
+                bool canReconnect = IsBrainStatusReconnectable();
+                _statusLabel.Cursor = canReconnect ? Cursors.Hand : Cursors.Default;
+                _statusDotPanel.Cursor = canReconnect ? Cursors.Hand : Cursors.Default;
+                _statusLabel.ForeColor = canReconnect ? FreefallTheme.Cutaway : FreefallTheme.Ink2;
+                string tip = canReconnect ? "Click to reconnect local brain" : "Updraft local brain status";
+                _toolTip.SetToolTip(_statusLabel, tip);
+                _toolTip.SetToolTip(_statusDotPanel, tip);
 
                 _statusDotPanel.Invalidate();
                 if (string.Equals(status, "Listening", StringComparison.OrdinalIgnoreCase))

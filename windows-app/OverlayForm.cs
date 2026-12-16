@@ -160,7 +160,8 @@ namespace FreefallWindows
         Check,
         Speaker,
         Copy,
-        Clarify
+        Clarify,
+        Fix
     }
 
     /// <summary>
@@ -518,6 +519,21 @@ namespace FreefallWindows
                         g.FillEllipse(fill, x + w * 0.34f, y + h * 0.38f, 1.8f, 1.8f);
                         g.FillEllipse(fill, x + w * 0.50f, y + h * 0.38f, 1.8f, 1.8f);
                         g.FillEllipse(fill, x + w * 0.66f, y + h * 0.38f, 1.8f, 1.8f);
+                        break;
+                    }
+                    case OverlayIconKind.Fix:
+                    {
+                        // Crisp lightning bolt glyph for 1-click "Fix it"
+                        var bolt = new[]
+                        {
+                            new PointF(x + w * 0.58f, y + h * 0.08f),
+                            new PointF(x + w * 0.22f, y + h * 0.54f),
+                            new PointF(x + w * 0.48f, y + h * 0.54f),
+                            new PointF(x + w * 0.40f, y + h * 0.92f),
+                            new PointF(x + w * 0.78f, y + h * 0.44f),
+                            new PointF(x + w * 0.52f, y + h * 0.44f)
+                        };
+                        g.FillPolygon(fill, bolt);
                         break;
                     }
                 }
@@ -4816,6 +4832,7 @@ namespace FreefallWindows
         private readonly OverlayPillButton _backBtn;
         private readonly OverlayPillButton _replayBtn;
         private readonly OverlayPillButton _clarifyBtn;
+        private readonly OverlayPillButton _fixBtn;
         private readonly OverlayPillButton _primaryBtn;
         private readonly Label _hintLabel;
         private readonly Panel _clarifyPanel;
@@ -4844,9 +4861,11 @@ namespace FreefallWindows
         public event Action DismissRequested;
         public event Action ClearRequested;
         public event Action<string> ClarifyRequested;
+        public event Action FixRequested;
 
         public bool IsClarifyExpanded { get { return _clarifyExpanded; } }
         public bool IsClarifyBusy { get { return _clarifyBusy; } }
+        public bool IsFixButtonVisible { get { return _fixBtn != null && _fixBtn.Visible; } }
 
         public ExplanationCard()
         {
@@ -4967,6 +4986,18 @@ namespace FreefallWindows
             _clarifyBtn = MakeMiniButton(OverlayIconKind.Clarify, "Clarify", new Point(178, 192), 78);
             _clarifyBtn.Height = 30;
             _clarifyBtn.Click += delegate { ToggleClarifyBar(); };
+
+            _fixBtn = MakeMiniButton(OverlayIconKind.Fix, "Fix it", new Point(186, 192), 76);
+            _fixBtn.Height = 30;
+            _fixBtn.Visible = false;
+            _fixBtn.Click += delegate
+            {
+                var ev = FixRequested;
+                if (ev != null)
+                {
+                    try { ev(); } catch { }
+                }
+            };
 
             _primaryBtn = new OverlayPillButton
             {
@@ -5161,6 +5192,7 @@ namespace FreefallWindows
             Controls.Add(_backBtn);
             Controls.Add(_replayBtn);
             Controls.Add(_clarifyBtn);
+            Controls.Add(_fixBtn);
             Controls.Add(_primaryBtn);
             Controls.Add(_hintLabel);
             Controls.Add(_clarifyPanel);
@@ -5556,6 +5588,25 @@ namespace FreefallWindows
                 _clarifyBusyLabel.BackColor = FreefallTheme.Surface;
                 _clarifyBusyLabel.ForeColor = skyFore;
             }
+            if (_fixBtn != null)
+            {
+                Color canopy = FreefallTheme.Canopy;
+                Color canopyFill = FreefallTheme.IsLight
+                    ? FreefallTheme.CanopySoft
+                    : Color.FromArgb(255, 0x3A, 0x22, 0x1A);
+                Color canopyHover = FreefallTheme.IsLight
+                    ? FreefallGfx.AdjustBrightness(FreefallTheme.CanopySoft, -10)
+                    : Color.FromArgb(255, 0x4E, 0x2B, 0x1F);
+                Color canopyFore = FreefallTheme.IsLight
+                    ? FreefallTheme.CanopyDark
+                    : canopy;
+                _fixBtn.NormalBack = canopyFill;
+                _fixBtn.HoverBack = canopyHover;
+                _fixBtn.PressBack = FreefallGfx.AdjustBrightness(canopyFill, -12);
+                _fixBtn.NormalFore = canopyFore;
+                _fixBtn.BorderColor = Color.FromArgb(160, canopy);
+                _fixBtn.Invalidate();
+            }
         }
 
         protected override void OnVisibleChanged(EventArgs e)
@@ -5736,6 +5787,7 @@ namespace FreefallWindows
             _backBtn.Enabled = (snap.Index > 0);
             _replayBtn.Left = showBack ? (_backBtn.Right + 6) : 16;
             _clarifyBtn.Left = _replayBtn.Right + 6;
+            _fixBtn.Visible = false;
             _backBtn.Invalidate();
             _replayBtn.Invalidate();
             _clarifyBtn.Invalidate();
@@ -5789,19 +5841,28 @@ namespace FreefallWindows
             ShowStep(snap, anchorTopLeft);
         }
 
-        public void ShowAnswer(string text, Point? anchorTopLeft = null)
+        public void ShowAnswer(string text, Point? anchorTopLeft = null, bool showFixAction = false)
         {
             if (string.IsNullOrWhiteSpace(text)) return;
             if (InvokeRequired)
             {
-                BeginInvoke(new Action<string, Point?>(ShowAnswer), text, anchorTopLeft);
+                BeginInvoke(new Action<string, Point?, bool>(ShowAnswer), text, anchorTopLeft, showFixAction);
                 return;
             }
             ShowMessage(text.Trim(), anchorTopLeft);
             _titleLabel.Text = "UPDRAFT ANSWER";
             _titleLabel.ForeColor = FreefallTheme.Landed;
             _dotsPanel.Visible = false;
-            _hintLabel.Text = "Click Copy or Got it  \u2022  Esc dismisses";
+            _fixBtn.Visible = showFixAction;
+            if (showFixAction)
+            {
+                _fixBtn.Left = _clarifyBtn.Right + 6;
+                StyleClarifyControls();
+                _fixBtn.Invalidate();
+            }
+            _hintLabel.Text = showFixAction
+                ? "Click Fix it to apply, Copy, or Got it  \u2022  Esc dismisses"
+                : "Click Copy or Got it  \u2022  Esc dismisses";
             ClampToWorkingArea();
             Invalidate(true);
         }

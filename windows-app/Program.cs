@@ -824,7 +824,7 @@ namespace FreefallWindows
                             {
                                 IntPtr dockHandle = penDock.Handle;
                                 IntPtr cardHandle = expCard.Handle;
-                                expCard.ShowAnswer("Found the issue: .directory-toolbar uses display: flex (home.css:582) without flex-wrap.", new Point(120, 120));
+                                expCard.ShowAnswer("Found the issue: .directory-toolbar uses display: flex (home.css:582) without flex-wrap.", new Point(120, 120), true);
                                 int collapsedH = expCard.Height;
                                 expCard.SetClarifyExpanded(true);
                                 expCard.SetClarifyBusy(true);
@@ -833,10 +833,11 @@ namespace FreefallWindows
                                 Rectangle cardWork = Screen.FromControl(expCard).WorkingArea;
                                 if (dockHandle == IntPtr.Zero || cardHandle == IntPtr.Zero ||
                                     penDock.Bottom > dockWork.Bottom || expCard.Bottom > cardWork.Bottom ||
+                                    !expCard.IsFixButtonVisible ||
                                     !expCard.IsClarifyExpanded || !expCard.IsClarifyBusy || expCard.Height <= collapsedH ||
                                     cardCtx == null || !cardCtx.Active || cardCtx.Kind != "guide" || !cardCtx.Clarifying)
                                 {
-                                    Console.Error.WriteLine("FAIL: EpicPenDock or ExplanationCard taskbar clearance / clarify bar invalid (" + checkThemes[ti] + ")");
+                                    Console.Error.WriteLine("FAIL: EpicPenDock or ExplanationCard taskbar clearance / Fix-it / clarify bar invalid (" + checkThemes[ti] + ")");
                                     return 81;
                                 }
                                 expCard.SetClarifyBusy(false);
@@ -844,6 +845,12 @@ namespace FreefallWindows
                                 if (expCard.IsClarifyExpanded || expCard.Height != collapsedH)
                                 {
                                     Console.Error.WriteLine("FAIL: ExplanationCard clarify collapse did not restore height (" + checkThemes[ti] + ")");
+                                    return 81;
+                                }
+                                expCard.ShowAnswer("All set.", new Point(120, 120), false);
+                                if (expCard.IsFixButtonVisible)
+                                {
+                                    Console.Error.WriteLine("FAIL: ExplanationCard Fix-it should be hidden when showFixAction=false (" + checkThemes[ti] + ")");
                                     return 81;
                                 }
                                 expCard.Hide();
@@ -856,7 +863,8 @@ namespace FreefallWindows
                                 ThemeMode = checkThemes[ti],
                                 BrainSttSpec = ti == 0 ? "whisper:base.en" : "openai:gpt-4o-mini-transcribe",
                                 FollowUpListenSec = 4,
-                                VoiceEngine = ti == 0 ? "elevenlabs" : "windows",
+                                VoiceEngine = ti == 0 ? "neural" : "elevenlabs",
+                                NeuralVoiceId = NeuralTts.DefaultVoiceId,
                                 ElevenLabsVoiceId = ElevenLabsTts.DefaultVoiceId,
                                 ElevenLabsModelId = ElevenLabsTts.DefaultModelId
                             };
@@ -922,16 +930,40 @@ namespace FreefallWindows
                             Console.Error.WriteLine("FAIL: VoicePack.SelfTest failed: " + vpSelfErr);
                             return 104;
                         }
+                        string neuralSelfErr;
+                        if (!NeuralTts.SelfTest(out neuralSelfErr))
+                        {
+                            Console.Error.WriteLine("FAIL: NeuralTts.SelfTest failed: " + neuralSelfErr);
+                            return 105;
+                        }
                         string encSecret = SecureConfig.ProtectSecret("sk_0123456789abcdef0123456789abcdef");
                         string decSecret = SecureConfig.UnprotectSecret(encSecret);
                         var elDefaults = new AppSettings();
                         if (string.IsNullOrEmpty(encSecret) ||
                             decSecret != "sk_0123456789abcdef0123456789abcdef" ||
+                            !string.Equals(elDefaults.VoiceEngine, "neural", StringComparison.Ordinal) ||
+                            !string.Equals(elDefaults.NeuralVoiceId, NeuralTts.DefaultVoiceId, StringComparison.Ordinal) ||
+                            Math.Abs(elDefaults.BoardDrawSpeed - 1.0) > 0.001 ||
                             elDefaults.ElevenLabsVoiceId != ElevenLabsTts.DefaultVoiceId ||
                             elDefaults.ElevenLabsModelId != ElevenLabsTts.DefaultModelId)
                         {
-                            Console.Error.WriteLine("FAIL: ElevenLabs DPAPI round-trip or AppSettings defaults invalid");
+                            Console.Error.WriteLine("FAIL: Neural/ElevenLabs DPAPI round-trip or AppSettings v0.3.0 defaults invalid");
                             return 83;
+                        }
+                        if (!MainForm.ShouldOfferFixAction("Found CSS overflow bug in home.css line 582") ||
+                            MainForm.ShouldOfferFixAction("The capital of France is Paris."))
+                        {
+                            Console.Error.WriteLine("FAIL: MainForm.ShouldOfferFixAction heuristic check failed");
+                            return 106;
+                        }
+                        using (var browserPal = new CommandPaletteDialog("chrome", new List<string> { "chrome" }, defMacros, darkSettings))
+                        {
+                            var bItems = browserPal.GetFilteredItems();
+                            if (bItems.Count == 0 || !string.Equals(bItems[0].Category, "Browser", StringComparison.OrdinalIgnoreCase))
+                            {
+                                Console.Error.WriteLine("FAIL: CommandPaletteDialog did not prioritize Browser suggestions for Chrome");
+                                return 107;
+                            }
                         }
 
                         // Verify splash-screen filter and 5-Layer Universal Windows App Launcher
@@ -1261,6 +1293,58 @@ namespace FreefallWindows
                                 return 103;
                             }
 
+                            // Verify v0.3.0 Updraft Board Pro Upgrades: Copy Notes Markdown, DrawSpeed cycling, Eraser + Undo, Speaking indicator
+                            string mdNotes = wb.BuildMarkdownNotes();
+                            if (string.IsNullOrWhiteSpace(mdNotes) ||
+                                mdNotes.IndexOf("# Subnetting 65.109.92.5/21", StringComparison.Ordinal) < 0 ||
+                                mdNotes.IndexOf("## Step 1", StringComparison.Ordinal) < 0 ||
+                                mdNotes.IndexOf("### Clarification (Step 2)", StringComparison.Ordinal) < 0 ||
+                                mdNotes.IndexOf("255.255.248.0", StringComparison.Ordinal) < 0)
+                            {
+                                Console.Error.WriteLine("FAIL: WhiteboardForm.BuildMarkdownNotes output missing expected lesson structure");
+                                return 108;
+                            }
+
+                            double lastSpeedEvent = 0.0;
+                            wb.DrawSpeedChanged += delegate(double spd) { lastSpeedEvent = spd; };
+                            double sFast = wb.CycleDrawSpeed();
+                            double sSlow = wb.CycleDrawSpeed();
+                            double sNorm = wb.CycleDrawSpeed();
+                            if (Math.Abs(sFast - 1.45) > 0.01 || Math.Abs(sSlow - 0.7) > 0.01 ||
+                                Math.Abs(sNorm - 1.0) > 0.01 || Math.Abs(lastSpeedEvent - 1.0) > 0.01 ||
+                                wb.SpeedButtonText != "1\u00D7")
+                            {
+                                Console.Error.WriteLine("FAIL: WhiteboardForm DrawSpeed cycling invalid (" + sFast + "/" + sSlow + "/" + sNorm + ")");
+                                return 109;
+                            }
+
+                            wb.AddUserStrokeForTest(new List<PointF> { new PointF(200f, 200f), new PointF(320f, 200f) }, "yellow");
+                            int countAfterDraw = wb.UserStrokeCount;
+                            int erasedCnt = wb.EraseUserStrokesNear(new PointF(260f, 204f), 20f);
+                            int countAfterErase = wb.UserStrokeCount;
+                            wb.UndoUserStroke();
+                            int countAfterUndoErase = wb.UserStrokeCount;
+                            wb.UndoUserStroke();
+                            int countAfterUndoDraw = wb.UserStrokeCount;
+                            if (countAfterDraw != 1 || erasedCnt != 1 || countAfterErase != 0 ||
+                                countAfterUndoErase != 1 || countAfterUndoDraw != 0)
+                            {
+                                Console.Error.WriteLine(
+                                    "FAIL: WhiteboardForm Eraser + Undo cycle invalid (draw=" + countAfterDraw +
+                                    ", erased=" + erasedCnt + ", afterErase=" + countAfterErase +
+                                    ", afterUndoErase=" + countAfterUndoErase + ", afterUndoDraw=" + countAfterUndoDraw + ")"
+                                );
+                                return 110;
+                            }
+
+                            wb.SetSpeaking(true);
+                            if (!wb.IsSpeaking)
+                            {
+                                Console.Error.WriteLine("FAIL: WhiteboardForm.SetSpeaking(true) failed");
+                                return 111;
+                            }
+                            wb.SetSpeaking(false);
+
                             wb.SetClarifyBarVisible(false, false);
                             wb.Hide();
                         }
@@ -1338,7 +1422,7 @@ namespace FreefallWindows
                             "SELF-TEST OK: displays=" + displays.Count +
                             ", frame=" + frame.Width + "x" + frame.Height + " (" + frame.JpegBytes.Length + " B)" +
                             ", target=" + autoTarget +
-                            ", multimon-ui=ok, dpapi=ok, layered-alpha=ok, drop-flight=ok, epic-pen=ok, bubble-dismiss=ok, target-preview=ok, pause-resume=ok, follow-up=ok, voice-tab-dark-light=ok, action-effects=ok, handsfree-vad=ok, macros=ok, vk-pro=ok, typing-plan=ok, virt-coords=ok, auto-mode=ok, guide-steps=ok, icons=ok, ico=ok, sound-cues=ok, disclosure=ok, history=ok, slider=ok, darkfield=ok, waveform=ok, command-palette=ok, mini-hud=ok, wake-word=ok, cli-status=ok, single-instance=ok, dialogs=ok, mainform=380px, theme-light-dark=ok, acrylic=ok, app-launcher=ok, elevenlabs-tts=ok, voice-pack=ok, taskbar-clearance=ok, overlay-nonfullscreen=ok, whiteboard=ok, done-answer=ok, remote-visibility=ok, updater=ok, clarify-flow=ok, guide-gate=enforced"
+                            ", multimon-ui=ok, dpapi=ok, layered-alpha=ok, drop-flight=ok, epic-pen=ok, bubble-dismiss=ok, target-preview=ok, pause-resume=ok, follow-up=ok, voice-tab-dark-light=ok, action-effects=ok, handsfree-vad=ok, macros=ok, vk-pro=ok, typing-plan=ok, virt-coords=ok, auto-mode=ok, guide-steps=ok, icons=ok, ico=ok, sound-cues=ok, disclosure=ok, history=ok, slider=ok, darkfield=ok, waveform=ok, command-palette=ok, mini-hud=ok, wake-word=ok, cli-status=ok, single-instance=ok, dialogs=ok, mainform=380px, theme-light-dark=ok, acrylic=ok, app-launcher=ok, elevenlabs-tts=ok, voice-pack=ok, taskbar-clearance=ok, overlay-nonfullscreen=ok, whiteboard=ok, done-answer=ok, remote-visibility=ok, updater=ok, clarify-flow=ok, v030-ui=ok, guide-gate=enforced"
                         );
                     }
                 }
