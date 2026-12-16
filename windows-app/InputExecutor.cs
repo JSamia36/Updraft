@@ -675,6 +675,11 @@ namespace FreefallWindows
             {
                 int[] n = ParseInts(rest, 4);
                 if (n == null) return new ExecOutcome { Ok = false, Error = "bad_command" };
+                if (n[2] < 4 && n[3] < 4)
+                {
+                    // Ignore degenerate 1x1-style bogus highlight boxes
+                    return new ExecOutcome { Ok = true, Via = "noop", Detail = "ignored tiny highlight" };
+                }
                 Rectangle r = _capturer.FrameRectToScreen(frameSeq, n[0], n[1], n[2], n[3]);
                 Point focus = ComputeHighlightFocusPoint(r);
                 EmitVisualMark(mode, new ScreenMark

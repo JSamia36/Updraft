@@ -250,6 +250,7 @@ namespace FreefallWindows
         private bool _taskWasEscalated;
         private string _lastDoneAnnouncedTaskId = "";
         private string _lastDoneAnnouncedText = "";
+        private readonly HashSet<string> _announcedDoneRunKeys = new HashSet<string>(StringComparer.Ordinal);
 
         private string EffectiveTurnMode
         {
@@ -5573,6 +5574,24 @@ namespace FreefallWindows
             SafeUi(() =>
             {
                 string sid = _client.SessionId ?? "local";
+                string runKey = HistoryStore.MakeRunKey(sid, ev.TaskId);
+                bool wasAlreadyDone = _announcedDoneRunKeys.Contains(runKey);
+                if (!wasAlreadyDone)
+                {
+                    for (int i = 0; i < _history.Count; i++)
+                    {
+                        if (_history[i].RunKey == runKey)
+                        {
+                            if (string.Equals(_history[i].State, "done", StringComparison.OrdinalIgnoreCase))
+                            {
+                                wasAlreadyDone = true;
+                                _announcedDoneRunKeys.Add(runKey);
+                            }
+                            break;
+                        }
+                    }
+                }
+
                 var entry = HistoryStore.UpsertTask(_history, sid, ev.TaskId, ev.Title, ev.State, EffectiveTurnMode, ev.Notes);
                 if (entry != null)
                 {
@@ -5592,12 +5611,18 @@ namespace FreefallWindows
                 RefreshTaskViews();
                 UpdateDisclosureUi();
 
-                if (string.Equals(ev.State, "done", StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(ev.State, "done", StringComparison.OrdinalIgnoreCase) && !wasAlreadyDone)
                 {
-                    string summary = ExtractDoneSummaryFromTask(ev);
-                    if (!string.IsNullOrEmpty(summary))
+                    _announcedDoneRunKeys.Add(runKey);
+                    // When an interactive Guide walkthrough is active, Step 1..N are already narrated
+                    // interactively via OnSayReceived — do not interrupt by reading the summary aloud.
+                    if (!_walkthrough.IsActive)
                     {
-                        AnnounceTaskDoneSummary(ev.TaskId, summary);
+                        string summary = ExtractDoneSummaryFromTask(ev);
+                        if (!string.IsNullOrEmpty(summary))
+                        {
+                            AnnounceTaskDoneSummary(ev.TaskId, summary);
+                        }
                     }
                 }
             });

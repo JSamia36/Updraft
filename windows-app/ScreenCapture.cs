@@ -605,6 +605,12 @@ namespace FreefallWindows
                     }
                     if (codeDisplays.Count > 1)
                     {
+                        int preferredCode = PickPreferredFromMatchingDisplays(codeDisplays, cursorAtTrigger);
+                        if (preferredCode > 0)
+                        {
+                            reason = "active code editor on Monitor " + preferredCode;
+                            return preferredCode;
+                        }
                         reason = "code editors on multiple monitors";
                         return -1;
                     }
@@ -620,6 +626,12 @@ namespace FreefallWindows
                     }
                     if (excelDisplays.Count > 1)
                     {
+                        int preferredExcel = PickPreferredFromMatchingDisplays(excelDisplays, cursorAtTrigger);
+                        if (preferredExcel > 0)
+                        {
+                            reason = "active Excel on Monitor " + preferredExcel;
+                            return preferredExcel;
+                        }
                         reason = "Excel on multiple monitors";
                         return -1;
                     }
@@ -635,6 +647,12 @@ namespace FreefallWindows
                     }
                     if (wordDisplays.Count > 1)
                     {
+                        int preferredWord = PickPreferredFromMatchingDisplays(wordDisplays, cursorAtTrigger);
+                        if (preferredWord > 0)
+                        {
+                            reason = "active Word on Monitor " + preferredWord;
+                            return preferredWord;
+                        }
                         reason = "Word on multiple monitors";
                         return -1;
                     }
@@ -650,6 +668,12 @@ namespace FreefallWindows
                     }
                     if (pptDisplays.Count > 1)
                     {
+                        int preferredPpt = PickPreferredFromMatchingDisplays(pptDisplays, cursorAtTrigger);
+                        if (preferredPpt > 0)
+                        {
+                            reason = "active PowerPoint on Monitor " + preferredPpt;
+                            return preferredPpt;
+                        }
                         reason = "PowerPoint on multiple monitors";
                         return -1;
                     }
@@ -672,6 +696,12 @@ namespace FreefallWindows
                     }
                     if (creativeDisplays.Count > 1)
                     {
+                        int preferredCreative = PickPreferredFromMatchingDisplays(creativeDisplays, cursorAtTrigger);
+                        if (preferredCreative > 0)
+                        {
+                            reason = "active creative app on Monitor " + preferredCreative;
+                            return preferredCreative;
+                        }
                         reason = "creative apps on multiple monitors";
                         return -1;
                     }
@@ -694,6 +724,12 @@ namespace FreefallWindows
                     }
                     if (browserDisplays.Count > 1)
                     {
+                        int preferredBrowser = PickPreferredFromMatchingDisplays(browserDisplays, cursorAtTrigger);
+                        if (preferredBrowser > 0)
+                        {
+                            reason = "active browser on Monitor " + preferredBrowser;
+                            return preferredBrowser;
+                        }
                         reason = "browser on multiple monitors";
                         return -1;
                     }
@@ -744,6 +780,45 @@ namespace FreefallWindows
             }
 
             reason = "auto";
+            return 0;
+        }
+
+        private int PickPreferredFromMatchingDisplays(List<DisplayAppSummary> matches, Point? cursorAtTrigger)
+        {
+            if (matches == null || matches.Count == 0) return 0;
+            // 1. Prefer the matching monitor currently under the user's cursor (if over an external app).
+            if (cursorAtTrigger.HasValue)
+            {
+                Point pt = cursorAtTrigger.Value;
+                if (Win32.WindowProcessIdAtPoint(pt) != OwnPid)
+                {
+                    for (int i = 0; i < matches.Count; i++)
+                    {
+                        var d = matches[i];
+                        if (pt.X >= d.X && pt.X < d.X + d.Width && pt.Y >= d.Y && pt.Y < d.Y + d.Height)
+                        {
+                            return d.Id;
+                        }
+                    }
+                }
+            }
+            // 2. Prefer the matching monitor where the user's last focused external app lives
+            //    (e.g. VS Code on Monitor 6 while Antigravity sits open on Monitor 5 -> crisp single-monitor 1600x900!).
+            if (LastExternalDisplayId > 0)
+            {
+                for (int i = 0; i < matches.Count; i++)
+                {
+                    if (matches[i].Id == LastExternalDisplayId) return LastExternalDisplayId;
+                }
+            }
+            // 3. Prefer the currently active captured monitor if it's one of the matches.
+            if (ActiveCapturedDisplayId > 0)
+            {
+                for (int i = 0; i < matches.Count; i++)
+                {
+                    if (matches[i].Id == ActiveCapturedDisplayId) return ActiveCapturedDisplayId;
+                }
+            }
             return 0;
         }
 
