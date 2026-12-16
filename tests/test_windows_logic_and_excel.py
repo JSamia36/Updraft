@@ -797,3 +797,89 @@ def test_default_max_turns_generous_and_clear_limit_summary():
     res = asyncio.run(brain.run("redesign sheet"))
     assert res.status == "max_turns"
     assert "2-turn step limit" in res.summary
+
+
+def test_document_text_sanitized_and_injected_into_context(monkeypatch):
+    """client.state['document_text'] is sanitized and injected on Turn 1 so Word needs zero blind scrolling."""
+    planner = FakeProvider(script=['press ctrl+end\npaste "Added roadmap"\ndone "Updated doc"\n'])
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        s, ws = _make_session(
+            mode="drive",
+            auto_mode=False,
+            drive_consent=True,
+            frontmost_app="WINWORD",
+            provider="openai:test",
+        )
+        await s.receive(
+            json.dumps(
+                {
+                    "type": "client.state",
+                    "data": {
+                        "held": [],
+                        "frontmost_app": "WINWORD",
+                        "document_text": "Cybersecurity Plan\r\n\x07Team Overview\nSection 2",
+                    },
+                }
+            )
+        )
+        await s.start("Can you fill out more of the document and make it look nicer please?")
+        await _ack_all_commands(s, ws)
+
+        ctx1 = planner.calls[0]["messages"][1].content
+        assert "Active document text" in ctx1
+        assert "Cybersecurity Plan\nTeam Overview\nSection 2" in ctx1
+        assert "\x07" not in ctx1
+        assert '"document_text"' not in ctx1  # not duplicated in generic state_hint JSON
+
+    asyncio.run(run())
+
+
+def test_nav_loop_warning_and_early_abort():
+    """Repeated scroll / ctrl+home / ctrl+shift+8 ping-pong must trigger NAV_LOOP_HINT and stop early."""
+    from freefall.brain.loop import NAV_LOOP_HINT
+
+    scripts = [
+        "press ctrl+home\npress ctrl+shift+8\n",
+        "scroll 200 150 0 600\n",
+        "press ctrl+home\npress ctrl+shift+8\n",
+        "scroll 200 150 0 600\n",
+        "press ctrl+end\n",
+        "press ctrl+home\n",
+        "scroll 200 150 0 600\n",
+    ]
+    brain, provider, _, _ = _make_brain(scripts, dry_run=False, max_turns=12)
+    orig_exec = brain.executor.execute
+    counter = [0]
+
+    async def exec_with_changing_frame(cmd, frame):
+        res = await orig_exec(cmd, frame)
+        counter[0] += 1
+        # Simulate screen changing visually on every scroll/pilcrow toggle (defeating pixel-only stuck check)
+        payload = f"frame-visual-change-{counter[0]}".encode("ascii")
+        brain.ring.push(Frame(payload, 640, 360, brain.clock.now(), changed=True))
+        return res
+
+    brain.executor.execute = exec_with_changing_frame
+    res = asyncio.run(brain.run("fill out the document"))
+    assert res.status == "error"
+    assert res.turns == 6  # aborted at 6 nav-only turns instead of spinning all 12-18 turns
+    assert "without making edits" in (res.error or "")
+    # Turn 3 context (after 2 nav-only turns) must already contain NAV_LOOP_HINT
+    assert NAV_LOOP_HINT in provider.calls[2]["messages"][1].content
+
+
+def test_nav_loop_resets_when_real_edit_runs():
+    """A real edit (paste/type) resets the navigation-only counter so normal editing completes."""
+    scripts = [
+        "press ctrl+end\n",
+        "scroll 900 700 0 400\n",
+        'paste "Incident Response Plan"\n',
+        "press ctrl+home\n",
+        'press ctrl+alt+1\ndone "Added section and styled title"\n',
+    ]
+    brain, _, _, _ = _make_brain(scripts, dry_run=False, max_turns=8)
+    res = asyncio.run(brain.run("fill out the document"))
+    assert res.status == "done"
+    assert brain._nav_loop_aborted is False

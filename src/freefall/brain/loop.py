@@ -48,6 +48,33 @@ STUCK_RECOVERY_HINT = (
     'Try open "App Name", a keyboard shortcut (e.g. ctrl+n, alt+tab), or inspect X Y W H to zoom in before clicking.'
 )
 
+NAV_LOOP_HINT = (
+    "STOP navigating, scrolling, or toggling formatting marks (do NOT emit ctrl+home, ctrl+end, "
+    "ctrl+shift+8, pagedown, or scroll again!). You have spent multiple turns inspecting without editing. "
+    "IMMEDIATELY start making visible edits now using paste/type or formatting shortcuts, or emit say + done if blocked."
+)
+
+_NAV_KEYS = frozenset({
+    "ctrl+home", "ctrl+end", "home", "end", "pagedown", "pageup",
+    "up", "down", "left", "right", "ctrl+shift+8", "esc", "escape", "tab",
+})
+
+
+def _is_nav_only_action(raw: str) -> bool:
+    """True for navigation/inspection actions that do not write content or style a document."""
+    s = (raw or "").strip().lower()
+    if not s:
+        return True
+    verb, _, rest = s.partition(" ")
+    if verb in ("scroll", "move", "wait", "open", "focus", "switch_display"):
+        return True
+    if verb == "click":
+        return True
+    if verb == "press":
+        key = rest.strip()
+        return key in _NAV_KEYS
+    return False
+
 
 def frame_fingerprint(frame: Frame | None) -> str | None:
     """Fast lightweight JPEG fingerprint (first 4 KB + last 4 KB + total byte length)."""
@@ -184,6 +211,7 @@ class Brain:
         open_apps: list[str] | None = None,
         displays_info: list[dict] | None = None,
         board_context: dict | None = None,
+        document_text: str | None = None,
     ):
         self.provider = provider
         # Pointer lane for `point "..."` lines; None = not available here.
@@ -239,9 +267,15 @@ class Brain:
         )
         self._displays_info: list[dict] | None = list(displays_info) if displays_info is not None else None
         self._board_context: dict | None = dict(board_context) if isinstance(board_context, dict) else None
-        # Stuck-loop detector: track unchanged frames & repeated mutating commands across turns.
+        self._document_text: str | None = (
+            document_text.strip()[:2600] if isinstance(document_text, str) and document_text.strip() else None
+        )
+        # Stuck-loop detector: track unchanged frames, 4-turn ping-pong repeats & navigation-only loops.
         self._unchanged_turns: int = 0
         self._last_turn_actions: list[str] = []
+        self._recent_turn_actions: list[list[str]] = []
+        self._nav_only_turns: int = 0
+        self._nav_loop_aborted: bool = False
         self._turn_mutating_actions: list[str] = []
         self._turn_start_jpeg: bytes | None = None
         self._turn_start_fingerprint: str | None = None
@@ -691,6 +725,7 @@ class Brain:
             open_apps=self.open_apps(),
             displays_info=self.displays_info(),
             board_context=self.board_context(),
+            document_text=self.document_text(),
         )
         self.feedback = []
         images = list(frames) + self.extra_images
@@ -977,15 +1012,29 @@ class Brain:
                 return cleaned or None
         return None
 
+    def document_text(self) -> str | None:
+        """Read-only active document text snapshot (Word/Notepad/etc.) when the client reports it."""
+        if self._document_text is not None:
+            return self._document_text
+        executor = getattr(self, "executor", None)
+        session = getattr(executor, "s", None)
+        state = getattr(session, "state", None)
+        if isinstance(state, dict):
+            raw = state.get("document_text")
+            if isinstance(raw, str) and raw.strip():
+                return raw.strip()[:2600]
+        return None
+
     def _check_stuck_loop(self, turn: int) -> None:
-        """Detect unchanged screen after mutating actions (fast frame fingerprint)
-        and repeated identical actions across turns, injecting self-correction hints."""
+        """Detect unchanged screen after mutating actions (fast frame fingerprint),
+        2-4 turn oscillation loops, and navigation-only loops with zero real edits."""
         if self.cfg.guide or not self._turn_mutated or self._done_summary is not None:
             if not self._turn_mutated:
                 self._last_turn_actions = []
             return
         actions = list(self._turn_mutating_actions)
-        repeated = bool(self._last_turn_actions) and any(a in self._last_turn_actions for a in actions)
+        prior_window = [a for prev in self._recent_turn_actions[-4:] for a in prev]
+        repeated = bool(prior_window) and any(a in prior_window for a in actions)
         post = self.ring.newest()
         post_fp = frame_fingerprint(post)
         same_pixels = (
@@ -1007,6 +1056,19 @@ class Brain:
         elif not self.cfg.dry_run:
             self._unchanged_turns = 0
         self._last_turn_actions = actions
+        self._recent_turn_actions.append(actions)
+        del self._recent_turn_actions[:-4]
+        nav_only = bool(actions) and all(_is_nav_only_action(a) for a in actions)
+        if nav_only:
+            self._nav_only_turns += 1
+            if self._nav_only_turns >= 2 and NAV_LOOP_HINT not in self.feedback:
+                self.feedback.append(NAV_LOOP_HINT)
+                self._log("nav_loop_warning", turn=turn, nav_only_turns=self._nav_only_turns)
+            if self._nav_only_turns >= 6:
+                self._nav_loop_aborted = True
+                self._log("nav_loop_abort", turn=turn, nav_only_turns=self._nav_only_turns)
+        else:
+            self._nav_only_turns = 0
         if repeated or self._unchanged_turns >= 2:
             if STUCK_RECOVERY_HINT not in self.feedback:
                 self.feedback.append(STUCK_RECOVERY_HINT)
@@ -1212,6 +1274,11 @@ class Brain:
             if turn < self.cfg.max_turns:
                 await self._settle()
             self._check_stuck_loop(turn)
+            if self._nav_loop_aborted:
+                result.status = "error"
+                result.summary = "Stopped after repeated scrolling/navigation without making edits"
+                result.error = result.summary
+                break
         if result.status == "max_turns" and not result.summary:
             result.summary = f"Reached the {self.cfg.max_turns}-turn step limit before finishing"
         result.turns = turn

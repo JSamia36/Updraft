@@ -39,6 +39,22 @@ MAX_BOARD_TITLE_CHARS = 160
 MAX_BOARD_NARRATION_CHARS = 480
 MAX_BOARD_DRAWING_CHARS = 120
 MAX_BOARD_CONTEXT_CHARS = 1200
+MAX_DOCUMENT_TEXT_CHARS = 2600
+
+
+def _sanitize_document_text(raw) -> str | None:
+    """Validate and bound client-supplied read-only active document text (max 2600 chars)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise ValueError("invalid document_text")
+    cleaned = "".join(
+        ch for ch in raw.replace("\r\n", "\n").replace("\r", "\n")
+        if ch in ("\n", "\t") or ch.isprintable()
+    ).strip()
+    if not cleaned:
+        return None
+    return cleaned[:MAX_DOCUMENT_TEXT_CHARS]
 
 _MACRO_PUNCT_RE = re.compile(r"[^\w\s]+", re.UNICODE)
 _MACRO_SPACE_RE = re.compile(r"\s+")
@@ -642,6 +658,10 @@ class Session:
                 sanitized_elements = (
                     sanitize_client_elements(d["elements"]) if has_elements else None
                 )
+                has_doc_text = "document_text" in d
+                sanitized_doc_text = (
+                    _sanitize_document_text(d["document_text"]) if has_doc_text else None
+                )
                 self.state.update(d)
                 if sanitized_macros is not None:
                     self.state["macros"] = sanitized_macros
@@ -657,6 +677,11 @@ class Session:
                         self.state["elements"] = sanitized_elements
                     else:
                         self.state.pop("elements", None)
+                if has_doc_text:
+                    if sanitized_doc_text:
+                        self.state["document_text"] = sanitized_doc_text
+                    else:
+                        self.state.pop("document_text", None)
                 if "drive_consent" in d:
                     self.consent = d["drive_consent"] is True
                     if not self.consent and self.mode == "drive":
@@ -825,7 +850,7 @@ class Session:
         )
         state_hint = {
             k: v for k, v in self.state.items()
-            if k not in ("drive_consent", "open_apps", "macros", "displays_info", "board_context", "elements", "mode", "auto_mode")
+            if k not in ("drive_consent", "open_apps", "macros", "displays_info", "board_context", "elements", "mode", "auto_mode", "document_text")
         }
         if state_hint:
             b.hints.append("Client state (untrusted): " + json.dumps(state_hint)[:1024])

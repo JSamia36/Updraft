@@ -258,6 +258,14 @@ namespace FreefallWindows
             SyncCaptureDetailMode();
         }
 
+        private static bool IsDocumentTextApp(string appName)
+        {
+            if (string.IsNullOrWhiteSpace(appName)) return false;
+            string low = appName.Trim().ToLowerInvariant();
+            if (low.EndsWith(".exe", StringComparison.Ordinal)) low = low.Substring(0, low.Length - 4);
+            return low == "winword" || low == "notepad" || low == "wordpad" || low == "onenote";
+        }
+
         private static bool IsTextDenseApp(string appName)
         {
             if (string.IsNullOrWhiteSpace(appName)) return false;
@@ -702,6 +710,24 @@ namespace FreefallWindows
                     else if (hadPrevious)
                     {
                         data["elements"] = new List<string>();
+                    }
+                }
+                catch { }
+            }
+
+            if (includeElements || IsBusy)
+            {
+                try
+                {
+                    string docApp = !string.IsNullOrEmpty(frontmost) ? frontmost : LastFrontmostApp;
+                    if (IsDocumentTextApp(docApp))
+                    {
+                        string docText = _capturer.HarvestActiveDocumentText(IntPtr.Zero, 2400);
+                        data["document_text"] = docText ?? "";
+                    }
+                    else
+                    {
+                        data["document_text"] = "";
                     }
                 }
                 catch { }

@@ -2175,5 +2175,76 @@ namespace FreefallWindows
             }
             return sb.ToString().Trim();
         }
+
+        /// <summary>
+        /// Fast, read-only UIA TextPattern snapshot of the active document window (e.g. Microsoft Word,
+        /// Notepad, WordPad, OneNote) so the planner sees the document's full text on Turn 1 without
+        /// scrolling back and forth. Never touches passwords or Updraft's own windows.
+        /// </summary>
+        public string HarvestActiveDocumentText(IntPtr preferredHwnd, int maxChars)
+        {
+            if (maxChars <= 0) maxChars = 2400;
+            try
+            {
+                IntPtr targetHwnd = ResolveHarvestTargetHwnd(preferredHwnd);
+                if (targetHwnd == IntPtr.Zero) return "";
+                uint upid;
+                Win32.GetWindowThreadProcessId(targetHwnd, out upid);
+                if (upid == 0 || (int)upid == OwnPid) return "";
+                if (IsPrivateMode && BoundTargetPid > 0 && (int)upid != BoundTargetPid) return "";
+
+                var root = AutomationElement.FromHandle(targetHwnd);
+                if (root == null) return "";
+                var cond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document);
+                var doc = root.FindFirst(TreeScope.Descendants, cond);
+                if (doc == null) return "";
+                try
+                {
+                    if (doc.Current.IsPassword) return "";
+                }
+                catch { }
+
+                object patObj;
+                if (!doc.TryGetCurrentPattern(TextPattern.Pattern, out patObj)) return "";
+                var tp = patObj as TextPattern;
+                if (tp == null || tp.DocumentRange == null) return "";
+
+                string raw = tp.DocumentRange.GetText(maxChars);
+                if (string.IsNullOrWhiteSpace(raw)) return "";
+
+                var sb = new StringBuilder(Math.Min(raw.Length, maxChars));
+                int consecutiveNewlines = 0;
+                for (int i = 0; i < raw.Length && sb.Length < maxChars; i++)
+                {
+                    char ch = raw[i];
+                    if (ch == '\r')
+                    {
+                        if (i + 1 < raw.Length && raw[i + 1] == '\n') i++;
+                        consecutiveNewlines++;
+                        if (consecutiveNewlines <= 2) sb.Append('\n');
+                    }
+                    else if (ch == '\n')
+                    {
+                        consecutiveNewlines++;
+                        if (consecutiveNewlines <= 2) sb.Append('\n');
+                    }
+                    else if (ch == '\t')
+                    {
+                        consecutiveNewlines = 0;
+                        sb.Append('\t');
+                    }
+                    else if (!char.IsControl(ch))
+                    {
+                        consecutiveNewlines = 0;
+                        sb.Append(ch);
+                    }
+                }
+                return sb.ToString().Trim();
+            }
+            catch
+            {
+                return "";
+            }
+        }
     }
 }

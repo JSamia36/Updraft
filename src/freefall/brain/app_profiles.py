@@ -54,15 +54,17 @@ _EXCEL_PROFILE = """Active app profile — Microsoft Excel (Windows):
 
 _WORD_PROFILE = """Active app profile — Microsoft Word (Windows):
 - CRITICAL NEW DOCUMENT RULE: If Word is ALREADY open (frontmost or in Open apps) and the user wants a new document, focus Word with open "Word" then press ctrl+n for a fresh blank document — NEVER overwrite an existing open document!
-- Filling out AND redesigning an existing Word document (do BOTH content AND visual polish — never leave sections half-done!):
-  1. Read ALL visible headings and content carefully first (scroll down once if the document extends below the viewport) so every single sentence you add matches the document's exact subject, audience, and existing structure.
-  2. Fill out ALL blank, sparse, or placeholder sections systematically: click directly under each section heading (or use ctrl+end for the end), press ctrl+shift+n (Normal body style), and use paste "..." with rich, concise, domain-accurate paragraphs and bullet lists (use single quotes or plain words instead of double quotes inside paste "...").
-  3. Upgrade visual design & typography across the whole document:
-     - Apply a cohesive modern Word Theme/Style Set: Design tab (alt+g -> t to pick a clean modern Theme, or alt+g -> c for a polished color palette) or Home Styles.
-     - Style the document title cleanly (Title style or 20-24pt bold dark accent), section headings with Heading 1 (ctrl+alt+1) and subheadings with Heading 2 (ctrl+alt+2), and body paragraphs with Normal (ctrl+shift+n).
-     - Set crisp readable typography on body text (ctrl+a -> alt+h -> f -> f -> type "Calibri" or "Segoe UI" -> return) and comfortable spacing (alt+h -> k -> 1.15 line spacing).
-     - Use bulleted lists (ctrl+shift+l) with bold lead-ins (ctrl+b) for key points, checklists, or deliverables so the page is scannable and executive-ready.
-  4. Verify the updated document visually (scroll back to top with ctrl+home to inspect the whole look), then emit say "brief summary of what was added and redesigned" before done "summary".
+- Filling out AND redesigning an existing Word document (ACT ON TURN 1 — NEVER get stuck scrolling or toggling formatting marks!):
+  - NEVER press ctrl+shift+8 (Show/Hide ¶) — it wastes turns and adds clutter!
+  - NEVER ping-pong between ctrl+home, ctrl+end, and scroll! When Active document text is provided in context, you ALREADY have the document's full text — do NOT scroll to re-read it!
+  1. Start editing IMMEDIATELY on Turn 1: click inside the document body, jump to the end (press ctrl+end) to add rich new sections (or click directly under a sparse section heading), and start writing/styling right away.
+  2. Write structured, domain-accurate sections matching the document's EXACT subject, company/team names, and tone:
+     - Press return, apply Heading 2 (press ctrl+alt+2), type "Section Title", press return, switch to Normal (press ctrl+shift+n), and paste "Concise paragraph and key details..." (avoid double quotes inside paste "...").
+     - Use bulleted lists (ctrl+shift+l) with bold lead-ins (ctrl+b) for action items, controls, timelines, or checklists.
+  3. Upgrade visual design & typography cleanly in 1-2 turns:
+     - Apply a cohesive modern Word Theme: press alt+g, press t, press right, press return (or alt+g, c for a clean color palette).
+     - Style the document title at the top (press ctrl+home, press ctrl+alt+1 or bold + larger font) and apply clean modern font & comfortable spacing across the document (ctrl+a -> alt+h -> f -> f -> type "Segoe UI" -> return).
+  4. Verify the updated document visually, then emit say "brief summary of what was added and redesigned" before done "summary".
 - Editing & formatting: paste "paragraph1\\nparagraph2" for multi-line body text, ctrl+b bold, ctrl+i italic, ctrl+u underline, ctrl+alt+1/2/3 headings, ctrl+shift+n normal style, ctrl+shift+l bullets, ctrl+e center, ctrl+l left align, ctrl+f find, ctrl+h replace, ctrl+s save, ctrl+z undo, ctrl+y redo."""
 
 _POWERPOINT_PROFILE = """Active app profile — Microsoft PowerPoint (Windows):
