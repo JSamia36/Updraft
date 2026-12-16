@@ -85,6 +85,9 @@ namespace FreefallWindows
         [DllImport("user32.dll", SetLastError = true)]
         internal static extern bool UpdateLayeredWindowIndirect(IntPtr hwnd, ref UPDATELAYEREDWINDOWINFO pULWInfo);
 
+        [DllImport("user32.dll")]
+        internal static extern IntPtr MonitorFromPoint(Win32.POINT pt, uint dwFlags);
+
         public static bool ApplyRoundedCorners(IntPtr hwnd, Color? borderColor, bool darkMode = true)
         {
             if (hwnd == IntPtr.Zero) return false;
@@ -616,6 +619,7 @@ namespace FreefallWindows
         private static readonly IntPtr MA_NOACTIVATE = new IntPtr(3);
 
         private readonly DisplayInfo _display;
+        private readonly Rectangle _winBounds;
         private readonly OverlayForm _owner;
         private Bitmap _surface;
         private IntPtr _memDc = IntPtr.Zero;
@@ -647,27 +651,141 @@ namespace FreefallWindows
         internal bool IsClickThrough { get { return _clickThrough; } }
 
         public DisplayInfo DisplayInfo { get { return _display; } }
+        internal Rectangle WindowBounds { get { return _winBounds; } }
 
         public MonitorOverlayWindow(DisplayInfo display, OverlayForm owner, bool visibleToCapture = false)
         {
             _display = display;
             _owner = owner;
             _visibleToCapture = visibleToCapture;
+            _winBounds = ComputeOverlayWindowBounds(display);
 
             FormBorderStyle = FormBorderStyle.None;
             AutoScaleMode = AutoScaleMode.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
             TopMost = true;
-            int w = Math.Max(1, display.Width);
-            int h = Math.Max(1, display.Height);
-            Bounds = new Rectangle(display.X, display.Y, w, h);
             _ulwBuf = Marshal.AllocHGlobal(128);
-            EnsureSurface(w, h);
+            Bounds = _winBounds;
+            EnsureSurface(_winBounds.Width, _winBounds.Height);
 
             MouseDown += OnOverlayMouseDown;
             MouseMove += OnOverlayMouseMove;
             MouseUp += OnOverlayMouseUp;
+        }
+
+        private static Rectangle QueryMonitorWorkingArea(DisplayInfo display, IntPtr hwnd)
+        {
+            Rectangle monGlobal = new Rectangle(display.X, display.Y, Math.Max(1, display.Width), Math.Max(1, display.Height));
+            Rectangle work = Rectangle.Empty;
+
+            try
+            {
+                IntPtr hMon;
+                if (hwnd != IntPtr.Zero)
+                {
+                    hMon = Win32.MonitorFromWindow(hwnd, Win32.MONITOR_DEFAULTTONEAREST);
+                }
+                else
+                {
+                    var centerPt = new Win32.POINT
+                    {
+                        X = monGlobal.Left + monGlobal.Width / 2,
+                        Y = monGlobal.Top + monGlobal.Height / 2
+                    };
+                    hMon = OverlayNative.MonitorFromPoint(centerPt, Win32.MONITOR_DEFAULTTONEAREST);
+                }
+                if (hMon != IntPtr.Zero)
+                {
+                    var mi = new Win32.MONITORINFOEX();
+                    mi.cbSize = Marshal.SizeOf(typeof(Win32.MONITORINFOEX));
+                    if (Win32.GetMonitorInfo(hMon, ref mi))
+                    {
+                        Rectangle rcMon = new Rectangle(
+                            mi.rcMonitor.Left,
+                            mi.rcMonitor.Top,
+                            mi.rcMonitor.Right - mi.rcMonitor.Left,
+                            mi.rcMonitor.Bottom - mi.rcMonitor.Top);
+                        if (rcMon == monGlobal)
+                        {
+                            work = new Rectangle(
+                                mi.rcWork.Left,
+                                mi.rcWork.Top,
+                                Math.Max(1, mi.rcWork.Right - mi.rcWork.Left),
+                                Math.Max(1, mi.rcWork.Bottom - mi.rcWork.Top));
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            if (work.IsEmpty)
+            {
+                try
+                {
+                    Screen matched = null;
+                    Screen[] all = Screen.AllScreens;
+                    if (!string.IsNullOrEmpty(display.DeviceName))
+                    {
+                        for (int i = 0; i < all.Length; i++)
+                        {
+                            if (string.Equals(all[i].DeviceName, display.DeviceName, StringComparison.OrdinalIgnoreCase))
+                            {
+                                matched = all[i];
+                                break;
+                            }
+                        }
+                    }
+                    if (matched == null)
+                    {
+                        for (int i = 0; i < all.Length; i++)
+                        {
+                            if (all[i].Bounds == monGlobal)
+                            {
+                                matched = all[i];
+                                break;
+                            }
+                        }
+                    }
+                    if (matched == null)
+                    {
+                        matched = Screen.FromPoint(new Point(monGlobal.Left + monGlobal.Width / 2, monGlobal.Top + monGlobal.Height / 2));
+                    }
+                    if (matched != null)
+                    {
+                        work = matched.WorkingArea;
+                    }
+                }
+                catch { }
+            }
+
+            Rectangle clamped = work.IsEmpty ? monGlobal : Rectangle.Intersect(work, monGlobal);
+            if (clamped.Width < 64 || clamped.Height < 64) clamped = monGlobal;
+            return clamped;
+        }
+
+        internal static Rectangle ComputeOverlayWindowBounds(DisplayInfo display)
+        {
+            int monW = Math.Max(1, display.Width);
+            int monH = Math.Max(1, display.Height);
+            Rectangle monGlobal = new Rectangle(display.X, display.Y, monW, monH);
+
+            Rectangle winBounds = QueryMonitorWorkingArea(display, IntPtr.Zero);
+            winBounds = Rectangle.Intersect(winBounds, monGlobal);
+            if (winBounds.Width < 1 || winBounds.Height < 1)
+            {
+                winBounds = monGlobal;
+            }
+
+            // Windows fullscreen-heuristic guard: Explorer demotes Shell_TrayWnd from TopMost
+            // whenever any visible borderless TopMost window covers the entire monitor rect
+            // (Width >= monW && Height >= monH). Shrink height by 1px when WorkingArea equals
+            // the full monitor (e.g., auto-hide taskbar or secondary monitor without a taskbar).
+            if (winBounds.Width >= monW && winBounds.Height >= monH)
+            {
+                winBounds = new Rectangle(winBounds.X, winBounds.Y, winBounds.Width, Math.Max(1, monH - 1));
+            }
+            return winBounds;
         }
 
         private void EnsureSurface(int width, int height)
@@ -841,7 +959,7 @@ namespace FreefallWindows
         private void PushTransparentClearFrame()
         {
             if (!IsHandleCreated || IsDisposed) return;
-            EnsureSurface(Math.Max(1, _display.Width), Math.Max(1, _display.Height));
+            EnsureSurface(Math.Max(1, _winBounds.Width), Math.Max(1, _winBounds.Height));
             if (_surface == null) return;
 
             try
@@ -875,70 +993,8 @@ namespace FreefallWindows
                 return _cachedWorkGlobal;
             }
 
-            Rectangle monGlobal = new Rectangle(_display.X, _display.Y, Math.Max(1, _display.Width), Math.Max(1, _display.Height));
-            Rectangle work = Rectangle.Empty;
-
-            try
-            {
-                if (IsHandleCreated && !IsDisposed)
-                {
-                    IntPtr hMon = Win32.MonitorFromWindow(Handle, Win32.MONITOR_DEFAULTTONEAREST);
-                    if (hMon != IntPtr.Zero)
-                    {
-                        var mi = new Win32.MONITORINFOEX();
-                        mi.cbSize = Marshal.SizeOf(typeof(Win32.MONITORINFOEX));
-                        if (Win32.GetMonitorInfo(hMon, ref mi))
-                        {
-                            Rectangle rcMon = new Rectangle(
-                                mi.rcMonitor.Left,
-                                mi.rcMonitor.Top,
-                                mi.rcMonitor.Right - mi.rcMonitor.Left,
-                                mi.rcMonitor.Bottom - mi.rcMonitor.Top);
-                            if (rcMon == monGlobal)
-                            {
-                                work = new Rectangle(
-                                    mi.rcWork.Left,
-                                    mi.rcWork.Top,
-                                    Math.Max(1, mi.rcWork.Right - mi.rcWork.Left),
-                                    Math.Max(1, mi.rcWork.Bottom - mi.rcWork.Top));
-                            }
-                        }
-                    }
-                }
-            }
-            catch { }
-
-            if (work.IsEmpty)
-            {
-                try
-                {
-                    Screen matched = null;
-                    if (!string.IsNullOrEmpty(_display.DeviceName))
-                    {
-                        Screen[] all = Screen.AllScreens;
-                        for (int i = 0; i < all.Length; i++)
-                        {
-                            if (string.Equals(all[i].DeviceName, _display.DeviceName, StringComparison.OrdinalIgnoreCase))
-                            {
-                                matched = all[i];
-                                break;
-                            }
-                        }
-                    }
-                    if (matched == null)
-                    {
-                        matched = Screen.FromPoint(new Point(monGlobal.Left + monGlobal.Width / 2, monGlobal.Top + monGlobal.Height / 2));
-                    }
-                    if (matched != null)
-                    {
-                        work = matched.WorkingArea;
-                    }
-                }
-                catch { }
-            }
-
-            Rectangle clamped = work.IsEmpty ? monGlobal : Rectangle.Intersect(work, monGlobal);
-            if (clamped.Width < 64 || clamped.Height < 64) clamped = monGlobal;
+            IntPtr hwnd = (IsHandleCreated && !IsDisposed) ? Handle : IntPtr.Zero;
+            Rectangle clamped = QueryMonitorWorkingArea(_display, hwnd);
             _cachedWorkGlobal = clamped;
             _workCacheTick = nowTick;
             return clamped;
@@ -949,7 +1005,7 @@ namespace FreefallWindows
             Rectangle monLocal = new Rectangle(0, 0, Math.Max(1, sw), Math.Max(1, sh));
             Rectangle workGlobal = GetGlobalWorkingArea();
             Rectangle local = Rectangle.Intersect(
-                new Rectangle(workGlobal.X - _display.X, workGlobal.Y - _display.Y, workGlobal.Width, workGlobal.Height),
+                new Rectangle(workGlobal.X - _winBounds.X, workGlobal.Y - _winBounds.Y, workGlobal.Width, workGlobal.Height),
                 monLocal);
             if (local.Width < 64 || local.Height < 64) return monLocal;
             return local;
@@ -999,7 +1055,7 @@ namespace FreefallWindows
         {
             if (e.Button == MouseButtons.Left)
             {
-                Point globalPt = new Point(e.X + _display.X, e.Y + _display.Y);
+                Point globalPt = new Point(e.X + _winBounds.X, e.Y + _winBounds.Y);
                 if (_owner.ActiveTool == PenTool.Cursor)
                 {
                     _owner.HandlePillMouseDown(globalPt);
@@ -1014,7 +1070,7 @@ namespace FreefallWindows
 
         private void OnOverlayMouseMove(object sender, MouseEventArgs e)
         {
-            Point globalPt = new Point(e.X + _display.X, e.Y + _display.Y);
+            Point globalPt = new Point(e.X + _winBounds.X, e.Y + _winBounds.Y);
             if (_owner.ActiveTool == PenTool.Cursor)
             {
                 if (!_clickThrough)
@@ -1047,7 +1103,7 @@ namespace FreefallWindows
         {
             if (e.Button == MouseButtons.Left && _owner.ActiveTool != PenTool.Cursor)
             {
-                _owner.HandleDrawMouseUp(new Point(e.X + _display.X, e.Y + _display.Y));
+                _owner.HandleDrawMouseUp(new Point(e.X + _winBounds.X, e.Y + _winBounds.Y));
             }
         }
 
@@ -1071,11 +1127,11 @@ namespace FreefallWindows
             DateTime nowUtc)
         {
             if (!IsHandleCreated || IsDisposed) return;
-            EnsureSurface(Math.Max(1, _display.Width), Math.Max(1, _display.Height));
+            EnsureSurface(Math.Max(1, _winBounds.Width), Math.Max(1, _winBounds.Height));
             if (_surface == null) return;
 
-            int ox = _display.X;
-            int oy = _display.Y;
+            int ox = _winBounds.X;
+            int oy = _winBounds.Y;
             int sw = _surfaceWidth;
             int sh = _surfaceHeight;
             Rectangle monitorRect = new Rectangle(0, 0, sw, sh);
@@ -1729,7 +1785,7 @@ namespace FreefallWindows
                 IntPtr screenDc = Win32.GetDC(IntPtr.Zero);
                 try
                 {
-                    var dst = new Win32.POINT { X = _display.X, Y = _display.Y };
+                    var dst = new Win32.POINT { X = _winBounds.X, Y = _winBounds.Y };
                     var size = new Win32.SIZE { cx = _surfaceWidth, cy = _surfaceHeight };
                     var src = new Win32.POINT { X = 0, Y = 0 };
                     var blend = new Win32.BLENDFUNCTION
@@ -1817,7 +1873,7 @@ namespace FreefallWindows
                 oldBitmap = Win32.SelectObject(memDc, hBitmap);
                 var size = new Win32.SIZE { cx = bmp.Width, cy = bmp.Height };
                 var src = new Win32.POINT { X = 0, Y = 0 };
-                var dst = new Win32.POINT { X = _display.X, Y = _display.Y };
+                var dst = new Win32.POINT { X = _winBounds.X, Y = _winBounds.Y };
                 var blend = new Win32.BLENDFUNCTION
                 {
                     BlendOp = Win32.AC_SRC_OVER,
@@ -3856,6 +3912,74 @@ namespace FreefallWindows
                 var _ = w.Handle;
                 if (!w.VerifyClickThroughStyles()) return false;
             }
+            return true;
+        }
+
+        public bool VerifyNonFullscreenBounds(out string detail)
+        {
+            detail = "";
+            if (_windows.Count == 0)
+            {
+                detail = "no overlay windows created";
+                return false;
+            }
+            for (int i = 0; i < _windows.Count; i++)
+            {
+                var w = _windows[i];
+                var d = w.DisplayInfo;
+                if (d == null)
+                {
+                    detail = "window[" + i + "] missing DisplayInfo";
+                    return false;
+                }
+                Rectangle wb = w.Bounds;
+                Rectangle mon = new Rectangle(d.X, d.Y, Math.Max(1, d.Width), Math.Max(1, d.Height));
+                if (wb.Width <= 0 || wb.Height <= 0)
+                {
+                    detail = "window[" + i + "] invalid size " + wb;
+                    return false;
+                }
+                if (wb.Width >= mon.Width && wb.Height >= mon.Height)
+                {
+                    detail = "window[" + i + "] covers full monitor " + mon + " with bounds " + wb;
+                    return false;
+                }
+                if (wb.Left < mon.Left || wb.Top < mon.Top || wb.Right > mon.Right || wb.Bottom > mon.Bottom)
+                {
+                    detail = "window[" + i + "] extends outside monitor " + mon + " with bounds " + wb;
+                    return false;
+                }
+                Win32.RECT wr;
+                if (w.IsHandleCreated && Win32.GetWindowRect(w.Handle, out wr))
+                {
+                    int rw = wr.Right - wr.Left;
+                    int rh = wr.Bottom - wr.Top;
+                    if (rw >= mon.Width && rh >= mon.Height)
+                    {
+                        detail = "window[" + i + "] Win32 WindowRect " + rw + "x" + rh + " covers full monitor " + mon.Width + "x" + mon.Height;
+                        return false;
+                    }
+                }
+            }
+            // Verify auto-hide / no-taskbar fullscreen guard deterministically
+            var synthetic = new DisplayInfo
+            {
+                Id = 99,
+                X = 50000,
+                Y = 50000,
+                Width = 1920,
+                Height = 1080,
+                Scale = 1.0,
+                IsMain = false,
+                DeviceName = "\\\\.\\DISPLAY_SYNTHETIC_GUARD_TEST"
+            };
+            Rectangle guarded = MonitorOverlayWindow.ComputeOverlayWindowBounds(synthetic);
+            if (guarded != new Rectangle(50000, 50000, 1920, 1079))
+            {
+                detail = "synthetic auto-hide guard expected (50000,50000,1920x1079), got " + guarded;
+                return false;
+            }
+            detail = _windows.Count + " overlay window(s) strictly non-fullscreen";
             return true;
         }
 

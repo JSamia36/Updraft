@@ -170,6 +170,12 @@ namespace FreefallWindows
                         Console.Error.WriteLine("FAIL: layered alpha overlay click-through styles invalid");
                         return 4;
                     }
+                    string nonFullDetail;
+                    if (!overlay.VerifyNonFullscreenBounds(out nonFullDetail))
+                    {
+                        Console.Error.WriteLine("FAIL: overlay non-fullscreen bounds invalid: " + nonFullDetail);
+                        return 84;
+                    }
 
                     // Test Epic Pen user stroke + AI highlight + Undo + Clear
                     overlay.AddMark(new ScreenMark
@@ -936,7 +942,7 @@ namespace FreefallWindows
                             "SELF-TEST OK: displays=" + displays.Count +
                             ", frame=" + frame.Width + "x" + frame.Height + " (" + frame.JpegBytes.Length + " B)" +
                             ", target=" + autoTarget +
-                            ", multimon-ui=ok, dpapi=ok, layered-alpha=ok, drop-flight=ok, epic-pen=ok, bubble-dismiss=ok, target-preview=ok, pause-resume=ok, follow-up=ok, voice-tab-dark-light=ok, action-effects=ok, handsfree-vad=ok, macros=ok, vk-pro=ok, typing-plan=ok, virt-coords=ok, auto-mode=ok, guide-steps=ok, icons=ok, ico=ok, sound-cues=ok, disclosure=ok, history=ok, slider=ok, darkfield=ok, waveform=ok, command-palette=ok, mini-hud=ok, wake-word=ok, cli-status=ok, single-instance=ok, dialogs=ok, mainform=380px, theme-light-dark=ok, acrylic=ok, app-launcher=ok, elevenlabs-tts=ok, taskbar-clearance=ok, guide-gate=enforced"
+                            ", multimon-ui=ok, dpapi=ok, layered-alpha=ok, drop-flight=ok, epic-pen=ok, bubble-dismiss=ok, target-preview=ok, pause-resume=ok, follow-up=ok, voice-tab-dark-light=ok, action-effects=ok, handsfree-vad=ok, macros=ok, vk-pro=ok, typing-plan=ok, virt-coords=ok, auto-mode=ok, guide-steps=ok, icons=ok, ico=ok, sound-cues=ok, disclosure=ok, history=ok, slider=ok, darkfield=ok, waveform=ok, command-palette=ok, mini-hud=ok, wake-word=ok, cli-status=ok, single-instance=ok, dialogs=ok, mainform=380px, theme-light-dark=ok, acrylic=ok, app-launcher=ok, elevenlabs-tts=ok, taskbar-clearance=ok, overlay-nonfullscreen=ok, guide-gate=enforced"
                         );
                     }
                 }
