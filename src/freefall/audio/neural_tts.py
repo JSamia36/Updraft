@@ -1,8 +1,9 @@
-"""Free built-in Neural TTS backed by Microsoft Edge neural voices (zero API key).
+"""Free built-in Neural TTS backed by Microsoft Edge neural voices + optional offline Kokoro ONNX.
 
-Provides natural human MP3 synthesis via ``edge-tts``, an in-memory LRU cache
-for < 1 ms replay of repeated phrases, and graceful error handling so offline
-environments or missing packages never crash the local brain server.
+Provides natural human MP3 synthesis via ``edge-tts``, optional 100% offline WAV
+synthesis via ``kokoro-onnx``, an in-memory LRU cache for < 1 ms replay of
+repeated phrases, and in-flight request deduplication so background prefetching
+and incoming HTTP requests share a single synthesis task.
 """
 from __future__ import annotations
 
@@ -13,7 +14,11 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any
 
+from . import local_neural_tts
+
 DEFAULT_NEURAL_VOICE = "en-US-AvaMultilingualNeural"
+DEFAULT_TTS_ENGINE = "auto"
+VALID_TTS_ENGINES: frozenset[str] = frozenset({"auto", "edge", "kokoro"})
 MAX_TTS_TEXT_CHARS = 1200
 CACHE_MAX_ENTRIES = 48
 DEFAULT_SYNTH_TIMEOUT_S = 12.0
@@ -75,6 +80,23 @@ class TtsResult:
     rate: str
     cache_hit: bool
     elapsed_ms: float
+    engine: str = "edge"
+    content_type: str = "audio/mpeg"
+    cache_state: str = "miss"
+
+
+def normalize_engine(engine: str | None) -> str:
+    """Normalize requested TTS engine ('auto' | 'edge' | 'kokoro')."""
+    if engine is None:
+        return DEFAULT_TTS_ENGINE
+    if not isinstance(engine, str):
+        raise ValueError("engine must be one of: auto, edge, kokoro")
+    cleaned = engine.strip().lower()
+    if not cleaned:
+        return DEFAULT_TTS_ENGINE
+    if cleaned not in VALID_TTS_ENGINES:
+        raise ValueError(f"unsupported engine {engine!r}; expected auto, edge, or kokoro")
+    return cleaned
 
 
 def list_voices() -> list[dict[str, str]]:
@@ -143,31 +165,73 @@ def sanitize_tts_text(text: Any, *, max_chars: int = MAX_TTS_TEXT_CHARS) -> str:
 
 
 class NeuralTtsService:
-    """Async Edge Neural TTS synthesizer with bounded in-memory LRU cache."""
+    """Async Edge + optional offline Kokoro TTS synthesizer with LRU cache & in-flight deduplication."""
 
-    def __init__(self, *, max_entries: int = CACHE_MAX_ENTRIES, timeout_s: float = DEFAULT_SYNTH_TIMEOUT_S):
+    def __init__(
+        self,
+        *,
+        max_entries: int = CACHE_MAX_ENTRIES,
+        timeout_s: float = DEFAULT_SYNTH_TIMEOUT_S,
+        local_tts: local_neural_tts.LocalNeuralTts | None = None,
+    ):
         self.max_entries = max(1, int(max_entries))
         self.timeout_s = float(timeout_s)
-        self._cache: OrderedDict[tuple[str, str, str], bytes] = OrderedDict()
+        self._local_tts = local_tts or local_neural_tts.default_local_tts
+        # Cache values: (audio_bytes, actual_engine, content_type)
+        self._cache: OrderedDict[tuple[str, str, str, str], tuple[bytes, str, str]] = OrderedDict()
+        # Shared in-flight synthesis tasks keyed by (engine_mode, voice, rate_str, clean_text)
+        self._inflight: dict[tuple[str, str, str, str], asyncio.Task[tuple[bytes, str, str]]] = {}
 
     @property
     def cache_size(self) -> int:
         return len(self._cache)
 
+    @property
+    def inflight_count(self) -> int:
+        return len(self._inflight)
+
     def clear_cache(self) -> None:
         self._cache.clear()
 
-    def _cache_get(self, key: tuple[str, str, str]) -> bytes | None:
-        audio = self._cache.get(key)
-        if audio is not None:
+    def _cache_get(
+        self,
+        key: tuple[str, str, str, str],
+        *,
+        allow_cross_lookup: bool = True,
+    ) -> tuple[bytes, str, str] | None:
+        entry = self._cache.get(key)
+        if entry is not None:
             self._cache.move_to_end(key)
-        return audio
+            return entry
+        if not allow_cross_lookup:
+            return None
+        engine_mode, voice, rate_str, text = key
+        if engine_mode == "auto":
+            for alt in ("edge", "kokoro"):
+                alt_key = (alt, voice, rate_str, text)
+                alt_entry = self._cache.get(alt_key)
+                if alt_entry is not None:
+                    self._cache.move_to_end(alt_key)
+                    return alt_entry
+        elif engine_mode in ("edge", "kokoro"):
+            auto_key = ("auto", voice, rate_str, text)
+            auto_entry = self._cache.get(auto_key)
+            if auto_entry is not None and auto_entry[1] == engine_mode:
+                self._cache.move_to_end(auto_key)
+                return auto_entry
+        return None
 
-    def _cache_put(self, key: tuple[str, str, str], audio: bytes) -> None:
-        self._cache[key] = audio
+    def _cache_put(self, key: tuple[str, str, str, str], entry: tuple[bytes, str, str]) -> None:
+        self._cache[key] = entry
         self._cache.move_to_end(key)
         while len(self._cache) > self.max_entries:
             self._cache.popitem(last=False)
+
+    def _kokoro_available(self) -> bool:
+        try:
+            return bool(self._local_tts.is_available())
+        except Exception:
+            return False
 
     async def _synthesize_edge(self, text: str, voice: str, rate_str: str) -> bytes:
         try:
@@ -189,36 +253,170 @@ class NeuralTtsService:
             raise NeuralTtsUnavailable("edge-tts returned empty audio stream")
         return audio
 
+    async def _synthesize_kokoro(self, text: str, voice: str, rate_str: str) -> tuple[bytes, str]:
+        try:
+            return await self._local_tts.synthesize(text, voice=voice, rate=rate_str)
+        except local_neural_tts.LocalNeuralTtsUnavailable as exc:
+            raise NeuralTtsUnavailable(str(exc)) from exc
+        except NeuralTtsUnavailable:
+            raise
+        except Exception as exc:
+            raise NeuralTtsUnavailable(
+                f"Kokoro offline TTS failed ({type(exc).__name__}): {str(exc)[:180]}"
+            ) from exc
+
+    async def _run_engine(
+        self,
+        clean_text: str,
+        resolved_voice: str,
+        rate_str: str,
+        engine_mode: str,
+        effective_timeout: float,
+    ) -> tuple[bytes, str, str]:
+        if engine_mode == "kokoro":
+            try:
+                audio, ctype = await asyncio.wait_for(
+                    self._synthesize_kokoro(clean_text, resolved_voice, rate_str),
+                    timeout=effective_timeout,
+                )
+            except NeuralTtsUnavailable:
+                raise
+            except TimeoutError as exc:
+                raise NeuralTtsUnavailable(
+                    f"Kokoro offline TTS timed out after {effective_timeout:.1f}s"
+                ) from exc
+            except Exception as exc:
+                raise NeuralTtsUnavailable(
+                    f"Kokoro offline TTS failed ({type(exc).__name__}): {str(exc)[:180]}"
+                ) from exc
+            return audio, "kokoro", ctype
+
+        # "edge" or "auto" (Edge first; "auto" falls back to Kokoro if available)
+        edge_exc: NeuralTtsUnavailable | None = None
+        try:
+            audio = await asyncio.wait_for(
+                self._synthesize_edge(clean_text, resolved_voice, rate_str),
+                timeout=effective_timeout,
+            )
+            return audio, "edge", "audio/mpeg"
+        except NeuralTtsUnavailable as exc:
+            edge_exc = exc
+        except TimeoutError as exc:
+            edge_exc = NeuralTtsUnavailable(
+                f"Neural TTS timed out after {effective_timeout:.1f}s (offline or slow network)"
+            )
+            edge_exc.__cause__ = exc
+        except Exception as exc:
+            edge_exc = NeuralTtsUnavailable(
+                f"Neural TTS synthesis failed ({type(exc).__name__}): {str(exc)[:180]}"
+            )
+            edge_exc.__cause__ = exc
+
+        if engine_mode == "auto" and self._kokoro_available():
+            try:
+                audio, ctype = await asyncio.wait_for(
+                    self._synthesize_kokoro(clean_text, resolved_voice, rate_str),
+                    timeout=effective_timeout,
+                )
+                return audio, "kokoro", ctype
+            except Exception:
+                pass
+        raise edge_exc
+
+    def _start_inflight_task(
+        self,
+        key: tuple[str, str, str, str],
+        clean_text: str,
+        resolved_voice: str,
+        rate_str: str,
+        engine_mode: str,
+        effective_timeout: float,
+    ) -> asyncio.Task[tuple[bytes, str, str]]:
+        async def _runner() -> tuple[bytes, str, str]:
+            try:
+                entry = await self._run_engine(
+                    clean_text,
+                    resolved_voice,
+                    rate_str,
+                    engine_mode,
+                    effective_timeout,
+                )
+                self._cache_put(key, entry)
+                return entry
+            finally:
+                if self._inflight.get(key) is task:
+                    self._inflight.pop(key, None)
+
+        task: asyncio.Task[tuple[bytes, str, str]] = asyncio.create_task(_runner())
+        self._inflight[key] = task
+
+        def _consume_exception(t: asyncio.Task[tuple[bytes, str, str]]) -> None:
+            if not t.cancelled():
+                try:
+                    t.exception()
+                except Exception:
+                    pass
+
+        task.add_done_callback(_consume_exception)
+        return task
+
+    def _find_inflight(self, key: tuple[str, str, str, str]) -> asyncio.Task[tuple[bytes, str, str]] | None:
+        task = self._inflight.get(key)
+        if task is not None and not task.done():
+            return task
+        engine_mode, voice, rate_str, text = key
+        if engine_mode == "edge":
+            alt = self._inflight.get(("auto", voice, rate_str, text))
+            if alt is not None and not alt.done():
+                return alt
+        elif engine_mode == "auto":
+            alt = self._inflight.get(("edge", voice, rate_str, text))
+            if alt is not None and not alt.done():
+                return alt
+        return None
+
     async def synthesize(
         self,
         text: str,
         *,
         voice: str | None = None,
         rate: int | float | str | None = 0,
+        engine: str | None = DEFAULT_TTS_ENGINE,
         timeout_s: float | None = None,
     ) -> TtsResult:
-        """Synthesize `text` to MP3 bytes, using the LRU cache when available."""
+        """Synthesize `text` to audio bytes using LRU cache & in-flight task deduplication."""
         t0 = time.perf_counter()
         clean_text = sanitize_tts_text(text)
         resolved_voice = normalize_voice(voice)
         rate_str = rate_to_edge_str(rate)
-        key = (resolved_voice, rate_str, clean_text)
+        engine_mode = normalize_engine(engine)
+        key = (engine_mode, resolved_voice, rate_str, clean_text)
 
         cached = self._cache_get(key)
         if cached is not None:
+            audio, used_engine, ctype = cached
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             return TtsResult(
-                audio=cached,
+                audio=audio,
                 voice=resolved_voice,
                 rate=rate_str,
                 cache_hit=True,
                 elapsed_ms=elapsed_ms,
+                engine=used_engine,
+                content_type=ctype,
+                cache_state="hit",
             )
 
         effective_timeout = self.timeout_s if timeout_s is None else float(timeout_s)
+        existing = self._find_inflight(key)
+        joined_inflight = existing is not None
+        task = existing or self._start_inflight_task(
+            key, clean_text, resolved_voice, rate_str, engine_mode, effective_timeout
+        )
+
         try:
-            audio = await asyncio.wait_for(
-                self._synthesize_edge(clean_text, resolved_voice, rate_str),
+            audio, used_engine, ctype = await asyncio.wait_for(
+                asyncio.shield(task),
                 timeout=effective_timeout,
             )
         except NeuralTtsUnavailable:
@@ -232,7 +430,6 @@ class NeuralTtsService:
                 f"Neural TTS synthesis failed ({type(exc).__name__}): {str(exc)[:180]}"
             ) from exc
 
-        self._cache_put(key, audio)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         return TtsResult(
             audio=audio,
@@ -240,7 +437,32 @@ class NeuralTtsService:
             rate=rate_str,
             cache_hit=False,
             elapsed_ms=elapsed_ms,
+            engine=used_engine,
+            content_type=ctype,
+            cache_state="inflight" if joined_inflight else "miss",
         )
+
+    async def prefetch(
+        self,
+        text: str,
+        *,
+        voice: str | None = None,
+        rate: int | float | str | None = 0,
+        engine: str | None = DEFAULT_TTS_ENGINE,
+        timeout_s: float | None = None,
+    ) -> bool:
+        """Warm the cache in the background without ever raising."""
+        try:
+            await self.synthesize(
+                text,
+                voice=voice,
+                rate=rate,
+                engine=engine,
+                timeout_s=timeout_s,
+            )
+            return True
+        except Exception:
+            return False
 
 
 default_service = NeuralTtsService()
@@ -251,10 +473,30 @@ async def synthesize(
     *,
     voice: str | None = None,
     rate: int | float | str | None = 0,
+    engine: str | None = DEFAULT_TTS_ENGINE,
     timeout_s: float | None = None,
 ) -> TtsResult:
     """Synthesize text using the shared default NeuralTtsService."""
-    return await default_service.synthesize(text, voice=voice, rate=rate, timeout_s=timeout_s)
+    return await default_service.synthesize(
+        text,
+        voice=voice,
+        rate=rate,
+        engine=engine,
+        timeout_s=timeout_s,
+    )
+
+
+async def prefetch_neural_tts(
+    text: str,
+    *,
+    voice: str | None = None,
+    rate: int | float | str | None = 0,
+    engine: str | None = DEFAULT_TTS_ENGINE,
+    service: NeuralTtsService | None = None,
+) -> bool:
+    """Non-throwing background prefetch helper sharing in-flight tasks with POST /v1/tts."""
+    svc = service or default_service
+    return await svc.prefetch(text, voice=voice, rate=rate, engine=engine)
 
 
 def clear_cache() -> None:

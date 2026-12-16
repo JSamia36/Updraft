@@ -259,6 +259,7 @@ function Install-FreefallShortcuts {
             $shortcut = $wshShell.CreateShortcut($lnkPath)
             $shortcut.TargetPath = $ExePath
             $shortcut.WorkingDirectory = $WorkingDir
+            $shortcut.WindowStyle = 1
             $shortcut.Description = 'Updraft for Windows - Talk, it clicks or explains on screen'
             $shortcut.IconLocation = $iconLocation
             $shortcut.Save()

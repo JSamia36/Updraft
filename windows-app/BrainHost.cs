@@ -487,6 +487,135 @@ namespace FreefallWindows
             return Task.Run(() => RunSttTest(wavPath, sttSpec, keys));
         }
 
+        public async Task<string> RunDoctorJsonAsync(AppSettings settings, Dictionary<string, string> keys)
+        {
+            return await Task.Run(() => RunDoctorJson(settings, keys));
+        }
+
+        private string RunDoctorJson(AppSettings settings, Dictionary<string, string> keys)
+        {
+            var secrets = new List<string>();
+            lock (_lock)
+            {
+                if (_knownSecrets != null) secrets.AddRange(_knownSecrets);
+            }
+            if (keys != null)
+            {
+                foreach (var kv in keys)
+                {
+                    if (!string.IsNullOrWhiteSpace(kv.Value)) secrets.Add(kv.Value.Trim());
+                }
+            }
+
+            string repoRoot = FindRepoRoot();
+            string python = FindPythonExe(repoRoot);
+            var psi = new ProcessStartInfo
+            {
+                FileName = python,
+                Arguments = "-m freefall.cli doctor --json",
+                WorkingDirectory = repoRoot,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+
+            psi.EnvironmentVariables["PYTHONUTF8"] = "1";
+            psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
+            if (settings != null)
+            {
+                if (!string.IsNullOrWhiteSpace(settings.Provider))
+                {
+                    psi.EnvironmentVariables["FREEFALL_PROVIDER"] = settings.Provider.Trim();
+                }
+                if (!string.IsNullOrWhiteSpace(settings.BrainSttSpec))
+                {
+                    psi.EnvironmentVariables["FREEFALL_STT"] = settings.BrainSttSpec.Trim();
+                }
+            }
+
+            var supplied = new List<string>();
+            if (keys != null)
+            {
+                foreach (var kv in keys)
+                {
+                    if (!string.IsNullOrWhiteSpace(kv.Value))
+                    {
+                        psi.EnvironmentVariables[kv.Key] = kv.Value;
+                        supplied.Add(kv.Key);
+                    }
+                }
+            }
+            if (supplied.Count > 0)
+            {
+                psi.EnvironmentVariables["FREEFALL_APP_KEYS"] = string.Join(",", supplied);
+            }
+
+            Process p = null;
+            try
+            {
+                p = new Process { StartInfo = psi };
+                p.Start();
+                Task<string> outTask = p.StandardOutput.ReadToEndAsync();
+                Task<string> errTask = p.StandardError.ReadToEndAsync();
+
+                if (!p.WaitForExit(10000))
+                {
+                    KillProcessTree(p);
+                    EmitLog("[doctor] Timed out after 10s");
+                    return "{}";
+                }
+
+                string stdout = "";
+                try { if (outTask.Wait(1500)) stdout = outTask.Result ?? ""; } catch { }
+                try { errTask.Wait(500); } catch { }
+
+                string safeOut = RedactSecrets(stdout, secrets).Trim();
+                if (string.IsNullOrEmpty(safeOut))
+                {
+                    return "{}";
+                }
+
+                string jsonCandidate = ExtractJsonObjectString(safeOut);
+                if (string.IsNullOrEmpty(jsonCandidate))
+                {
+                    return "{}";
+                }
+                return jsonCandidate;
+            }
+            catch (Exception ex)
+            {
+                EmitLog("[doctor] Failed: " + RedactSecrets(ex.Message, secrets));
+                return "{}";
+            }
+            finally
+            {
+                if (p != null) { try { p.Dispose(); } catch { } }
+            }
+        }
+
+        private static string ExtractJsonObjectString(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            string trimmed = text.Trim();
+            int start = trimmed.IndexOf('{');
+            int end = trimmed.LastIndexOf('}');
+            if (start < 0 || end <= start) return null;
+
+            string candidate = trimmed.Substring(start, end - start + 1);
+            try
+            {
+                var js = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
+                var parsed = js.Deserialize<Dictionary<string, object>>(candidate);
+                if (parsed != null)
+                {
+                    return candidate;
+                }
+            }
+            catch { }
+            return null;
+        }
+
         private SttTestResult RunSttTest(string wavPath, string sttSpec, Dictionary<string, string> keys)
         {
             string cleanWav = (wavPath ?? "").Trim().Trim('"');

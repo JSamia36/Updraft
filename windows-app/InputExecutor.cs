@@ -796,7 +796,19 @@ namespace FreefallWindows
             }
             string tail = m.Groups[2].Value.Trim();
 
-            ElementTableSnapshot table = providedTable ?? LookupElementTable(null);
+            ElementTableSnapshot table = providedTable;
+            if (table == null && _capturer != null)
+            {
+                UiElementRef harvestedRef;
+                if (_capturer.TryGetUiElement(elemN, out harvestedRef) && harvestedRef != null)
+                {
+                    return ExecuteUiElementRefCommand(verb, elemN, tail, mode, driveConsent, harvestedRef);
+                }
+            }
+            if (table == null)
+            {
+                table = LookupElementTable(null);
+            }
             if (table == null)
             {
                 return new ExecOutcome { Ok = false, Error = "stale_target", Detail = "element table unavailable" };
@@ -983,6 +995,306 @@ namespace FreefallWindows
             }
 
             return new ExecOutcome { Ok = false, Error = "bad_command" };
+        }
+
+        private ExecOutcome ExecuteUiElementRefCommand(string verb, int elemN, string tail, string mode, bool driveConsent, UiElementRef uiRef)
+        {
+            if (uiRef == null || uiRef.AutomationElement == null)
+            {
+                return new ExecOutcome { Ok = false, Error = "stale_target", Detail = "element #" + elemN + " unavailable" };
+            }
+
+            AutomationElement el = uiRef.AutomationElement;
+            int livePid;
+            bool enabled;
+            bool isPassword;
+            Rectangle liveBounds = uiRef.GlobalRect;
+            Point center = uiRef.ScreenCenterPx;
+
+            try
+            {
+                livePid = el.Current.ProcessId;
+                if (livePid == OwnPid)
+                {
+                    return new ExecOutcome { Ok = false, Error = "off_target_element", Detail = "element belongs to Updraft" };
+                }
+                if (_capturer != null && _capturer.IsPrivateMode)
+                {
+                    if (_capturer.BoundTargetPid <= 0)
+                    {
+                        return new ExecOutcome { Ok = false, Error = "no_target_app" };
+                    }
+                    if (livePid != _capturer.BoundTargetPid)
+                    {
+                        return new ExecOutcome { Ok = false, Error = "off_target_element" };
+                    }
+                }
+                if (uiRef.ProcessId > 0 && livePid != uiRef.ProcessId)
+                {
+                    return new ExecOutcome { Ok = false, Error = "stale_target", Detail = "element #" + elemN + " process changed" };
+                }
+                if (el.Current.IsOffscreen)
+                {
+                    return new ExecOutcome { Ok = false, Error = "stale_target", Detail = "element #" + elemN + " is offscreen" };
+                }
+
+                enabled = el.Current.IsEnabled;
+                isPassword = el.Current.IsPassword;
+
+                var rect = el.Current.BoundingRectangle;
+                if (!rect.IsEmpty &&
+                    !double.IsNaN(rect.Left) && !double.IsNaN(rect.Top) &&
+                    !double.IsNaN(rect.Width) && !double.IsNaN(rect.Height) &&
+                    rect.Width >= 2.0 && rect.Height >= 2.0)
+                {
+                    liveBounds = new Rectangle(
+                        (int)Math.Round(rect.Left),
+                        (int)Math.Round(rect.Top),
+                        (int)Math.Round(rect.Width),
+                        (int)Math.Round(rect.Height));
+                    center = new Point(liveBounds.Left + liveBounds.Width / 2, liveBounds.Top + liveBounds.Height / 2);
+                }
+            }
+            catch (ElementNotAvailableException)
+            {
+                return new ExecOutcome { Ok = false, Error = "stale_target", Detail = "element #" + elemN + " is no longer available" };
+            }
+            catch
+            {
+                return new ExecOutcome { Ok = false, Error = "stale_target", Detail = "element #" + elemN + " became unavailable" };
+            }
+
+            if (verb == "point")
+            {
+                string label = Unquote(tail.TrimStart(':').Trim());
+                bool hasBounds = liveBounds.Width > 2 && liveBounds.Height > 2;
+                EmitVisualMark(mode, new ScreenMark
+                {
+                    Kind = MarkKind.Point,
+                    P1 = center,
+                    Label = label,
+                    Color = FreefallTheme.Canopy
+                }, center);
+                if (hasBounds)
+                {
+                    EmitVisualMark(mode, new ScreenMark
+                    {
+                        Kind = MarkKind.Highlight,
+                        Rect = liveBounds,
+                        Color = FreefallTheme.Canopy
+                    }, center);
+                }
+                return new ExecOutcome { Ok = true, Via = "noop", Detail = "point #" + elemN, CursorPoint = center };
+            }
+
+            if (verb != "focus" && !enabled)
+            {
+                return new ExecOutcome { Ok = false, Error = "element_disabled" };
+            }
+
+            if (mode == "dry-run")
+            {
+                if (_overlay != null)
+                {
+                    if (_overlay.Buddy != null) _overlay.Buddy.FlyTo(center, false);
+                    _overlay.AddMark(new ScreenMark
+                    {
+                        Kind = MarkKind.DryRun,
+                        P1 = center,
+                        Label = verb + " #" + elemN,
+                        ExpiresAt = DateTime.UtcNow.AddSeconds(6)
+                    });
+                }
+                EmitActionVisualized("Preview \u00B7 " + FriendlyVerbLabel(verb) + " #" + elemN, center, null);
+                return new ExecOutcome { Ok = true, Via = "dry-run", Detail = verb + " #" + elemN, CursorPoint = center };
+            }
+
+            if (mode == "drive" && !driveConsent)
+            {
+                return new ExecOutcome { Ok = false, Error = "drive_consent_required" };
+            }
+
+            if (verb == "focus")
+            {
+                bool staleFocus;
+                if (TryFocusElementStrict(el, out staleFocus))
+                {
+                    EmitActionVisualized("Focus", center, null);
+                    return new ExecOutcome { Ok = true, Via = "ax-focus", CursorPoint = center };
+                }
+                if (staleFocus)
+                {
+                    return new ExecOutcome { Ok = false, Error = "stale_target", Detail = "element #" + elemN + " went stale during focus" };
+                }
+                return FallbackClickAtScreenPoint(center, mode, driveConsent);
+            }
+
+            if (verb == "press" || verb == "click")
+            {
+                bool staleInvoke;
+                ExecOutcome invoked = TryInvokeElementStrict(el, center, out staleInvoke);
+                if (staleInvoke)
+                {
+                    return new ExecOutcome { Ok = false, Error = "stale_target", Detail = "element #" + elemN + " went stale during press" };
+                }
+                if (invoked != null)
+                {
+                    EmitActionVisualized("Click", center, null);
+                    return invoked;
+                }
+                return FallbackClickAtScreenPoint(center, mode, driveConsent);
+            }
+
+            if (verb == "type")
+            {
+                string rawText = tail;
+                if (rawText.StartsWith(":")) rawText = rawText.Substring(1).Trim();
+                string text = Unquote(rawText);
+                if (string.IsNullOrEmpty(text))
+                {
+                    return new ExecOutcome { Ok = false, Error = "bad_command" };
+                }
+
+                bool staleFocus;
+                bool focused = TryFocusElementStrict(el, out staleFocus);
+                if (staleFocus)
+                {
+                    return new ExecOutcome { Ok = false, Error = "stale_target", Detail = "element #" + elemN + " went stale before typing" };
+                }
+
+                if (mode == "background")
+                {
+                    try
+                    {
+                        object pat;
+                        if (!isPassword && el.TryGetCurrentPattern(ValuePattern.Pattern, out pat))
+                        {
+                            var vp = (ValuePattern)pat;
+                            if (!vp.Current.IsReadOnly)
+                            {
+                                vp.SetValue(text);
+                                EmitActionVisualized(FormatTypeActionLabel(text), center, null);
+                                return new ExecOutcome { Ok = true, Via = "ax-value", CursorPoint = center };
+                            }
+                        }
+                    }
+                    catch (ElementNotAvailableException)
+                    {
+                        return new ExecOutcome { Ok = false, Error = "stale_target", Detail = "element #" + elemN + " went stale during type" };
+                    }
+                    catch { }
+
+                    if (!driveConsent)
+                    {
+                        return new ExecOutcome { Ok = false, Error = "Background UIA could not type into #" + elemN };
+                    }
+                }
+
+                int fgPid = 0;
+                string fgName = null;
+                bool targetIsForeground = Win32.ForegroundWindowInfo(out fgPid, out fgName) && fgPid == livePid;
+                if (!focused || !targetIsForeground)
+                {
+                    var clickOut = FallbackClickAtScreenPoint(center, "drive", driveConsent);
+                    if (!clickOut.Ok) return clickOut;
+                    PaceSleep(45);
+                }
+
+                if (_capturer != null && _capturer.IsPrivateMode)
+                {
+                    if (!Win32.ForegroundWindowInfo(out fgPid, out fgName) || fgPid != _capturer.BoundTargetPid)
+                    {
+                        bool becameFront = false;
+                        for (int i = 0; i < 16; i++)
+                        {
+                            Thread.Sleep(25);
+                            if (Win32.ForegroundWindowInfo(out fgPid, out fgName) && fgPid == _capturer.BoundTargetPid)
+                            {
+                                becameFront = true;
+                                break;
+                            }
+                        }
+                        if (!becameFront)
+                        {
+                            return new ExecOutcome { Ok = false, Error = "off_target_element", LocalNote = "Target app is not frontmost" };
+                        }
+                    }
+                }
+
+                if (text.Length >= 80 || text.IndexOf('\n') >= 0)
+                {
+                    ExecOutcome pasteOut = ExecutePaste(text);
+                    if (pasteOut.Ok)
+                    {
+                        pasteOut.CursorPoint = center;
+                        return pasteOut;
+                    }
+                }
+
+                EmitActionVisualized(FormatTypeActionLabel(text), center, null);
+                PostUnicodePaced(text);
+                return new ExecOutcome { Ok = true, Via = "hid-events", CursorPoint = center };
+            }
+
+            return new ExecOutcome { Ok = false, Error = "bad_command" };
+        }
+
+        private static bool TryFocusElementStrict(AutomationElement el, out bool isStale)
+        {
+            isStale = false;
+            if (el == null) return false;
+            try
+            {
+                if (el.Current.IsKeyboardFocusable)
+                {
+                    el.SetFocus();
+                    return true;
+                }
+            }
+            catch (ElementNotAvailableException)
+            {
+                isStale = true;
+            }
+            catch { }
+            return false;
+        }
+
+        private static ExecOutcome TryInvokeElementStrict(AutomationElement el, Point center, out bool isStale)
+        {
+            isStale = false;
+            if (el == null) return null;
+            try
+            {
+                object pat;
+                if (el.TryGetCurrentPattern(InvokePattern.Pattern, out pat))
+                {
+                    ((InvokePattern)pat).Invoke();
+                    return new ExecOutcome { Ok = true, Via = "ax-press", CursorPoint = center };
+                }
+                if (el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pat))
+                {
+                    ((SelectionItemPattern)pat).Select();
+                    return new ExecOutcome { Ok = true, Via = "ax-press", CursorPoint = center };
+                }
+                if (el.TryGetCurrentPattern(TogglePattern.Pattern, out pat))
+                {
+                    ((TogglePattern)pat).Toggle();
+                    return new ExecOutcome { Ok = true, Via = "ax-press", CursorPoint = center };
+                }
+                if (el.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out pat))
+                {
+                    var ep = (ExpandCollapsePattern)pat;
+                    if (ep.Current.ExpandCollapseState == ExpandCollapseState.Collapsed) ep.Expand();
+                    else ep.Collapse();
+                    return new ExecOutcome { Ok = true, Via = "ax-press", CursorPoint = center };
+                }
+            }
+            catch (ElementNotAvailableException)
+            {
+                isStale = true;
+            }
+            catch { }
+            return null;
         }
 
         private ExecOutcome FallbackClickAtScreenPoint(Point screenPt, string mode, bool driveConsent)

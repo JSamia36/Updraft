@@ -13,6 +13,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import instant
+from ..audio.neural_tts import DEFAULT_NEURAL_VOICE, DEFAULT_TTS_ENGINE, prefetch_neural_tts
 from ..audio.stt import make_stt, strip_wake_word
 from ..brain import BrainConfig
 from ..brain.app_profiles import profile_for_app, profiles_for_prompt
@@ -23,7 +24,7 @@ from ..clock import SessionClock
 from ..decide import Question, get_decider
 from ..providers import get_provider
 from ..tasks import TaskStore
-from ..elements import ElementStore
+from ..elements import ElementStore, sanitize_client_elements
 from ..types import Frame
 from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
 
@@ -361,6 +362,7 @@ class Session:
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
         self.request_pointer = None  # {x, y} global points sent with the current request
+        self._prefetch_tasks: set[asyncio.Task] = set()
         self.telemetry = None  # also set by the bench for planner runs
         if getattr(cfg, "log_sessions", False):
             from ..telemetry import Telemetry
@@ -635,6 +637,10 @@ class Session:
                 sanitized_board_context = (
                     _sanitize_board_context(d["board_context"]) if has_board_context else None
                 )
+                has_elements = "elements" in d
+                sanitized_elements = (
+                    sanitize_client_elements(d["elements"]) if has_elements else None
+                )
                 self.state.update(d)
                 if sanitized_macros is not None:
                     self.state["macros"] = sanitized_macros
@@ -645,6 +651,11 @@ class Session:
                         self.state.pop("board_context", None)
                     else:
                         self.state["board_context"] = sanitized_board_context
+                if has_elements:
+                    if sanitized_elements:
+                        self.state["elements"] = sanitized_elements
+                    else:
+                        self.state.pop("elements", None)
                 if "drive_consent" in d:
                     self.consent = d["drive_consent"] is True
                     if not self.consent and self.mode == "drive":
@@ -730,6 +741,25 @@ class Session:
 
         return get_pointer(self.cfg.pointer, self.cfg)
 
+    def prefetch_say_tts(self, text: str) -> asyncio.Task | None:
+        """Kick off non-blocking Neural TTS prefetch for a dispatched ``say`` line."""
+        if self.local or self.ws is None or self.state.get("tts_prefetch") is False:
+            return None
+        if not isinstance(text, str) or not text.strip():
+            return None
+        voice = self.state.get("tts_voice") or self.state.get("neural_voice") or DEFAULT_NEURAL_VOICE
+        rate = self.state.get("tts_rate") if "tts_rate" in self.state else self.state.get("voice_rate", 0)
+        engine = self.state.get("tts_engine") or DEFAULT_TTS_ENGINE
+        try:
+            task = asyncio.create_task(
+                prefetch_neural_tts(text, voice=voice, rate=rate, engine=engine)
+            )
+        except RuntimeError:
+            return None
+        self._prefetch_tasks.add(task)
+        task.add_done_callback(self._prefetch_tasks.discard)
+        return task
+
     def _record_history(self, mode, request, outcome):
         req = str(request or "").strip()[:300]
         if not req:
@@ -785,7 +815,7 @@ class Session:
         )
         state_hint = {
             k: v for k, v in self.state.items()
-            if k not in ("drive_consent", "open_apps", "macros", "displays_info", "board_context")
+            if k not in ("drive_consent", "open_apps", "macros", "displays_info", "board_context", "elements")
         }
         if state_hint:
             b.hints.append("Client state (untrusted): " + json.dumps(state_hint)[:1024])
@@ -1228,6 +1258,10 @@ class Session:
             if self.capture:
                 cleanup.callback(self.capture.stop)
             cleanup.push_async_callback(self.live_stop, notify=False)
+            for task in list(self._prefetch_tasks):
+                if not task.done():
+                    task.cancel()
+            self._prefetch_tasks.clear()
             await self.stop(False)
 
     async def call(self, op, **args):

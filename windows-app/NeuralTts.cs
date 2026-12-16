@@ -42,6 +42,7 @@ namespace FreefallWindows
         public const int RequestTimeoutMs = 6000;
         public const int MaxCachedPhrases = 32;
         public const int MaxCachedTextLength = 320;
+        public const int MaxPrefetchTextLength = 600;
         public const int MaxCachedAudioBytes = 512 * 1024;
 
         public static readonly NeuralVoiceInfo[] BuiltInVoices = new[]
@@ -85,6 +86,7 @@ namespace FreefallWindows
             public string VoiceId;
             public int Rate;
             public byte[] PreloadedMp3;
+            public string PrefetchNextText;
             public Action<string, string> OnFallback;
         }
 
@@ -107,6 +109,9 @@ namespace FreefallWindows
         private readonly Dictionary<string, LinkedListNode<CacheEntry>> _cacheMap = new Dictionary<string, LinkedListNode<CacheEntry>>(StringComparer.Ordinal);
         private readonly LinkedList<CacheEntry> _cacheLru = new LinkedList<CacheEntry>();
         private readonly object _playingLock = new object();
+        private readonly object _prefetchLock = new object();
+        private readonly Dictionary<string, Task> _inFlightPrefetches = new Dictionary<string, Task>(StringComparer.Ordinal);
+        private readonly List<HttpWebRequest> _activePrefetchRequests = new List<HttpWebRequest>();
 
         private Thread _workerThread;
         private HttpWebRequest _activeRequest;
@@ -307,6 +312,191 @@ namespace FreefallWindows
             {
                 try { reqToAbort.Abort(); } catch { }
             }
+            if (interrupt)
+            {
+                AbortAllPrefetchRequests();
+            }
+        }
+
+        public void SpeakSentences(
+            IList<string> sentences,
+            int brainPort,
+            string voiceId,
+            int rate,
+            bool interrupt,
+            Action<string, string> onFallback)
+        {
+            if (sentences == null || sentences.Count == 0) return;
+
+            var cleaned = new List<string>(sentences.Count);
+            for (int i = 0; i < sentences.Count; i++)
+            {
+                if (!string.IsNullOrWhiteSpace(sentences[i]))
+                {
+                    string s = sentences[i].Trim();
+                    if (s.Length > 4000) s = s.Substring(0, 4000);
+                    cleaned.Add(s);
+                }
+            }
+            if (cleaned.Count == 0) return;
+
+            int effectivePort = (brainPort >= 1 && brainPort <= 65535) ? brainPort : BrainPort;
+            string normVoice = NormalizeVoiceId(voiceId);
+            int normRate = NormalizeRate(rate);
+            HttpWebRequest reqToAbort = null;
+            int genSnapshot = 0;
+
+            lock (_lock)
+            {
+                if (_disposed) return;
+                if (interrupt)
+                {
+                    _generation++;
+                    _queue.Clear();
+                    reqToAbort = _activeRequest;
+                    _activeRequest = null;
+                    _cancelEvent.Set();
+                }
+                genSnapshot = _generation;
+
+                for (int i = 0; i < cleaned.Count; i++)
+                {
+                    _queue.Enqueue(new SpeakJob
+                    {
+                        Text = cleaned[i],
+                        Port = effectivePort,
+                        VoiceId = normVoice,
+                        Rate = normRate,
+                        PrefetchNextText = (i + 1 < cleaned.Count) ? cleaned[i + 1] : null,
+                        OnFallback = onFallback
+                    });
+                }
+                EnsureWorkerStartedLocked();
+                _workEvent.Set();
+            }
+
+            if (reqToAbort != null)
+            {
+                try { reqToAbort.Abort(); } catch { }
+            }
+            if (interrupt)
+            {
+                AbortAllPrefetchRequests();
+            }
+
+            if (cleaned.Count >= 2)
+            {
+                StartPrefetchForGeneration(cleaned[1], effectivePort, normVoice, normRate, genSnapshot);
+            }
+        }
+
+        public Task PrefetchAsync(string text, int brainPort, string voiceId, int rate)
+        {
+            int gen;
+            lock (_lock)
+            {
+                if (_disposed) return Task.FromResult(0);
+                gen = _generation;
+            }
+            return StartPrefetchForGeneration(text, brainPort, voiceId, rate, gen);
+        }
+
+        private Task StartPrefetchForGeneration(string text, int brainPort, string voiceId, int rate, int gen)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return Task.FromResult(0);
+            string clean = text.Trim();
+            if (clean.Length == 0 || clean.Length > MaxPrefetchTextLength) return Task.FromResult(0);
+
+            int effectivePort = (brainPort >= 1 && brainPort <= 65535) ? brainPort : BrainPort;
+            string normVoice = NormalizeVoiceId(voiceId);
+            int normRate = NormalizeRate(rate);
+            string cacheKey = BuildCacheKey(normVoice, normRate, clean);
+
+            byte[] existing;
+            if (TryGetCached(cacheKey, out existing) && existing != null && existing.Length >= 128)
+            {
+                return Task.FromResult(0);
+            }
+
+            lock (_prefetchLock)
+            {
+                Task inFlight;
+                if (_inFlightPrefetches.TryGetValue(cacheKey, out inFlight) && inFlight != null && !inFlight.IsCompleted)
+                {
+                    return inFlight;
+                }
+
+                Task task = Task.Run(delegate
+                {
+                    try
+                    {
+                        if (!IsGenerationCurrent(gen)) return;
+                        byte[] mp3 = FetchMp3ForPrefetch(clean, effectivePort, normVoice, normRate, gen);
+                        if (mp3 != null && mp3.Length >= 128 && IsGenerationCurrent(gen))
+                        {
+                            PutCached(cacheKey, mp3);
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        lock (_prefetchLock)
+                        {
+                            Task cur;
+                            if (_inFlightPrefetches.TryGetValue(cacheKey, out cur) && cur != null && cur.IsCompleted)
+                            {
+                                _inFlightPrefetches.Remove(cacheKey);
+                            }
+                        }
+                    }
+                });
+                _inFlightPrefetches[cacheKey] = task;
+                return task;
+            }
+        }
+
+        private void AbortAllPrefetchRequests()
+        {
+            List<HttpWebRequest> toAbort = null;
+            lock (_prefetchLock)
+            {
+                if (_activePrefetchRequests.Count > 0)
+                {
+                    toAbort = new List<HttpWebRequest>(_activePrefetchRequests);
+                    _activePrefetchRequests.Clear();
+                }
+                _inFlightPrefetches.Clear();
+            }
+            if (toAbort != null)
+            {
+                for (int i = 0; i < toAbort.Count; i++)
+                {
+                    try { toAbort[i].Abort(); } catch { }
+                }
+            }
+        }
+
+        private void WaitForInFlightPrefetch(string cacheKey, int gen)
+        {
+            Task inFlight = null;
+            lock (_prefetchLock)
+            {
+                _inFlightPrefetches.TryGetValue(cacheKey, out inFlight);
+            }
+            if (inFlight == null || inFlight.IsCompleted) return;
+
+            var sw = Stopwatch.StartNew();
+            while (!inFlight.IsCompleted && IsGenerationCurrent(gen) && sw.ElapsedMilliseconds < RequestTimeoutMs)
+            {
+                try
+                {
+                    if (_cancelEvent.Wait(10)) break;
+                }
+                catch
+                {
+                    break;
+                }
+            }
         }
 
         public void Stop()
@@ -328,6 +518,7 @@ namespace FreefallWindows
             {
                 try { reqToAbort.Abort(); } catch { }
             }
+            AbortAllPrefetchRequests();
             SetPlaying(false);
         }
 
@@ -505,14 +696,29 @@ namespace FreefallWindows
 
             byte[] mp3Bytes = job.PreloadedMp3;
             string cacheKey = BuildCacheKey(job.VoiceId, job.Rate, job.Text);
-            bool cacheEligible = job.Text != null && job.Text.Length <= MaxCachedTextLength;
+            bool cacheLookupEligible = job.Text != null && job.Text.Length <= MaxPrefetchTextLength;
+            bool cacheStoreEligible = job.Text != null && job.Text.Length <= MaxCachedTextLength;
 
-            if (mp3Bytes == null && cacheEligible)
+            if (!string.IsNullOrWhiteSpace(job.PrefetchNextText))
+            {
+                StartPrefetchForGeneration(job.PrefetchNextText, job.Port, job.VoiceId, job.Rate, gen);
+            }
+
+            if (mp3Bytes == null && cacheLookupEligible)
             {
                 byte[] cached;
                 if (TryGetCached(cacheKey, out cached) && cached != null && cached.Length >= 128)
                 {
                     mp3Bytes = cached;
+                }
+                else
+                {
+                    WaitForInFlightPrefetch(cacheKey, gen);
+                    if (!IsGenerationCurrent(gen)) return;
+                    if (TryGetCached(cacheKey, out cached) && cached != null && cached.Length >= 128)
+                    {
+                        mp3Bytes = cached;
+                    }
                 }
             }
 
@@ -526,7 +732,7 @@ namespace FreefallWindows
                     {
                         throw new InvalidOperationException("Local neural TTS returned empty audio.");
                     }
-                    if (cacheEligible)
+                    if (cacheStoreEligible)
                     {
                         PutCached(cacheKey, mp3Bytes);
                     }
@@ -585,7 +791,8 @@ namespace FreefallWindows
             {
                 { "text", text ?? "" },
                 { "voice", NormalizeVoiceId(voiceId) },
-                { "rate", NormalizeRate(rate) }
+                { "rate", NormalizeRate(rate) },
+                { "engine", "auto" }
             };
             byte[] bodyBytes = Encoding.UTF8.GetBytes(js.Serialize(payload));
 
@@ -663,6 +870,76 @@ namespace FreefallWindows
                 lock (_lock)
                 {
                     if (_activeRequest == req) _activeRequest = null;
+                }
+            }
+        }
+
+        private byte[] FetchMp3ForPrefetch(string text, int port, string voiceId, int rate, int gen)
+        {
+            string url = BuildEndpointUrl(port);
+            if (!IsValidLocalTtsUrl(url) || !IsGenerationCurrent(gen)) return null;
+
+            var js = new JavaScriptSerializer();
+            var payload = new Dictionary<string, object>
+            {
+                { "text", text ?? "" },
+                { "voice", NormalizeVoiceId(voiceId) },
+                { "rate", NormalizeRate(rate) },
+                { "engine", "auto" }
+            };
+            byte[] bodyBytes = Encoding.UTF8.GetBytes(js.Serialize(payload));
+
+            var req = (HttpWebRequest)WebRequest.Create(url);
+            req.Method = "POST";
+            req.Timeout = RequestTimeoutMs;
+            req.ReadWriteTimeout = RequestTimeoutMs;
+            req.ContentType = "application/json";
+            req.Accept = "audio/mpeg";
+            req.Proxy = null;
+            req.ContentLength = bodyBytes.Length;
+
+            lock (_prefetchLock)
+            {
+                if (!IsGenerationCurrent(gen)) return null;
+                _activePrefetchRequests.Add(req);
+            }
+
+            try
+            {
+                using (var reqStream = req.GetRequestStream())
+                {
+                    reqStream.Write(bodyBytes, 0, bodyBytes.Length);
+                }
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                {
+                    int code = (int)resp.StatusCode;
+                    if (code < 200 || code >= 300) return null;
+                    using (var respStream = resp.GetResponseStream())
+                    {
+                        if (respStream == null) return null;
+                        using (var ms = new MemoryStream(16384))
+                        {
+                            byte[] buf = new byte[8192];
+                            int n;
+                            while ((n = respStream.Read(buf, 0, buf.Length)) > 0)
+                            {
+                                if (!IsGenerationCurrent(gen)) return null;
+                                ms.Write(buf, 0, n);
+                            }
+                            return ms.ToArray();
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                return null;
+            }
+            finally
+            {
+                lock (_prefetchLock)
+                {
+                    _activePrefetchRequests.Remove(req);
                 }
             }
         }
@@ -786,6 +1063,7 @@ namespace FreefallWindows
             {
                 try { reqToAbort.Abort(); } catch { }
             }
+            AbortAllPrefetchRequests();
 
             if (toJoin != null && toJoin.IsAlive && Thread.CurrentThread != toJoin)
             {

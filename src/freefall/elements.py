@@ -15,6 +15,7 @@ screenshot does not show reaches a model through the table.
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -22,6 +23,8 @@ from typing import Any
 from .commands import element_name, element_role, quote
 
 MAX_ELEMENTS = 150  # what the prompt may carry; the client sends at most this many
+MAX_CLIENT_ELEMENTS = 45  # Windows UIA element lines sent via client.state["elements"]
+MAX_CLIENT_ELEMENT_CHARS = 220
 MAX_WIRE_ELEMENTS = 300  # a table longer than this is refused outright
 MAX_TEXT = 200
 PROMPT_VALUE_CHARS = 60
@@ -140,6 +143,108 @@ def parse_table(data: dict) -> ElementTable:
             break
     capped = len(out) >= MAX_ELEMENTS and len(els) > len(out)
     return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped)
+
+
+_UIA_LINE_RE = re.compile(
+    r"^#(\d{1,6})\s+(?:\[([^\]]+)\]|([A-Za-z0-9_.-]+))(?:\s+(.*?))?(?:\s*@\s*(-?\d+)\s*[,\s]\s*(-?\d+))?\s*$"
+)
+_QUOTED_NAME_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
+
+
+def sanitize_client_elements(
+    raw: Any,
+    *,
+    max_items: int = MAX_CLIENT_ELEMENTS,
+    max_chars: int = MAX_CLIENT_ELEMENT_CHARS,
+) -> list[str]:
+    """Validate, sanitize, deduplicate, and bound client-supplied UIA element lines.
+
+    Accepts strings like ``#1 [Button] "Save" @ 420 88`` from ``client.state["elements"]``.
+    Strips control/non-printable characters, collapses whitespace, deduplicates preserving
+    order, and prioritizes ``#N``-prefixed entries up to ``max_items`` (default 45).
+    """
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("invalid elements")
+    limit = max(1, int(max_items))
+    numbered: list[str] = []
+    other: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        cleaned = " ".join("".join(ch if ch.isprintable() else " " for ch in item).split())[:max_chars].strip()
+        if not cleaned or cleaned in seen:
+            continue
+        seen.add(cleaned)
+        if cleaned.startswith("#"):
+            numbered.append(cleaned)
+        else:
+            other.append(cleaned)
+        if len(numbered) >= limit:
+            break
+    combined = numbered + other
+    return combined[:limit]
+
+
+def parse_client_element_lines(
+    lines: list[str] | None,
+    *,
+    frame_seq: int = 0,
+    width: int = 1920,
+    height: int = 1080,
+    table_id: str = "uia",
+) -> ElementTable | None:
+    """Build a lightweight ``ElementTable`` from sanitized Windows UIA element lines.
+
+    Enables ``LineParser`` and ``WireSink`` to parse and dispatch ``press #N``,
+    ``type #N "text"``, ``focus #N``, and ``point #N "label"`` when the client
+    provides ``client.state["elements"]`` (e.g. ``#1 [Button] "Save" @ 420 88``).
+    """
+    if not lines:
+        return None
+    out: dict[int, dict[str, Any]] = {}
+    for line in lines[:MAX_CLIENT_ELEMENTS]:
+        if not isinstance(line, str):
+            continue
+        m = _UIA_LINE_RE.match(line.strip())
+        if not m:
+            continue
+        n = int(m.group(1))
+        if n < 1 or n in out:
+            continue
+        role = (m.group(2) or m.group(3) or "element").strip()[:64]
+        middle = (m.group(4) or "").strip()
+        cx = int(m.group(5)) if m.group(5) is not None else 0
+        cy = int(m.group(6)) if m.group(6) is not None else 0
+        title = ""
+        if middle:
+            qm = _QUOTED_NAME_RE.search(middle)
+            if qm:
+                title = qm.group(1).replace('\\"', '"').replace("\\\\", "\\").strip()[:MAX_TEXT]
+            else:
+                title = middle[:MAX_TEXT]
+        el: dict[str, Any] = {
+            "role": role,
+            "x": max(0, cx),
+            "y": max(0, cy),
+            "w": 1,
+            "h": 1,
+        }
+        if title:
+            el["title"] = title
+        out[n] = el
+    if not out:
+        return None
+    return ElementTable(
+        table=table_id,
+        frame_seq=max(0, int(frame_seq)),
+        width=max(1, int(width)),
+        height=max(1, int(height)),
+        elements=out,
+        truncated=len(lines) >= MAX_CLIENT_ELEMENTS,
+    )
 
 
 class ElementStore:

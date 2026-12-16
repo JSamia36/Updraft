@@ -9,6 +9,7 @@ newest frame, held modifiers and confirmed commands.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 import sys
 import time
@@ -25,6 +26,7 @@ from ..commands import (
 )
 from ..decide import base as dq
 from ..decide.base import Decider
+from ..elements import MAX_CLIENT_ELEMENTS, parse_client_element_lines, sanitize_client_elements
 from ..providers.base import Message, Provider
 from ..safety.gate import SafetyGate, Verdict
 from ..safety.killswitch import KillSwitch
@@ -35,11 +37,26 @@ from .prompt import build_context, system_prompt
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
 
+UNCHANGED_FRAME_HINT = (
+    "Screen did not change after your last action — verify focus, prefer element #N "
+    "or a keyboard shortcut, or click a different target instead of repeating the exact same click."
+)
+
 STUCK_RECOVERY_HINT = (
     "Recovery: the screen did not change after your last action. "
     "The target window may not be focused, may be behind another window, or the click missed. "
     'Try open "App Name", a keyboard shortcut (e.g. ctrl+n, alt+tab), or inspect X Y W H to zoom in before clicking.'
 )
+
+
+def frame_fingerprint(frame: Frame | None) -> str | None:
+    """Fast lightweight JPEG fingerprint (first 4 KB + last 4 KB + total byte length)."""
+    if frame is None or not frame.jpeg:
+        return None
+    data = frame.jpeg
+    sample = data[:4096] + data[-4096:] if len(data) > 8192 else data
+    digest = hashlib.blake2b(sample, digest_size=8).hexdigest()
+    return f"{len(data)}:{digest}"
 
 
 @dataclass
@@ -163,6 +180,7 @@ class Brain:
         user_idle: Callable[[], float] | None = None,
         pointer=None,
         elements=None,
+        client_elements: list[str] | None = None,
         open_apps: list[str] | None = None,
         displays_info: list[dict] | None = None,
         board_context: dict | None = None,
@@ -216,6 +234,9 @@ class Brain:
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
         self._open_apps: list[str] | None = list(open_apps) if open_apps is not None else None
+        self._client_elements: list[str] | None = (
+            sanitize_client_elements(list(client_elements)) if client_elements is not None else None
+        )
         self._displays_info: list[dict] | None = list(displays_info) if displays_info is not None else None
         self._board_context: dict | None = dict(board_context) if isinstance(board_context, dict) else None
         # Stuck-loop detector: track unchanged frames & repeated mutating commands across turns.
@@ -223,6 +244,7 @@ class Brain:
         self._last_turn_actions: list[str] = []
         self._turn_mutating_actions: list[str] = []
         self._turn_start_jpeg: bytes | None = None
+        self._turn_start_fingerprint: str | None = None
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -613,10 +635,29 @@ class Brain:
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
         self._turn_start_jpeg = frame.jpeg
+        self._turn_start_fingerprint = frame_fingerprint(frame)
         # The element table read for this frame (the client sends it just
-        # after the frame); none when the client sends no tables or its newest
-        # one is for another frame size.
-        self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        # after the frame); falls back to Windows UIA elements in client.state["elements"].
+        ax_table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        prompt_elements: list[str] | None = None
+        elements_truncated = False
+        if ax_table is not None:
+            self.table = ax_table
+            prompt_elements = ax_table.lines(self.space)
+            elements_truncated = bool(ax_table.truncated)
+        else:
+            uia_lines = self.client_elements()
+            if uia_lines:
+                self.table = parse_client_element_lines(
+                    uia_lines,
+                    frame_seq=frame.seq,
+                    width=frame.width,
+                    height=frame.height,
+                )
+                prompt_elements = uia_lines
+                elements_truncated = len(uia_lines) >= MAX_CLIENT_ELEMENTS
+            else:
+                self.table = None
         table = self.table
         request_t = self.clock.now()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
@@ -642,8 +683,8 @@ class Brain:
             hints=self.hints,
             dry_run=self.cfg.dry_run,
             space=self.space,
-            elements=table.lines(self.space) if table else None,
-            elements_truncated=bool(table and table.truncated),
+            elements=prompt_elements,
+            elements_truncated=elements_truncated,
             guide=self.cfg.guide,
             auto_escalate=can_escalate,
             background=self.cfg.background,
@@ -658,7 +699,7 @@ class Brain:
         prompt = system_prompt(
             self.space,
             pointer=self.pointer is not None and not self.cfg.guide,
-            elements=bool(table),
+            elements=bool(prompt_elements),
             guide=self.cfg.guide,
             auto_escalate=can_escalate,
         )
@@ -920,9 +961,26 @@ class Brain:
                 return dict(ctx)
         return None
 
+    def client_elements(self) -> list[str] | None:
+        """Windows UIA element lines from client.state["elements"] (sanitized, max 45)."""
+        if self._client_elements is not None:
+            return list(self._client_elements) or None
+        executor = getattr(self, "executor", None)
+        session = getattr(executor, "s", None)
+        state = getattr(session, "state", None)
+        if isinstance(state, dict):
+            raw = state.get("elements")
+            if isinstance(raw, list):
+                try:
+                    cleaned = sanitize_client_elements(raw)
+                except ValueError:
+                    return None
+                return cleaned or None
+        return None
+
     def _check_stuck_loop(self, turn: int) -> None:
-        """Detect repeated identical mutating commands or 2 consecutive
-        mutating turns with unchanged screen pixels, and inject recovery guidance."""
+        """Detect unchanged screen after mutating actions (fast frame fingerprint)
+        and repeated identical actions across turns, injecting self-correction hints."""
         if self.cfg.guide or not self._turn_mutated or self._done_summary is not None:
             if not self._turn_mutated:
                 self._last_turn_actions = []
@@ -930,14 +988,23 @@ class Brain:
         actions = list(self._turn_mutating_actions)
         repeated = bool(self._last_turn_actions) and any(a in self._last_turn_actions for a in actions)
         post = self.ring.newest()
+        post_fp = frame_fingerprint(post)
         same_pixels = (
             not self.cfg.dry_run
-            and post is not None
-            and self._turn_start_jpeg is not None
-            and post.jpeg == self._turn_start_jpeg
+            and post_fp is not None
+            and self._turn_start_fingerprint is not None
+            and post_fp == self._turn_start_fingerprint
         )
         if same_pixels:
             self._unchanged_turns += 1
+            if UNCHANGED_FRAME_HINT not in self.feedback:
+                self.feedback.append(UNCHANGED_FRAME_HINT)
+            self._log(
+                "unchanged_frame",
+                turn=turn,
+                unchanged_turns=self._unchanged_turns,
+                fingerprint=post_fp,
+            )
         elif not self.cfg.dry_run:
             self._unchanged_turns = 0
         self._last_turn_actions = actions

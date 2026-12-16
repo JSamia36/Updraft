@@ -104,6 +104,7 @@ try {
     Write-Host "[3/5] Staging portable bundle in $stageDir..."
 
     $requiredRootFiles = @(
+        'Launch Updraft.vbs',
         'Launch Updraft.cmd',
         'Setup Updraft.cmd',
         'README-SETUP.txt',
@@ -179,7 +180,7 @@ try {
     }
 
     $allFiles = Get-ChildItem -LiteralPath $stageDir -Recurse -File -Force
-    $textExts = @('.py', '.cs', '.ps1', '.cmd', '.bat', '.txt', '.md', '.toml', '.json', '.example', '.manifest', '.cfg', '.ini', '.yml', '.yaml')
+    $textExts = @('.py', '.cs', '.ps1', '.cmd', '.bat', '.vbs', '.txt', '.md', '.toml', '.json', '.example', '.manifest', '.cfg', '.ini', '.yml', '.yaml')
     $secretRegexes = @(
         'sk-(?:proj-|ant-|or-v1-)?[A-Za-z0-9_\-]{20,}',
         'AIza[0-9A-Za-z_\-]{30,}',

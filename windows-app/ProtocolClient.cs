@@ -124,6 +124,7 @@ namespace FreefallWindows
         private bool _readingElements = false;
         private CapturedFrame _pendingElementFrame;
         private ElementTableSnapshot _lastPushedTable;
+        private List<string> _lastSentClientElements = new List<string>();
         private int _tableCounter = 0;
 
         private ClientWebSocket _ws;
@@ -270,11 +271,13 @@ namespace FreefallWindows
             _switchOverrideActive = false;
             _switchOverrideBaseDisplayId = 0;
             _executor.ClearElementTables();
+            _capturer.ClearUiElements();
             lock (_elemLock)
             {
                 _lastPushedTable = null;
                 _pendingElementFrame = null;
                 _readingElements = false;
+                _lastSentClientElements = new List<string>();
                 _tableCounter = 0;
             }
 
@@ -376,7 +379,7 @@ namespace FreefallWindows
                 if (IsConnected)
                 {
                     await SendFrameOnceAsync(true);
-                    await SendClientStateAsync();
+                    await SendClientStateAsync(null, true);
                 }
             }
             return picked;
@@ -403,6 +406,7 @@ namespace FreefallWindows
             if (prepared == 0 || CaptureDisplayId != 0 || IsPrivateMode)
             {
                 await SendFrameOnceAsync(true);
+                await SendClientStateAsync(null, true);
             }
             var data = new Dictionary<string, object> { { "text", text.Trim() } };
             if (pointer.HasValue)
@@ -426,8 +430,9 @@ namespace FreefallWindows
                 await SendBinaryAsync(packet);
             }
             await SendAudioEndAsync(pointer);
-            // Capture a fresh frame in parallel while Whisper transcribes (~150ms).
+            // Capture a fresh frame and UIA elements in parallel while Whisper transcribes (~150ms).
             await SendFrameOnceAsync(true);
+            await SendClientStateAsync(null, true);
         }
 
         public async Task SendAudioChunkAsync(byte[] pcm24k, uint seq)
@@ -486,16 +491,44 @@ namespace FreefallWindows
 
         public Task SendClientStateAsync()
         {
-            return SendClientStateAsync(null);
+            return SendClientStateAsync(null, false);
         }
 
         public Task PushClientStateNowAsync(BoardStepContext boardContextOverride = null)
         {
             if (!IsConnected) return Task.FromResult(0);
-            return SendClientStateAsync(boardContextOverride);
+            return SendClientStateAsync(boardContextOverride, false);
         }
 
-        public async Task SendClientStateAsync(BoardStepContext boardContextOverride)
+        public Task SendClientStateAsync(BoardStepContext boardContextOverride)
+        {
+            return SendClientStateAsync(boardContextOverride, false);
+        }
+
+        private bool ShouldHarvestElementsNow(bool forceHarvest)
+        {
+            if (forceHarvest) return true;
+            if (IsBusy || IsLiveActive) return true;
+            if (string.Equals(ActiveTurnMode, "drive", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(ActiveTurnMode, "background", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            return false;
+        }
+
+        private static bool SameStringList(List<string> a, List<string> b)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            if (a == null || b == null || a.Count != b.Count) return false;
+            for (int i = 0; i < a.Count; i++)
+            {
+                if (!string.Equals(a[i], b[i], StringComparison.Ordinal)) return false;
+            }
+            return true;
+        }
+
+        public async Task SendClientStateAsync(BoardStepContext boardContextOverride, bool includeElements)
         {
             if (!IsConnected) return;
             Win32.RecordForegroundExternalWindow(OwnPid);
@@ -572,6 +605,44 @@ namespace FreefallWindows
             {
                 data["board_context"] = new Dictionary<string, object> { { "active", false } };
             }
+
+            if (ShouldHarvestElementsNow(includeElements))
+            {
+                try
+                {
+                    CapturedFrame latest = _capturer.GetFrame(0);
+                    Rectangle captureBounds = latest != null ? latest.SourceRect : Rectangle.Empty;
+                    List<string> harvested = _capturer.HarvestActiveWindowElements(IntPtr.Zero, captureBounds, 42, 45);
+                    if (harvested != null && harvested.Count > 42)
+                    {
+                        harvested = harvested.GetRange(0, 42);
+                    }
+                    bool changed;
+                    bool hadPrevious;
+                    lock (_elemLock)
+                    {
+                        hadPrevious = _lastSentClientElements != null && _lastSentClientElements.Count > 0;
+                        changed = !SameStringList(_lastSentClientElements, harvested);
+                        if (changed || (includeElements && harvested != null && harvested.Count > 0))
+                        {
+                            _lastSentClientElements = harvested != null ? new List<string>(harvested) : new List<string>();
+                        }
+                    }
+                    if (harvested != null && harvested.Count > 0)
+                    {
+                        if (changed || includeElements || IsBusy)
+                        {
+                            data["elements"] = harvested;
+                        }
+                    }
+                    else if (hadPrevious)
+                    {
+                        data["elements"] = new List<string>();
+                    }
+                }
+                catch { }
+            }
+
             await SendEventAsync("client.state", data);
         }
 
@@ -922,7 +993,7 @@ namespace FreefallWindows
                 }
                 try
                 {
-                    if (IsConnected) await SendClientStateAsync();
+                    if (IsConnected) await SendClientStateAsync(null, true);
                 }
                 catch { }
             });
@@ -1643,10 +1714,7 @@ namespace FreefallWindows
                         if (stillSameGen && !loopCt.IsCancellationRequested && IsConnected)
                         {
                             await SendFrameOnceAsync(true);
-                            if (cmdVerb == "open")
-                            {
-                                await SendClientStateAsync();
-                            }
+                            await SendClientStateAsync(null, true);
                         }
                     }
                     catch { }

@@ -8,6 +8,7 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 namespace FreefallWindows
@@ -509,6 +510,7 @@ namespace FreefallWindows
         private Label _updateStatusLabel;
         private Label _updateDetailLabel;
         private FreefallButton _checkUpdatesBtn;
+        private FreefallButton _runDoctorBtn;
         private FreefallButton _installUpdateBtn;
         private UpdateCheckResult _latestUpdateResult;
         private bool _installUpdateShown;
@@ -516,6 +518,7 @@ namespace FreefallWindows
 
         public bool RestartBrainNeeded { get; private set; }
         public event Action RunOnboardingRequested;
+        public event Action RunDoctorRequested;
         public event Action RetryConnectionRequested;
         public event Action<UpdateCheckResult> InstallUpdateRequested;
         public event Action<UpdateCheckResult> UpdateChecked;
@@ -3506,7 +3509,7 @@ namespace FreefallWindows
             int y = card.Bottom + 16;
             AddSectionLabel(p, "UPDATES", ref y);
 
-            _aboutUpdateCard = new RoundedPanel { Location = new Point(0, y), Size = new Size(cardW, 134), CornerRadius = 10 };
+            _aboutUpdateCard = new RoundedPanel { Location = new Point(0, y), Size = new Size(cardW, 158), CornerRadius = 10 };
             p.Controls.Add(_aboutUpdateCard);
 
             int uy = 10;
@@ -3527,7 +3530,7 @@ namespace FreefallWindows
                 BackColor = FreefallTheme.Hairline
             });
 
-            int rowY = uy + 14;
+            int statusY = uy + 10;
             _updateStatusLabel = new Label
             {
                 Text = "Ready to check",
@@ -3537,17 +3540,18 @@ namespace FreefallWindows
                 AutoSize = false,
                 AutoEllipsis = true,
                 UseMnemonic = false,
-                Location = new Point(14, rowY + 5),
-                Size = new Size(cardW - 174, 20)
+                Location = new Point(14, statusY),
+                Size = new Size(cardW - 28, 20)
             };
             _aboutUpdateCard.Controls.Add(_updateStatusLabel);
 
+            int rowY = statusY + 26;
             _checkUpdatesBtn = new FreefallButton
             {
                 Text = "Check for Updates",
                 Icon = FreefallIconGlyph.Refresh,
                 IconSize = 11,
-                Location = new Point(cardW - 14 - 138, rowY),
+                Location = new Point(14, rowY),
                 Size = new Size(138, 28),
                 CornerRadius = 7,
                 FillColor = FreefallTheme.SurfaceElevated,
@@ -3558,6 +3562,27 @@ namespace FreefallWindows
             };
             _checkUpdatesBtn.Click += delegate { CheckForUpdatesInDialogAsync(); };
             _aboutUpdateCard.Controls.Add(_checkUpdatesBtn);
+
+            _runDoctorBtn = new FreefallButton
+            {
+                Text = "Run Doctor (Health Check)",
+                Icon = FreefallIconGlyph.Shield,
+                IconSize = 11,
+                Location = new Point(160, rowY),
+                Size = new Size(182, 28),
+                CornerRadius = 7,
+                FillColor = FreefallTheme.SurfaceElevated,
+                TextColor = FreefallTheme.Ink,
+                BorderColor = FreefallTheme.Hairline,
+                BorderWidth = 1f,
+                Font = new Font("Segoe UI Semibold", 8.2f)
+            };
+            _runDoctorBtn.Click += delegate
+            {
+                var ev = RunDoctorRequested;
+                if (ev != null) ev();
+            };
+            _aboutUpdateCard.Controls.Add(_runDoctorBtn);
 
             _installUpdateBtn = new FreefallButton
             {
@@ -3635,18 +3660,16 @@ namespace FreefallWindows
             _installUpdateBtn.Visible = showInstallButton;
             _installUpdateBtn.Enabled = showInstallButton;
 
+            _updateStatusLabel.Size = new Size(Math.Max(120, cardW - 28), 20);
+            _checkUpdatesBtn.Location = new Point(14, rowY);
+            if (_runDoctorBtn != null)
+            {
+                _runDoctorBtn.Location = new Point(_checkUpdatesBtn.Right + 8, rowY);
+            }
             if (showInstallButton)
             {
                 _installUpdateBtn.Location = new Point(cardW - 14 - _installUpdateBtn.Width, rowY);
-                _checkUpdatesBtn.Location = new Point(_installUpdateBtn.Left - 8 - _checkUpdatesBtn.Width, rowY);
             }
-            else
-            {
-                _checkUpdatesBtn.Location = new Point(cardW - 14 - _checkUpdatesBtn.Width, rowY);
-            }
-
-            int statusW = Math.Max(80, _checkUpdatesBtn.Left - 14 - 10);
-            _updateStatusLabel.Size = new Size(statusW, 20);
         }
 
         private void ApplyUpdateResultToAboutUi(UpdateCheckResult res)
@@ -3757,9 +3780,9 @@ namespace FreefallWindows
         internal bool VerifyAboutTab(out string detail)
         {
             if (_tabPages.Count < 7 || _aboutUpdateCard == null || _autoCheckUpdatesToggle == null ||
-                _updateStatusLabel == null || _checkUpdatesBtn == null || _installUpdateBtn == null)
+                _updateStatusLabel == null || _checkUpdatesBtn == null || _runDoctorBtn == null || _installUpdateBtn == null)
             {
-                detail = "About tab update controls missing";
+                detail = "About tab update or doctor controls missing";
                 return false;
             }
             Panel aboutPage = _tabPages[6];
@@ -3779,20 +3802,21 @@ namespace FreefallWindows
                 Ok = true,
                 UpdateAvailable = true,
                 CurrentVersion = AppUpdater.CurrentVersion,
-                LatestVersion = "0.3.0",
-                ReleaseTitle = "v0.3.0",
+                LatestVersion = "0.5.0",
+                ReleaseTitle = "v0.5.0",
                 ReleaseNotes = "1-click GitHub auto-updater",
-                DownloadUrl = "https://github.com/JSamia36/Updraft/releases/download/v0.3.0/Updraft-Windows-Setup.zip",
+                DownloadUrl = "https://github.com/JSamia36/Updraft/releases/download/v0.5.0/Updraft-Windows-Setup.zip",
                 AssetName = "Updraft-Windows-Setup.zip",
                 AssetSizeBytes = 1500000
             };
             ApplyUpdateResultToAboutUi(fakeUpd);
             if (!_installUpdateShown || !_installUpdateBtn.Enabled ||
                 _installUpdateBtn.Right > _aboutUpdateCard.Width - 6 ||
-                _checkUpdatesBtn.Right >= _installUpdateBtn.Left ||
-                _updateStatusLabel.Right >= _checkUpdatesBtn.Left)
+                _checkUpdatesBtn.Right >= _runDoctorBtn.Left ||
+                _runDoctorBtn.Right >= _installUpdateBtn.Left ||
+                _updateStatusLabel.Bottom > _checkUpdatesBtn.Top)
             {
-                detail = "About update row overlap or clipping when Update Now is shown";
+                detail = "About update/doctor row overlap or clipping when Update Now is shown";
                 return false;
             }
             ApplyUpdateResultToAboutUi(null);
@@ -6772,6 +6796,16 @@ namespace FreefallWindows
             });
             list.Add(new PaletteCommandItem
             {
+                Id = "tool.doctor",
+                Title = "Run Updraft Doctor (Health Check)",
+                Subtitle = "Check local brain, AI provider, mic, Whisper, TTS, monitors, and MCP links",
+                Category = "App",
+                ActionKey = "tool:doctor",
+                Keywords = "doctor diagnostics health check troubleshoot status debug whisper tts",
+                Priority = 28
+            });
+            list.Add(new PaletteCommandItem
+            {
                 Id = "tool.updates",
                 Title = "Check for Updraft Updates",
                 Subtitle = "Check GitHub Releases for a newer version of Updraft",
@@ -7560,6 +7594,885 @@ namespace FreefallWindows
                     using (var subBr = new SolidBrush(FreefallTheme.Ink2))
                     {
                         g.DrawString(_subtitle, subFont, subBr, new RectangleF(textX, 21f, textW, 15f), sf);
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // 8. DoctorDialog — In-App Updraft Doctor System Diagnostics (560x500)
+    // =========================================================================
+    public sealed class DoctorDialog : Form
+    {
+        private const int DialogWidth = 560;
+        private const int DialogHeight = 500;
+
+        private readonly AppSettings _settings;
+        private readonly Dictionary<string, string> _keys;
+        private readonly BrainHost _brainHost;
+        private readonly bool _brainConnected;
+        private readonly int _brainPort;
+        private readonly Dictionary<string, bool> _fallbackLinks;
+        private readonly JavaScriptSerializer _json = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
+
+        private readonly Icon _windowIcon;
+        private readonly Panel _bodyPanel;
+        private readonly Label _summaryLabel;
+        private readonly Label _versionLabel;
+        private readonly DoctorCheckCard[] _cards = new DoctorCheckCard[6];
+        private readonly FreefallButton _rerunBtn;
+        private readonly FreefallButton _copyBtn;
+        private readonly FreefallButton _closeBtn;
+        private readonly Timer _copyFlashTimer;
+
+        private bool _running;
+        private string _lastDoctorJson = "";
+
+        public event Action<int> OpenSettingsTabRequested;
+
+        public DoctorDialog(
+            AppSettings settings,
+            Dictionary<string, string> keys,
+            BrainHost brainHost,
+            bool brainConnected,
+            int brainPort,
+            Dictionary<string, bool> linkState = null,
+            bool autoRun = true)
+        {
+            _settings = settings ?? new AppSettings();
+            _keys = keys != null
+                ? new Dictionary<string, string>(keys, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            _brainHost = brainHost;
+            _brainConnected = brainConnected;
+            _brainPort = brainPort > 0 ? brainPort : (_settings.PreferredPort > 0 ? _settings.PreferredPort : 8765);
+            _fallbackLinks = linkState != null
+                ? new Dictionary<string, bool>(linkState, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
+            AutoScaleMode = AutoScaleMode.None;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            DoubleBuffered = true;
+            KeyPreview = true;
+            StartPosition = FormStartPosition.Manual;
+            Text = "Updraft Doctor \u00B7 System Diagnostics";
+            ClientSize = new Size(DialogWidth, DialogHeight);
+            BackColor = FreefallTheme.Surface;
+            ForeColor = FreefallTheme.Ink;
+            Font = new Font("Segoe UI", 9.0f);
+
+            _windowIcon = DropIconFactory.CreateIcon(false);
+            Icon = _windowIcon;
+
+            const int titleBarH = 36;
+            const int footerH = 52;
+            int bodyH = DialogHeight - titleBarH - footerH;
+
+            var titleBar = DialogChromeHelper.BuildFramelessTitleBar(
+                this,
+                "Updraft Doctor \u00B7 System Diagnostics",
+                DialogWidth,
+                delegate { Close(); }
+            );
+            Controls.Add(titleBar);
+
+            _bodyPanel = new Panel
+            {
+                Location = new Point(0, titleBarH),
+                Size = new Size(DialogWidth, bodyH),
+                BackColor = FreefallTheme.Surface,
+                AutoScroll = false
+            };
+            Controls.Add(_bodyPanel);
+
+            _summaryLabel = new Label
+            {
+                Text = "Running live system diagnostics...",
+                ForeColor = FreefallTheme.Ink,
+                BackColor = FreefallTheme.Surface,
+                Font = new Font("Segoe UI Semibold", 9.1f),
+                AutoSize = false,
+                AutoEllipsis = true,
+                UseMnemonic = false,
+                Location = new Point(16, 10),
+                Size = new Size(DialogWidth - 150, 20)
+            };
+            _bodyPanel.Controls.Add(_summaryLabel);
+
+            _versionLabel = new Label
+            {
+                Text = "Updraft v" + AppUpdater.CurrentVersion,
+                ForeColor = FreefallTheme.Ink2,
+                BackColor = FreefallTheme.Surface,
+                Font = new Font("Segoe UI", 8.0f),
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleRight,
+                UseMnemonic = false,
+                Location = new Point(DialogWidth - 130, 10),
+                Size = new Size(114, 20)
+            };
+            _bodyPanel.Controls.Add(_versionLabel);
+
+            int cardW = DialogWidth - 28;
+            int cardH = 54;
+            int cardGap = 7;
+            int cardY = 38;
+
+            string[] titles = new[]
+            {
+                "Local Brain & Python Runtime",
+                "AI Provider & Sign-In",
+                "Microphone & Local Whisper STT",
+                "Natural Voice Output (TTS)",
+                "Multi-Monitor & Display Visibility",
+                "MCP App Links"
+            };
+            string[] links = new[] { null, "Open Models", "Voice Settings", null, null, null };
+            int[] linkTabs = new[] { -1, 1, 2, -1, -1, -1 };
+
+            for (int i = 0; i < 6; i++)
+            {
+                int tabTarget = linkTabs[i];
+                var card = new DoctorCheckCard(titles[i], links[i])
+                {
+                    Location = new Point(14, cardY),
+                    Size = new Size(cardW, cardH)
+                };
+                if (tabTarget >= 0)
+                {
+                    card.ActionClicked += delegate
+                    {
+                        var ev = OpenSettingsTabRequested;
+                        if (ev != null) ev(tabTarget);
+                        Close();
+                    };
+                }
+                _cards[i] = card;
+                _bodyPanel.Controls.Add(card);
+                cardY += cardH + cardGap;
+            }
+
+            // Footer bar
+            var footSep = new Panel
+            {
+                Location = new Point(0, DialogHeight - footerH),
+                Size = new Size(DialogWidth, 1),
+                BackColor = FreefallTheme.Hairline
+            };
+            Controls.Add(footSep);
+
+            var footBar = new Panel
+            {
+                Location = new Point(0, DialogHeight - footerH + 1),
+                Size = new Size(DialogWidth, footerH - 1),
+                BackColor = FreefallTheme.SurfaceSunken
+            };
+            footBar.MouseDown += (s, e) => DialogChromeHelper.BeginWindowDrag(this, e);
+            Controls.Add(footBar);
+
+            _rerunBtn = new FreefallButton
+            {
+                Text = "Re-run Checks",
+                Icon = FreefallIconGlyph.Refresh,
+                IconSize = 11,
+                Location = new Point(14, 11),
+                Size = new Size(128, 30),
+                CornerRadius = 8,
+                FillColor = FreefallTheme.SurfaceElevated,
+                TextColor = FreefallTheme.Ink,
+                BorderColor = FreefallTheme.Hairline,
+                BorderWidth = 1f,
+                Font = new Font("Segoe UI Semibold", 8.2f)
+            };
+            _rerunBtn.Click += delegate { RunChecksAsync(); };
+            footBar.Controls.Add(_rerunBtn);
+
+            _copyBtn = new FreefallButton
+            {
+                Text = "Copy Diagnostic Report",
+                Icon = FreefallIconGlyph.Copy,
+                IconSize = 11,
+                Location = new Point(150, 11),
+                Size = new Size(176, 30),
+                CornerRadius = 8,
+                FillColor = FreefallTheme.SurfaceElevated,
+                TextColor = FreefallTheme.Ink,
+                BorderColor = FreefallTheme.Hairline,
+                BorderWidth = 1f,
+                Font = new Font("Segoe UI Semibold", 8.2f)
+            };
+            _copyBtn.Click += delegate { CopyReportToClipboard(); };
+            footBar.Controls.Add(_copyBtn);
+
+            _closeBtn = new FreefallButton
+            {
+                Text = "Close",
+                Location = new Point(DialogWidth - 14 - 84, 11),
+                Size = new Size(84, 30),
+                CornerRadius = 8,
+                FillColor = FreefallTheme.Canopy,
+                TextColor = Color.White,
+                Font = new Font("Segoe UI Semibold", 8.4f)
+            };
+            _closeBtn.Click += delegate { Close(); };
+            footBar.Controls.Add(_closeBtn);
+
+            CancelButton = _closeBtn;
+
+            _copyFlashTimer = new Timer { Interval = 1800 };
+            _copyFlashTimer.Tick += delegate
+            {
+                _copyFlashTimer.Stop();
+                if (!IsDisposed && _copyBtn != null)
+                {
+                    _copyBtn.Text = "Copy Diagnostic Report";
+                    _copyBtn.TextColor = FreefallTheme.Ink;
+                    _copyBtn.BorderColor = FreefallTheme.Hairline;
+                }
+            };
+
+            PositionInWorkingArea();
+            PopulateLocalImmediateChecks();
+
+            if (autoRun)
+            {
+                Shown += delegate { RunChecksAsync(); };
+            }
+        }
+
+        private void PositionInWorkingArea()
+        {
+            Screen scr = Screen.FromPoint(Cursor.Position);
+            Rectangle work = scr != null ? scr.WorkingArea : Screen.PrimaryScreen.WorkingArea;
+            int x = work.Left + (work.Width - DialogWidth) / 2;
+            int y = work.Top + (work.Height - DialogHeight) / 2;
+            x = Math.Max(work.Left + 8, Math.Min(work.Right - DialogWidth - 8, x));
+            y = Math.Max(work.Top + 8, Math.Min(work.Bottom - DialogHeight - 8, y));
+            if (x < work.Left) x = work.Left;
+            if (y < work.Top) y = work.Top;
+            Location = new Point(x, y);
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Win32.SetCaptureVisibility(Handle, true); // WDA_NONE
+            FreefallGfx.ApplyFormBackdrop(this, FreefallTheme.AcrylicEnabled, FreefallTheme.Hairline, 0.97);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            if (!DialogChromeHelper.IsWin11OrNewer)
+            {
+                using (var pen = new Pen(FreefallTheme.Hairline, 1.2f))
+                {
+                    e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+                }
+            }
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == Keys.Escape)
+            {
+                Close();
+                return true;
+            }
+            if (keyData == Keys.F5)
+            {
+                RunChecksAsync();
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (_copyFlashTimer != null)
+                {
+                    try { _copyFlashTimer.Stop(); } catch { }
+                    try { _copyFlashTimer.Dispose(); } catch { }
+                }
+                if (_windowIcon != null)
+                {
+                    try { _windowIcon.Dispose(); } catch { }
+                }
+            }
+            base.Dispose(disposing);
+        }
+
+        private void PopulateLocalImmediateChecks()
+        {
+            for (int i = 0; i < _cards.Length; i++)
+            {
+                _cards[i].SetState("checking", "Checking...");
+            }
+            ApplyDiagnosticsData(null);
+        }
+
+        private async void RunChecksAsync()
+        {
+            if (_running || IsDisposed) return;
+            _running = true;
+            if (_rerunBtn != null) _rerunBtn.Enabled = false;
+            _summaryLabel.Text = "Running live system diagnostics...";
+            _summaryLabel.ForeColor = FreefallTheme.Ink2;
+            for (int i = 0; i < _cards.Length; i++)
+            {
+                _cards[i].SetState("checking", "Checking...");
+            }
+
+            try
+            {
+                string rawJson = "{}";
+                if (_brainHost != null)
+                {
+                    rawJson = await _brainHost.RunDoctorJsonAsync(_settings, _keys);
+                }
+                if (IsDisposed) return;
+                _lastDoctorJson = rawJson ?? "";
+                ApplyDoctorJsonForTest(_lastDoctorJson);
+            }
+            catch
+            {
+                if (!IsDisposed)
+                {
+                    ApplyDiagnosticsData(null);
+                }
+            }
+            finally
+            {
+                _running = false;
+                if (!IsDisposed && _rerunBtn != null)
+                {
+                    _rerunBtn.Enabled = true;
+                }
+            }
+        }
+
+        public void ApplyDoctorJsonForTest(string doctorJson)
+        {
+            _lastDoctorJson = doctorJson ?? "";
+            Dictionary<string, object> parsed = null;
+            if (!string.IsNullOrWhiteSpace(doctorJson))
+            {
+                try
+                {
+                    parsed = _json.Deserialize<Dictionary<string, object>>(doctorJson.Trim());
+                }
+                catch { }
+            }
+            ApplyDiagnosticsData(parsed);
+        }
+
+        private void ApplyDiagnosticsData(Dictionary<string, object> doc)
+        {
+            // 1. Local Brain & Python Runtime
+            string pyVer = ReadString(doc, "python");
+            bool? venvOk = ReadNullableBool(doc, "venv");
+            bool hasLocalVenv = venvOk.HasValue
+                ? venvOk.Value
+                : File.Exists(Path.Combine(BrainHost.FindRepoRoot(), ".venv", "Scripts", "python.exe"));
+
+            string brainState = _brainConnected ? ("Connected on :" + _brainPort) : ("Offline (port :" + _brainPort + ")");
+            string pyLabel = !string.IsNullOrEmpty(pyVer) ? ("Python " + pyVer) : "Python runtime";
+            string venvLabel = hasLocalVenv ? ".venv healthy" : ".venv missing (run Setup Updraft.cmd)";
+
+            if (_brainConnected && hasLocalVenv)
+            {
+                _cards[0].SetState("ok", brainState + " \u00B7 " + pyLabel + " \u00B7 " + venvLabel);
+            }
+            else if (!hasLocalVenv)
+            {
+                _cards[0].SetState("issue", brainState + " \u00B7 " + venvLabel);
+            }
+            else
+            {
+                _cards[0].SetState("warn", brainState + " \u00B7 " + pyLabel + " \u00B7 " + venvLabel);
+            }
+
+            // 2. AI Provider & Sign-In
+            CliStatusInfo cli = BrainHost.DetectCliStatuses();
+            Dictionary<string, object> provMap = ReadDict(doc, "providers");
+            bool codexReady = ReadNullableBool(provMap, "codex_signed_in") ?? cli.CodexSignedIn;
+            bool claudeReady = ReadNullableBool(provMap, "claude_cli") ?? cli.ClaudeInstalled;
+            bool ollamaReady = ReadNullableBool(provMap, "ollama") ?? cli.OllamaInstalled;
+
+            string provSpec = string.IsNullOrWhiteSpace(_settings.Provider) ? "chatgpt:" : _settings.Provider.Trim();
+            string provLow = provSpec.ToLowerInvariant();
+            string provStatus;
+            string provDetail;
+            if (provLow.StartsWith("chatgpt:"))
+            {
+                provStatus = codexReady ? "ok" : "warn";
+                provDetail = provSpec + " \u00B7 " + (codexReady ? "Codex / ChatGPT signed in" : "Codex sign-in needed");
+            }
+            else if (provLow.StartsWith("claude:"))
+            {
+                provStatus = claudeReady ? "ok" : "warn";
+                provDetail = provSpec + " \u00B7 " + (claudeReady ? "Claude Code CLI ready" : "Claude CLI not detected");
+            }
+            else if (provLow.StartsWith("ollama:"))
+            {
+                provStatus = ollamaReady ? "ok" : "warn";
+                provDetail = provSpec + " \u00B7 " + (ollamaReady ? "Local Ollama ready" : "Ollama not detected");
+            }
+            else if (provLow.StartsWith("fake:"))
+            {
+                provStatus = "warn";
+                provDetail = provSpec + " \u00B7 Demo mode (connect Codex or add an API key in Models)";
+            }
+            else
+            {
+                string keyName = ResolveProviderKeyEnv(provLow);
+                bool hasKey = HasNonEmptyKey(keyName);
+                provStatus = hasKey ? "ok" : "issue";
+                provDetail = provSpec + " \u00B7 " + (hasKey ? (keyName + " configured (DPAPI)") : (keyName + " missing"));
+            }
+            _cards[1].SetState(provStatus, provDetail);
+
+            // 3. Microphone & Local Whisper STT
+            string[] mics = VoiceEngine.ListMicrophones();
+            int micCount = mics != null ? mics.Length : 0;
+            string primaryMic = micCount > 0 ? mics[0] : "No microphone detected";
+            if (primaryMic.Length > 32) primaryMic = primaryMic.Substring(0, 31) + "\u2026";
+
+            Dictionary<string, object> whisperMap = ReadDict(doc, "whisper");
+            bool? whisperInstalled = ReadNullableBool(whisperMap, "installed");
+            string sttModel = ReadString(whisperMap, "model");
+            if (string.IsNullOrWhiteSpace(sttModel))
+            {
+                sttModel = string.IsNullOrWhiteSpace(_settings.BrainSttSpec) ? "whisper:base.en" : _settings.BrainSttSpec.Trim();
+            }
+            bool wantsWhisper = sttModel.ToLowerInvariant().StartsWith("whisper:");
+
+            string micStatus;
+            string micDetail;
+            if (micCount == 0)
+            {
+                micStatus = "issue";
+                micDetail = "0 microphones detected \u00B7 STT: " + sttModel;
+            }
+            else if (wantsWhisper && whisperInstalled.HasValue && !whisperInstalled.Value)
+            {
+                micStatus = "warn";
+                micDetail = micCount + " mic (" + primaryMic + ") \u00B7 " + sttModel + " not installed";
+            }
+            else
+            {
+                micStatus = "ok";
+                string wNote = wantsWhisper
+                    ? (whisperInstalled.HasValue && whisperInstalled.Value ? (sttModel + " installed") : sttModel)
+                    : ("Cloud STT: " + sttModel);
+                micDetail = micCount + (micCount == 1 ? " mic" : " mics") + " (" + primaryMic + ") \u00B7 " + wNote;
+            }
+            _cards[2].SetState(micStatus, micDetail);
+
+            // 4. Natural Voice Output (TTS)
+            Dictionary<string, object> ttsMap = ReadDict(doc, "neural_tts");
+            bool? edgeOk = ReadNullableBool(ttsMap, "edge_tts");
+            bool? kokoroOk = ReadNullableBool(ttsMap, "kokoro_offline");
+            string eng = string.IsNullOrWhiteSpace(_settings.VoiceEngine) ? "neural" : _settings.VoiceEngine.Trim().ToLowerInvariant();
+            int vpCount = VoiceEngine.BuiltInVoicePackCount;
+            string kokoroTag = (kokoroOk.HasValue && kokoroOk.Value) ? "Kokoro offline ready" : "Kokoro offline optional";
+
+            string ttsStatus = "ok";
+            string ttsDetail;
+            if (!_settings.TtsEnabled)
+            {
+                ttsStatus = "warn";
+                ttsDetail = "Voice output muted \u00B7 Voice Pack (" + vpCount + " clips) \u00B7 " + kokoroTag;
+            }
+            else if (eng == "elevenlabs")
+            {
+                bool hasEl = HasNonEmptyKey("ELEVENLABS_API_KEY");
+                ttsStatus = hasEl ? "ok" : "warn";
+                ttsDetail = (hasEl ? "ElevenLabs Flash v2.5 ready" : "ElevenLabs API key missing") +
+                    " \u00B7 Voice Pack (" + vpCount + " clips) \u00B7 " + kokoroTag;
+            }
+            else if (eng == "openai")
+            {
+                bool hasOa = HasNonEmptyKey("OPENAI_API_KEY");
+                ttsStatus = hasOa ? "ok" : "warn";
+                ttsDetail = (hasOa ? "OpenAI Neural TTS ready" : "OpenAI API key missing") +
+                    " \u00B7 Voice Pack (" + vpCount + " clips)";
+            }
+            else if (eng == "windows")
+            {
+                ttsStatus = "ok";
+                ttsDetail = "Windows Local SAPI \u00B7 Voice Pack (" + vpCount + " clips) \u00B7 " + kokoroTag;
+            }
+            else
+            {
+                bool neuralReady = !edgeOk.HasValue || edgeOk.Value || (kokoroOk.HasValue && kokoroOk.Value);
+                ttsStatus = neuralReady ? "ok" : "warn";
+                string engineNote = (edgeOk.HasValue && !edgeOk.Value)
+                    ? ((kokoroOk.HasValue && kokoroOk.Value) ? "Updraft Neural (Kokoro offline)" : "Updraft Neural (edge-tts unavailable)")
+                    : "Updraft Neural Free";
+                ttsDetail = engineNote + " \u00B7 Voice Pack (" + vpCount + " clips) \u00B7 " + kokoroTag;
+            }
+            _cards[3].SetState(ttsStatus, ttsDetail);
+
+            // 5. Multi-Monitor & Display Visibility
+            var displays = Win32.ListDisplays();
+            int monCount = displays != null ? displays.Count : 0;
+            bool remoteActive = Win32.IsRemoteDesktopOrScreenCastActive();
+            string visText = remoteActive
+                ? "Remote desktop auto-visible"
+                : (_settings.LetModelSeeFreefall ? "Visible to capture (WDA_NONE)" : "Auto-visible on remote desktop");
+            string monStatus = monCount > 0 ? "ok" : "issue";
+            string monDetail = monCount + (monCount == 1 ? " monitor" : " monitors") + " \u00B7 " + visText + " \u00B7 Taskbar-safe";
+            _cards[4].SetState(monStatus, monDetail);
+
+            // 6. MCP App Links
+            Dictionary<string, object> mcpMap = ReadDict(doc, "mcp_links");
+            bool codexLinked = ReadNullableBool(mcpMap, "codex") ?? ReadFallbackLink("codex");
+            bool agyLinked = ReadNullableBool(mcpMap, "antigravity") ?? ReadFallbackLink("antigravity");
+            bool claudeLinked = ReadNullableBool(mcpMap, "claude") ?? ReadFallbackLink("claude");
+
+            var linkedNames = new List<string>();
+            if (codexLinked) linkedNames.Add("Codex");
+            if (agyLinked) linkedNames.Add("Antigravity");
+            if (claudeLinked) linkedNames.Add("Claude");
+
+            string mcpStatus = linkedNames.Count > 0 ? "ok" : "warn";
+            string mcpDetail = linkedNames.Count > 0
+                ? ("Linked: " + string.Join(", ", linkedNames.ToArray()) +
+                   " (Codex: " + (codexLinked ? "Yes" : "No") +
+                   ", Antigravity: " + (agyLinked ? "Yes" : "No") +
+                   ", Claude: " + (claudeLinked ? "Yes" : "No") + ")")
+                : "No MCP apps linked yet (Codex: No, Antigravity: No, Claude: No)";
+            _cards[5].SetState(mcpStatus, mcpDetail);
+
+            UpdateSummaryHeader();
+        }
+
+        private void UpdateSummaryHeader()
+        {
+            int ok = 0;
+            int warn = 0;
+            int issue = 0;
+            for (int i = 0; i < _cards.Length; i++)
+            {
+                string st = _cards[i].Status;
+                if (st == "ok") ok++;
+                else if (st == "warn") warn++;
+                else if (st == "issue") issue++;
+            }
+
+            if (issue == 0 && warn == 0 && ok == _cards.Length)
+            {
+                _summaryLabel.Text = "All " + ok + " checks healthy";
+                _summaryLabel.ForeColor = FreefallTheme.Landed;
+            }
+            else if (issue > 0)
+            {
+                _summaryLabel.Text = ok + " OK \u00B7 " + warn + " Warn \u00B7 " + issue + (issue == 1 ? " Issue" : " Issues");
+                _summaryLabel.ForeColor = FreefallTheme.Cutaway;
+            }
+            else
+            {
+                _summaryLabel.Text = ok + " OK \u00B7 " + warn + (warn == 1 ? " Warning" : " Warnings");
+                _summaryLabel.ForeColor = FreefallTheme.IsLight ? FreefallTheme.HoldDeep : FreefallTheme.Hold;
+            }
+        }
+
+        public string BuildDiagnosticReport()
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("Updraft for Windows Diagnostic Report (v" + AppUpdater.CurrentVersion + ")");
+            sb.AppendLine("Timestamp (UTC): " + DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss'Z'", CultureInfo.InvariantCulture));
+            sb.AppendLine("OS: " + Environment.OSVersion.VersionString);
+            sb.AppendLine("Summary: " + (_summaryLabel != null ? _summaryLabel.Text : ""));
+            sb.AppendLine("------------------------------------------------------------");
+            for (int i = 0; i < _cards.Length; i++)
+            {
+                string tag = (_cards[i].Status ?? "checking").ToUpperInvariant();
+                sb.AppendLine("[" + tag + "] " + _cards[i].Title);
+                sb.AppendLine("  " + _cards[i].Detail);
+            }
+
+            var secrets = new List<string>();
+            if (_keys != null)
+            {
+                foreach (var kv in _keys)
+                {
+                    if (!string.IsNullOrWhiteSpace(kv.Value)) secrets.Add(kv.Value.Trim());
+                }
+            }
+            return BrainHost.RedactSecrets(sb.ToString(), secrets);
+        }
+
+        private void CopyReportToClipboard()
+        {
+            try
+            {
+                string report = BuildDiagnosticReport();
+                Clipboard.SetText(report);
+                _copyBtn.Text = "Copied!";
+                _copyBtn.TextColor = FreefallTheme.Landed;
+                _copyBtn.BorderColor = FreefallTheme.Landed;
+                _copyFlashTimer.Stop();
+                _copyFlashTimer.Start();
+            }
+            catch { }
+        }
+
+        internal bool VerifyLayout(out string detail)
+        {
+            if (ClientSize.Width != DialogWidth || ClientSize.Height != DialogHeight || FormBorderStyle != FormBorderStyle.None)
+            {
+                detail = "DoctorDialog size or border invalid (" + ClientSize.Width + "x" + ClientSize.Height + ")";
+                return false;
+            }
+            if (_bodyPanel == null || _bodyPanel.AutoScroll)
+            {
+                detail = "DoctorDialog body panel missing or unexpectedly enables AutoScroll";
+                return false;
+            }
+            Screen scr = Screen.FromControl(this);
+            Rectangle work = scr != null ? scr.WorkingArea : Screen.PrimaryScreen.WorkingArea;
+            if (Left < work.Left || Top < work.Top || Right > work.Right || Bottom > work.Bottom)
+            {
+                detail = "DoctorDialog outside WorkingArea (bounds=" + Bounds + ", work=" + work + ")";
+                return false;
+            }
+            for (int i = 0; i < _cards.Length; i++)
+            {
+                DoctorCheckCard c = _cards[i];
+                if (c == null || c.Left < 0 || c.Right > _bodyPanel.Width || c.Top < 0 || c.Bottom > _bodyPanel.Height)
+                {
+                    detail = "DoctorDialog card #" + i + " clipped or overflowing body panel";
+                    return false;
+                }
+                if (i > 0 && c.Top < _cards[i - 1].Bottom)
+                {
+                    detail = "DoctorDialog card #" + i + " overlaps previous card";
+                    return false;
+                }
+            }
+            if (_rerunBtn == null || _copyBtn == null || _closeBtn == null ||
+                _rerunBtn.Right >= _copyBtn.Left || _copyBtn.Right >= _closeBtn.Left ||
+                _closeBtn.Right > DialogWidth - 8)
+            {
+                detail = "DoctorDialog footer buttons overlap or clip";
+                return false;
+            }
+            detail = "DoctorDialog OK (" + DialogWidth + "x" + DialogHeight + ", 6 cards, zero clipping)";
+            return true;
+        }
+
+        private bool ReadFallbackLink(string key)
+        {
+            bool v;
+            return _fallbackLinks != null && _fallbackLinks.TryGetValue(key, out v) && v;
+        }
+
+        private bool HasNonEmptyKey(string envName)
+        {
+            if (string.IsNullOrWhiteSpace(envName)) return false;
+            string v;
+            if (_keys != null && _keys.TryGetValue(envName, out v) && !string.IsNullOrWhiteSpace(v))
+            {
+                return true;
+            }
+            string env = Environment.GetEnvironmentVariable(envName);
+            return !string.IsNullOrWhiteSpace(env);
+        }
+
+        private static string ResolveProviderKeyEnv(string provLow)
+        {
+            if (provLow.StartsWith("openrouter:")) return "OPENROUTER_API_KEY";
+            if (provLow.StartsWith("anthropic:")) return "ANTHROPIC_API_KEY";
+            if (provLow.StartsWith("google:") || provLow.StartsWith("gemini:")) return "GEMINI_API_KEY";
+            if (provLow.StartsWith("groq:")) return "GROQ_API_KEY";
+            return "OPENAI_API_KEY";
+        }
+
+        private static Dictionary<string, object> ReadDict(Dictionary<string, object> parent, string key)
+        {
+            object v;
+            if (parent != null && parent.TryGetValue(key, out v))
+            {
+                return v as Dictionary<string, object>;
+            }
+            return null;
+        }
+
+        private static string ReadString(Dictionary<string, object> parent, string key)
+        {
+            object v;
+            if (parent != null && parent.TryGetValue(key, out v) && v != null)
+            {
+                return Convert.ToString(v, CultureInfo.InvariantCulture);
+            }
+            return "";
+        }
+
+        private static bool? ReadNullableBool(Dictionary<string, object> parent, string key)
+        {
+            object v;
+            if (parent != null && parent.TryGetValue(key, out v) && v is bool)
+            {
+                return (bool)v;
+            }
+            return null;
+        }
+
+        private sealed class DoctorCheckCard : Control
+        {
+            private readonly string _title;
+            private readonly FreefallButton _actionBtn;
+            private string _status = "checking";
+            private string _detail = "Checking...";
+
+            public string Title { get { return _title; } }
+            public string Status { get { return _status; } }
+            public string Detail { get { return _detail; } }
+
+            public event Action ActionClicked;
+
+            public DoctorCheckCard(string title, string actionLinkText)
+            {
+                _title = title ?? "";
+                SetStyle(
+                    ControlStyles.AllPaintingInWmPaint |
+                    ControlStyles.UserPaint |
+                    ControlStyles.OptimizedDoubleBuffer |
+                    ControlStyles.ResizeRedraw,
+                    true
+                );
+                TabStop = false;
+                BackColor = FreefallTheme.SurfaceSunken;
+
+                if (!string.IsNullOrWhiteSpace(actionLinkText))
+                {
+                    int linkW = actionLinkText.Length > 12 ? 84 : 76;
+                    _actionBtn = new FreefallButton
+                    {
+                        Text = actionLinkText,
+                        IsLinkStyle = true,
+                        BackColor = FreefallTheme.SurfaceSunken,
+                        TextAlignment = ContentAlignment.MiddleRight,
+                        Size = new Size(linkW, 20),
+                        Location = new Point(Width - linkW - 10, 7),
+                        Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                        TextColor = FreefallTheme.IsLight ? FreefallTheme.CanopyDeep : FreefallTheme.CanopyHi,
+                        Font = new Font("Segoe UI Semibold", 7.9f)
+                    };
+                    _actionBtn.Click += delegate
+                    {
+                        var ev = ActionClicked;
+                        if (ev != null) ev();
+                    };
+                    Controls.Add(_actionBtn);
+                }
+            }
+
+            public void SetState(string status, string detail)
+            {
+                _status = string.IsNullOrWhiteSpace(status) ? "checking" : status.Trim().ToLowerInvariant();
+                _detail = detail ?? "";
+                Invalidate();
+            }
+
+            protected override void OnSizeChanged(EventArgs e)
+            {
+                base.OnSizeChanged(e);
+                if (_actionBtn != null)
+                {
+                    _actionBtn.Location = new Point(Width - _actionBtn.Width - 10, 7);
+                }
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+                using (var bg = new SolidBrush(FreefallTheme.Surface))
+                {
+                    g.FillRectangle(bg, ClientRectangle);
+                }
+
+                RectangleF rect = new RectangleF(0.6f, 0.6f, Width - 1.4f, Height - 1.4f);
+                using (var path = FreefallGfx.RoundedRect(rect, 9f))
+                using (var fill = new SolidBrush(FreefallTheme.SurfaceSunken))
+                using (var pen = new Pen(FreefallTheme.Hairline, 1f))
+                {
+                    g.FillPath(fill, path);
+                    g.DrawPath(pen, path);
+                }
+
+                // Status pill
+                Color pillFill;
+                Color pillText;
+                string pillLabel;
+                if (_status == "ok")
+                {
+                    pillFill = FreefallTheme.LandedSoft;
+                    pillText = FreefallTheme.Landed;
+                    pillLabel = "OK";
+                }
+                else if (_status == "warn")
+                {
+                    pillFill = FreefallTheme.HoldSoft;
+                    pillText = FreefallTheme.IsLight ? FreefallTheme.HoldDeep : FreefallTheme.Hold;
+                    pillLabel = "Warn";
+                }
+                else if (_status == "issue")
+                {
+                    pillFill = FreefallTheme.CutawaySoft;
+                    pillText = FreefallTheme.Cutaway;
+                    pillLabel = "Issue";
+                }
+                else
+                {
+                    pillFill = FreefallTheme.SkySoft;
+                    pillText = FreefallTheme.Sky;
+                    pillLabel = "...";
+                }
+
+                RectangleF pillR = new RectangleF(12f, 8f, 48f, 18f);
+                using (var pp = FreefallGfx.RoundedRect(pillR, 9f))
+                using (var pbr = new SolidBrush(pillFill))
+                {
+                    g.FillPath(pbr, pp);
+                }
+                using (var pf = new Font("Segoe UI Semibold", 7.3f))
+                using (var ptb = new SolidBrush(pillText))
+                using (var psf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, HotkeyPrefix = HotkeyPrefix.None })
+                {
+                    g.DrawString(pillLabel, pf, ptb, pillR, psf);
+                }
+
+                // Title
+                float titleRight = _actionBtn != null ? (_actionBtn.Left - 8f) : (Width - 12f);
+                float titleW = Math.Max(60f, titleRight - 68f);
+                using (var sf = new StringFormat(StringFormatFlags.NoWrap))
+                {
+                    sf.HotkeyPrefix = HotkeyPrefix.None;
+                    sf.Trimming = StringTrimming.EllipsisCharacter;
+                    sf.Alignment = StringAlignment.Near;
+                    sf.LineAlignment = StringAlignment.Center;
+
+                    using (var tf = new Font("Segoe UI Semibold", 8.8f))
+                    using (var tbr = new SolidBrush(FreefallTheme.Ink))
+                    {
+                        g.DrawString(_title, tf, tbr, new RectangleF(68f, 7f, titleW, 20f), sf);
+                    }
+
+                    using (var df = new Font("Segoe UI", 8.0f))
+                    using (var dbr = new SolidBrush(FreefallTheme.Ink2))
+                    {
+                        g.DrawString(_detail, df, dbr, new RectangleF(12f, 30f, Width - 24f, 18f), sf);
                     }
                 }
             }

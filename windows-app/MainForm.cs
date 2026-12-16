@@ -1219,6 +1219,7 @@ namespace FreefallWindows
             _trayMenu.Items.Add("-");
             _trayMenu.Items.Add("History...", null, delegate { OpenHistory(null); });
             _trayMenu.Items.Add("Settings...", null, delegate { OpenSettings(0); });
+            _trayMenu.Items.Add("Diagnostics / Doctor...", null, delegate { OpenDoctorDialog(); });
             _trayCheckUpdatesItem = new ToolStripMenuItem("Check for Updates...")
             {
                 BackColor = FreefallTheme.SurfaceElevated,
@@ -3697,6 +3698,11 @@ namespace FreefallWindows
                     CheckForUpdatesInteractiveAsync();
                     return;
                 }
+                if (actionKey == "tool:doctor")
+                {
+                    OpenDoctorDialog();
+                    return;
+                }
             }
 
             if (!string.IsNullOrWhiteSpace(cmd.Prompt))
@@ -5620,9 +5626,26 @@ namespace FreefallWindows
         }
 
         // --- Dialog Launchers ---
+        private void OpenDoctorDialog()
+        {
+            int jumpSettingsTab = -1;
+            bool connected = _client != null && _client.IsConnected;
+            int port = (_brain != null && _brain.Port > 0) ? _brain.Port : _settings.PreferredPort;
+            using (var dlg = new DoctorDialog(_settings, _keys, _brain, connected, port, _linkState, true))
+            {
+                dlg.OpenSettingsTabRequested += tabIdx => { jumpSettingsTab = tabIdx; };
+                dlg.ShowDialog(this);
+            }
+            if (jumpSettingsTab >= 0)
+            {
+                OpenSettings(jumpSettingsTab);
+            }
+        }
+
         private async void OpenSettings(int initialTab = 0)
         {
             bool runOnboarding = false;
+            bool runDoctor = false;
             bool retryBrain = false;
             UpdateCheckResult pendingUpdate = null;
             int prevDisplayId = _settings.CaptureDisplayId;
@@ -5633,6 +5656,7 @@ namespace FreefallWindows
                     dlg.SetKnownUpdate(_availableUpdate);
                 }
                 dlg.RunOnboardingRequested += delegate { runOnboarding = true; dlg.Close(); };
+                dlg.RunDoctorRequested += delegate { runDoctor = true; dlg.Close(); };
                 dlg.RetryConnectionRequested += delegate { retryBrain = true; };
                 dlg.UpdateChecked += upd => { SafeUi(() => ApplyUpdateCheckResult(upd, forceShowBanner: false)); };
                 dlg.InstallUpdateRequested += upd => { pendingUpdate = upd; dlg.Close(); };
@@ -5680,6 +5704,11 @@ namespace FreefallWindows
             if (runOnboarding)
             {
                 ShowOnboardingModal();
+                return;
+            }
+            if (runDoctor)
+            {
+                OpenDoctorDialog();
             }
         }
 
@@ -5751,10 +5780,10 @@ namespace FreefallWindows
                 Ok = true,
                 UpdateAvailable = true,
                 CurrentVersion = AppUpdater.CurrentVersion,
-                LatestVersion = "0.3.0",
-                ReleaseTitle = "Updraft v0.3.0",
+                LatestVersion = "0.5.0",
+                ReleaseTitle = "Updraft v0.5.0",
                 ReleaseNotes = "1-click GitHub auto-updater",
-                DownloadUrl = "https://github.com/JSamia36/Updraft/releases/download/v0.3.0/Updraft-Windows-Setup.zip",
+                DownloadUrl = "https://github.com/JSamia36/Updraft/releases/download/v0.5.0/Updraft-Windows-Setup.zip",
                 AssetName = "Updraft-Windows-Setup.zip",
                 AssetSizeBytes = 1500000
             };

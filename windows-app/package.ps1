@@ -87,7 +87,14 @@ if ($InstallShortcuts) {
     )
 
     $customIcon = Join-Path $env:USERPROFILE '.freefall\freefall.ico'
-    $iconLocation = if (Test-Path -LiteralPath $customIcon) { "$customIcon,0" } else { "$exePath,0" }
+    $bundledIcon = Join-Path $appDir 'freefall.ico'
+    $iconLocation = "$exePath,0"
+    if (Test-Path -LiteralPath $customIcon) {
+        $iconLocation = "$customIcon,0"
+    }
+    elseif (Test-Path -LiteralPath $bundledIcon) {
+        $iconLocation = "$bundledIcon,0"
+    }
 
     $wshShell = New-Object -ComObject WScript.Shell
     try {
@@ -95,6 +102,7 @@ if ($InstallShortcuts) {
             $shortcut = $wshShell.CreateShortcut($lnkPath)
             $shortcut.TargetPath = $exePath
             $shortcut.WorkingDirectory = $repoRoot
+            $shortcut.WindowStyle = 1
             $shortcut.Description = 'Updraft for Windows - Talk, it clicks or explains on screen'
             $shortcut.IconLocation = $iconLocation
             $shortcut.Save()

@@ -70,6 +70,7 @@ namespace FreefallWindows
         public const string TestSamplePhrase = "Hi, I'm Updraft. Your ElevenLabs voice is connected and ready.";
         public const int MaxCachedPhrases = 32;
         public const int MaxCachedTextLength = 120;
+        public const int MaxPrefetchTextLength = 600;
 
         public static readonly ElevenLabsVoice[] BuiltInVoices = new[]
         {
@@ -97,6 +98,7 @@ namespace FreefallWindows
             public string VoiceId;
             public string ModelId;
             public int VoiceRate;
+            public string PrefetchNextText;
             public Action<string, string> OnFallback;
         }
 
@@ -132,6 +134,9 @@ namespace FreefallWindows
         private readonly Dictionary<string, LinkedListNode<CacheEntry>> _cacheMap = new Dictionary<string, LinkedListNode<CacheEntry>>(StringComparer.Ordinal);
         private readonly LinkedList<CacheEntry> _cacheLru = new LinkedList<CacheEntry>();
         private readonly object _speakingLock = new object();
+        private readonly object _prefetchLock = new object();
+        private readonly Dictionary<string, Task> _inFlightPrefetches = new Dictionary<string, Task>(StringComparer.Ordinal);
+        private readonly List<HttpWebRequest> _activePrefetchRequests = new List<HttpWebRequest>();
         private readonly StreamWaveOutPlayer _pcmPlayer = new StreamWaveOutPlayer(24000);
 
         private bool _draining = false;
@@ -376,12 +381,302 @@ namespace FreefallWindows
             if (interrupt)
             {
                 CancelActiveIo(reqToAbort, ctsToCancel, mciToCancel);
+                AbortAllPrefetchRequests();
                 _pcmPlayer.Flush();
             }
 
             if (startWorker)
             {
                 Task.Run(delegate { DrainQueue(); });
+            }
+        }
+
+        public void SpeakSentences(
+            IList<string> sentences,
+            string apiKey,
+            string voiceId,
+            string modelId,
+            int voiceRate,
+            bool interrupt,
+            Action<string, string> onFallback)
+        {
+            if (sentences == null || sentences.Count == 0) return;
+
+            var cleaned = new List<string>(sentences.Count);
+            for (int i = 0; i < sentences.Count; i++)
+            {
+                if (!string.IsNullOrWhiteSpace(sentences[i]))
+                {
+                    string s = sentences[i].Trim();
+                    if (s.Length > 4000) s = s.Substring(0, 4000);
+                    cleaned.Add(s);
+                }
+            }
+            if (cleaned.Count == 0) return;
+
+            string cleanKey = (apiKey ?? "").Trim();
+            string normVoice = NormalizeVoiceId(voiceId);
+            string normModel = NormalizeModelId(modelId);
+
+            HttpWebRequest reqToAbort = null;
+            CancellationTokenSource ctsToCancel = null;
+            ManualResetEventSlim mciToCancel = null;
+            bool startWorker = false;
+            int genSnapshot = 0;
+
+            lock (_queueLock)
+            {
+                if (_disposed) return;
+                if (interrupt)
+                {
+                    _generation++;
+                    _queue.Clear();
+                    reqToAbort = _activeRequest;
+                    _activeRequest = null;
+                    ctsToCancel = _activeCts;
+                    _activeCts = null;
+                    mciToCancel = _mciCancelEvent;
+                }
+                genSnapshot = _generation;
+
+                for (int i = 0; i < cleaned.Count; i++)
+                {
+                    _queue.Enqueue(new SpeakJob
+                    {
+                        Text = cleaned[i],
+                        ApiKey = cleanKey,
+                        VoiceId = normVoice,
+                        ModelId = normModel,
+                        VoiceRate = voiceRate,
+                        PrefetchNextText = (i + 1 < cleaned.Count) ? cleaned[i + 1] : null,
+                        OnFallback = onFallback
+                    });
+                }
+                if (!_draining)
+                {
+                    _draining = true;
+                    startWorker = true;
+                }
+            }
+
+            if (interrupt)
+            {
+                CancelActiveIo(reqToAbort, ctsToCancel, mciToCancel);
+                AbortAllPrefetchRequests();
+                _pcmPlayer.Flush();
+            }
+
+            if (cleaned.Count >= 2 && !string.IsNullOrEmpty(cleanKey))
+            {
+                StartPrefetchForGeneration(cleaned[1], cleanKey, normVoice, normModel, voiceRate, genSnapshot);
+            }
+
+            if (startWorker)
+            {
+                Task.Run(delegate { DrainQueue(); });
+            }
+        }
+
+        public Task PrefetchAsync(string text, string apiKey, string voiceId, string modelId, int voiceRate)
+        {
+            int gen;
+            lock (_queueLock)
+            {
+                if (_disposed) return Task.FromResult(0);
+                gen = _generation;
+            }
+            return StartPrefetchForGeneration(text, apiKey, voiceId, modelId, voiceRate, gen);
+        }
+
+        private Task StartPrefetchForGeneration(string text, string apiKey, string voiceId, string modelId, int voiceRate, int gen)
+        {
+            if (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(apiKey)) return Task.FromResult(0);
+            string clean = text.Trim();
+            if (clean.Length == 0 || clean.Length > MaxPrefetchTextLength) return Task.FromResult(0);
+
+            string cleanKey = apiKey.Trim();
+            string normVoice = NormalizeVoiceId(voiceId);
+            string normModel = NormalizeModelId(modelId);
+            double speed = MapRateToSpeed(voiceRate);
+
+            bool preferMp3;
+            lock (_queueLock)
+            {
+                preferMp3 = _useMp3FallbackForSession;
+            }
+            string primaryFormat = preferMp3 ? FormatMp3 : FormatPcm24k;
+            string altFormat = primaryFormat == FormatPcm24k ? FormatMp3 : FormatPcm24k;
+            string primaryKey = BuildCacheKey(normVoice, normModel, speed, primaryFormat, clean);
+            string altKey = BuildCacheKey(normVoice, normModel, speed, altFormat, clean);
+
+            byte[] cachedBytes;
+            string cachedFmt;
+            if (TryGetCached(primaryKey, out cachedBytes, out cachedFmt) ||
+                TryGetCached(altKey, out cachedBytes, out cachedFmt))
+            {
+                return Task.FromResult(0);
+            }
+
+            string dedupeKey = normVoice + "|" + normModel + "|" + speed.ToString("0.00", CultureInfo.InvariantCulture) + "|" + clean;
+            lock (_prefetchLock)
+            {
+                Task inFlight;
+                if (_inFlightPrefetches.TryGetValue(dedupeKey, out inFlight) && inFlight != null && !inFlight.IsCompleted)
+                {
+                    return inFlight;
+                }
+
+                var prefetchJob = new SpeakJob
+                {
+                    Text = clean,
+                    ApiKey = cleanKey,
+                    VoiceId = normVoice,
+                    ModelId = normModel,
+                    VoiceRate = voiceRate
+                };
+
+                Task task = Task.Run(delegate
+                {
+                    try
+                    {
+                        if (!IsGenerationCurrent(gen)) return;
+                        string usedFormat;
+                        byte[] audio = FetchAudioForPrefetch(prefetchJob, speed, primaryFormat, gen, out usedFormat);
+                        if (audio != null && audio.Length >= 2 && IsGenerationCurrent(gen))
+                        {
+                            string storeKey = BuildCacheKey(normVoice, normModel, speed, usedFormat, clean);
+                            PutCached(storeKey, usedFormat, audio);
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        lock (_prefetchLock)
+                        {
+                            Task cur;
+                            if (_inFlightPrefetches.TryGetValue(dedupeKey, out cur) && cur != null && cur.IsCompleted)
+                            {
+                                _inFlightPrefetches.Remove(dedupeKey);
+                            }
+                        }
+                    }
+                });
+                _inFlightPrefetches[dedupeKey] = task;
+                return task;
+            }
+        }
+
+        private byte[] FetchAudioForPrefetch(SpeakJob job, double speed, string format, int gen, out string formatUsed)
+        {
+            formatUsed = format;
+            try
+            {
+                return DownloadRawAudioForPrefetch(job, speed, format, gen);
+            }
+            catch (ElevenLabsHttpException hex)
+            {
+                if (format == FormatPcm24k && IsGenerationCurrent(gen) && ShouldFallbackToMp3(hex.StatusCode, hex.ResponseBody))
+                {
+                    lock (_queueLock)
+                    {
+                        _useMp3FallbackForSession = true;
+                    }
+                    formatUsed = FormatMp3;
+                    try
+                    {
+                        return DownloadRawAudioForPrefetch(job, speed, FormatMp3, gen);
+                    }
+                    catch
+                    {
+                        return null;
+                    }
+                }
+                return null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private byte[] DownloadRawAudioForPrefetch(SpeakJob job, double speed, string outputFormat, int gen)
+        {
+            if (!IsGenerationCurrent(gen)) return null;
+            byte[] bodyBytes;
+            HttpWebRequest req = CreateTtsRequest(job, speed, outputFormat, out bodyBytes);
+
+            lock (_prefetchLock)
+            {
+                if (!IsGenerationCurrent(gen)) return null;
+                _activePrefetchRequests.Add(req);
+            }
+
+            try
+            {
+                using (var reqStream = req.GetRequestStream())
+                {
+                    reqStream.Write(bodyBytes, 0, bodyBytes.Length);
+                }
+                using (var resp = GetResponseOrThrow(req, job.ApiKey))
+                using (var stream = resp.GetResponseStream())
+                {
+                    if (stream == null) return null;
+                    using (var ms = new MemoryStream(32768))
+                    {
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = stream.Read(buf, 0, buf.Length)) > 0)
+                        {
+                            if (!IsGenerationCurrent(gen)) return null;
+                            ms.Write(buf, 0, n);
+                        }
+                        return ms.ToArray();
+                    }
+                }
+            }
+            finally
+            {
+                lock (_prefetchLock)
+                {
+                    _activePrefetchRequests.Remove(req);
+                }
+            }
+        }
+
+        private void AbortAllPrefetchRequests()
+        {
+            List<HttpWebRequest> toAbort = null;
+            lock (_prefetchLock)
+            {
+                if (_activePrefetchRequests.Count > 0)
+                {
+                    toAbort = new List<HttpWebRequest>(_activePrefetchRequests);
+                    _activePrefetchRequests.Clear();
+                }
+                _inFlightPrefetches.Clear();
+            }
+            if (toAbort != null)
+            {
+                for (int i = 0; i < toAbort.Count; i++)
+                {
+                    try { toAbort[i].Abort(); } catch { }
+                }
+            }
+        }
+
+        private void WaitForInFlightPrefetch(string dedupeKey, int gen)
+        {
+            Task inFlight = null;
+            lock (_prefetchLock)
+            {
+                _inFlightPrefetches.TryGetValue(dedupeKey, out inFlight);
+            }
+            if (inFlight == null || inFlight.IsCompleted) return;
+
+            var sw = Stopwatch.StartNew();
+            while (!inFlight.IsCompleted && IsGenerationCurrent(gen) && sw.ElapsedMilliseconds < 15000)
+            {
+                Thread.Sleep(10);
             }
         }
 
@@ -403,6 +698,7 @@ namespace FreefallWindows
             }
 
             CancelActiveIo(reqToAbort, ctsToCancel, mciToCancel);
+            AbortAllPrefetchRequests();
             _pcmPlayer.Flush();
 
             bool changed = false;
@@ -606,6 +902,11 @@ namespace FreefallWindows
             }
 
             double speed = MapRateToSpeed(job.VoiceRate);
+            if (!string.IsNullOrWhiteSpace(job.PrefetchNextText))
+            {
+                StartPrefetchForGeneration(job.PrefetchNextText, job.ApiKey, job.VoiceId, job.ModelId, job.VoiceRate, gen);
+            }
+
             bool preferMp3;
             lock (_queueLock)
             {
@@ -614,23 +915,30 @@ namespace FreefallWindows
             string primaryFormat = preferMp3 ? FormatMp3 : FormatPcm24k;
             formatUsed = primaryFormat;
 
+            bool cacheLookupEligible = useCache && job.Text.Length <= MaxPrefetchTextLength;
             bool cacheEligible = useCache && job.Text.Length <= MaxCachedTextLength;
-            if (cacheEligible)
+            if (cacheLookupEligible)
             {
                 string cacheKey = BuildCacheKey(job.VoiceId, job.ModelId, speed, primaryFormat, job.Text);
+                string altFormat = primaryFormat == FormatPcm24k ? FormatMp3 : FormatPcm24k;
+                string altKey = BuildCacheKey(job.VoiceId, job.ModelId, speed, altFormat, job.Text);
                 byte[] cachedBytes;
                 string cachedFmt;
-                if (TryGetCached(cacheKey, out cachedBytes, out cachedFmt))
+                if (TryGetCached(cacheKey, out cachedBytes, out cachedFmt) ||
+                    TryGetCached(altKey, out cachedBytes, out cachedFmt))
                 {
                     formatUsed = cachedFmt;
                     firstAudioMs = 0;
                     PlayBufferedAudio(cachedBytes, cachedFmt, gen, ref playedAnyAudio);
                     return;
                 }
-                // Also check alternate format in cache if fallback changed
-                string altFormat = primaryFormat == FormatPcm24k ? FormatMp3 : FormatPcm24k;
-                string altKey = BuildCacheKey(job.VoiceId, job.ModelId, speed, altFormat, job.Text);
-                if (TryGetCached(altKey, out cachedBytes, out cachedFmt))
+
+                string dedupeKey = job.VoiceId + "|" + job.ModelId + "|" + speed.ToString("0.00", CultureInfo.InvariantCulture) + "|" + job.Text;
+                WaitForInFlightPrefetch(dedupeKey, gen);
+                if (!IsGenerationCurrent(gen)) return;
+
+                if (TryGetCached(cacheKey, out cachedBytes, out cachedFmt) ||
+                    TryGetCached(altKey, out cachedBytes, out cachedFmt))
                 {
                     formatUsed = cachedFmt;
                     firstAudioMs = 0;

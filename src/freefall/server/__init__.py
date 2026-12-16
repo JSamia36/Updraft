@@ -26,12 +26,15 @@ from starlette.routing import Route
 from websockets.asyncio.server import ServerConnection, serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
+from ..audio import local_neural_tts
 from ..audio.neural_tts import (
     DEFAULT_NEURAL_VOICE,
+    DEFAULT_TTS_ENGINE,
     NeuralTtsService,
     NeuralTtsUnavailable,
     default_service as default_tts_service,
     list_voices as list_neural_voices,
+    prefetch_neural_tts,
 )
 from .dispatch import DryRunOnly
 from .session import Session
@@ -272,7 +275,17 @@ async def handle_tts_http(
     svc = tts_service or default_tts_service
 
     if m == "GET" and clean_path == "/v1/tts/voices":
-        return _json_response_tuple(200, {"voices": list_neural_voices(), "default": DEFAULT_NEURAL_VOICE})
+        return _json_response_tuple(
+            200,
+            {
+                "voices": list_neural_voices(),
+                "default": DEFAULT_NEURAL_VOICE,
+                "engines": {
+                    "edge": True,
+                    "kokoro": local_neural_tts.is_available(),
+                },
+            },
+        )
 
     if m == "POST" and clean_path == "/v1/tts":
         if len(body) > _MAX_HTTP_BODY_BYTES:
@@ -286,8 +299,9 @@ async def handle_tts_http(
         text = data.get("text")
         voice = data.get("voice")
         rate = data.get("rate", 0)
+        engine = data.get("engine", DEFAULT_TTS_ENGINE)
         try:
-            result = await svc.synthesize(text, voice=voice, rate=rate)
+            result = await svc.synthesize(text, voice=voice, rate=rate, engine=engine)
         except ValueError as exc:
             return _json_response_tuple(400, {"error": "bad_request", "message": str(exc)})
         except NeuralTtsUnavailable as exc:
@@ -298,10 +312,11 @@ async def handle_tts_http(
             )
         headers = {
             "X-Updraft-Voice": result.voice,
-            "X-Updraft-Cache": "hit" if result.cache_hit else "miss",
+            "X-Updraft-Engine": result.engine,
+            "X-Updraft-Cache": result.cache_state,
             "Cache-Control": "no-store",
         }
-        return 200, "audio/mpeg", headers, result.audio
+        return 200, result.content_type, headers, result.audio
 
     if clean_path in {"/v1/tts", "/v1/tts/voices"}:
         return _json_response_tuple(405, {"error": "method_not_allowed", "message": f"Method {m} not allowed"})

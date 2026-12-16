@@ -4,12 +4,28 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
+using System.Windows.Automation;
 
 namespace FreefallWindows
 {
+    public sealed class UiElementRef
+    {
+        public int Id;
+        public AutomationElement AutomationElement;
+        public string ControlType = "";
+        public string Name = "";
+        public Rectangle GlobalRect;
+        public Point ScreenCenterPx;
+        public Point FrameCenterPx;
+        public int SnapshotSeq;
+        public int ProcessId;
+    }
+
     public sealed class CapturedFrame
     {
         public uint Seq;
@@ -84,6 +100,22 @@ namespace FreefallWindows
         private bool _hasPinnedDisplay;
         private int _pinnedDisplayId;
         private long _pinnedUntilTimestamp;
+
+        private readonly object _uiaLock = new object();
+        private Dictionary<int, UiElementRef> _uiaElements = new Dictionary<int, UiElementRef>();
+        private List<string> _lastHarvestedLines = new List<string>();
+        private int _uiaSnapshotSeq = 0;
+
+        public int LastUiSnapshotSeq
+        {
+            get
+            {
+                lock (_uiaLock)
+                {
+                    return _uiaSnapshotSeq;
+                }
+            }
+        }
 
         private static readonly int OwnPid = Process.GetCurrentProcess().Id;
 
@@ -1555,6 +1587,396 @@ namespace FreefallWindows
             int fx1 = Math.Min(frameW, (int)Math.Ceiling((maxX + 1) * (double)frameW / ThumbW));
             int fy1 = Math.Min(frameH, (int)Math.Ceiling((maxY + 1) * (double)frameH / ThumbH));
             return new int[] { fx0, fy0, Math.Max(1, fx1 - fx0), Math.Max(1, fy1 - fy0) };
+        }
+
+        public bool TryGetUiElement(int id, out UiElementRef elementRef)
+        {
+            lock (_uiaLock)
+            {
+                if (_uiaElements != null && _uiaElements.TryGetValue(id, out elementRef) && elementRef != null)
+                {
+                    return true;
+                }
+            }
+            elementRef = null;
+            return false;
+        }
+
+        public List<string> GetLastHarvestedElementLines()
+        {
+            lock (_uiaLock)
+            {
+                return new List<string>(_lastHarvestedLines);
+            }
+        }
+
+        public void ClearUiElements()
+        {
+            lock (_uiaLock)
+            {
+                _uiaElements.Clear();
+                _lastHarvestedLines.Clear();
+            }
+        }
+
+        /// <summary>
+        /// Lightweight, time-budgeted UI Automation interactive element harvester.
+        /// Walks the foreground external window (never Updraft's own PID, never password values)
+        /// within the strict wall-clock budgetMs (default 45 ms), stores an in-memory map
+        /// `id -> UiElementRef`, and returns compact brain-ready lines:
+        /// `#1 [Button] "Save" @ 420 88`.
+        /// </summary>
+        public List<string> HarvestActiveWindowElements(IntPtr targetHwnd, Rectangle captureBounds, int maxElements = 42, int budgetMs = 45)
+        {
+            int cap = Math.Max(1, Math.Min(45, maxElements));
+            int effectiveBudget = Math.Max(5, Math.Min(250, budgetMs));
+            var sw = Stopwatch.StartNew();
+
+            CapturedFrame latest;
+            lock (_lock)
+            {
+                latest = _latest;
+            }
+
+            Rectangle bounds = captureBounds;
+            if (bounds.IsEmpty && latest != null)
+            {
+                bounds = !latest.SourceRect.IsEmpty
+                    ? latest.SourceRect
+                    : (latest.Display != null
+                        ? new Rectangle(latest.Display.X, latest.Display.Y, latest.Display.Width, latest.Display.Height)
+                        : Rectangle.Empty);
+            }
+
+            int frameW = (latest != null && latest.Width > 0) ? latest.Width : (bounds.Width > 0 ? bounds.Width : 0);
+            int frameH = (latest != null && latest.Height > 0) ? latest.Height : (bounds.Height > 0 ? bounds.Height : 0);
+
+            IntPtr hwnd = ResolveHarvestTargetHwnd(targetHwnd);
+            if (hwnd == IntPtr.Zero)
+            {
+                StoreHarvestedElements(new List<UiElementRef>(), new List<string>());
+                return new List<string>();
+            }
+
+            uint targetPidU = 0;
+            try { Win32.GetWindowThreadProcessId(hwnd, out targetPidU); } catch { }
+            int targetPid = (int)targetPidU;
+            if (targetPid <= 0 || targetPid == OwnPid)
+            {
+                StoreHarvestedElements(new List<UiElementRef>(), new List<string>());
+                return new List<string>();
+            }
+            if (IsPrivateMode && BoundTargetPid > 0 && targetPid != BoundTargetPid)
+            {
+                StoreHarvestedElements(new List<UiElementRef>(), new List<string>());
+                return new List<string>();
+            }
+
+            AutomationElement rootEl = null;
+            try
+            {
+                rootEl = AutomationElement.FromHandle(hwnd);
+            }
+            catch
+            {
+                rootEl = null;
+            }
+            if (rootEl == null)
+            {
+                StoreHarvestedElements(new List<UiElementRef>(), new List<string>());
+                return new List<string>();
+            }
+
+            var collected = new List<UiElementRef>(cap);
+            var dedupe = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var queue = new Queue<AutomationElement>();
+            queue.Enqueue(rootEl);
+
+            var walker = TreeWalker.ControlViewWalker;
+            int visited = 0;
+            const int maxVisited = 500;
+            int collectCap = Math.Min(cap * 2, 84);
+
+            while (queue.Count > 0 && visited < maxVisited && collected.Count < collectCap)
+            {
+                if (sw.ElapsedMilliseconds >= effectiveBudget) break;
+
+                AutomationElement el = queue.Dequeue();
+                visited++;
+                if (el == null) continue;
+
+                try
+                {
+                    int elPid = el.Current.ProcessId;
+                    if (elPid == OwnPid) continue;
+                    if (IsPrivateMode && BoundTargetPid > 0 && elPid != BoundTargetPid) continue;
+
+                    // Privacy: never inspect or descend into password fields.
+                    if (el.Current.IsPassword) continue;
+
+                    bool isOffscreen = el.Current.IsOffscreen;
+                    if (isOffscreen && visited > 1) continue;
+
+                    if (!isOffscreen)
+                    {
+                        string interactiveType = MapInteractiveControlType(el.Current.ControlType);
+                        if (interactiveType != null && el.Current.IsEnabled)
+                        {
+                            var rect = el.Current.BoundingRectangle;
+                            if (!rect.IsEmpty &&
+                                !double.IsNaN(rect.Left) && !double.IsNaN(rect.Top) &&
+                                !double.IsNaN(rect.Width) && !double.IsNaN(rect.Height) &&
+                                !double.IsInfinity(rect.Left) && !double.IsInfinity(rect.Top) &&
+                                rect.Width >= 4.0 && rect.Height >= 4.0 &&
+                                rect.Width <= 16384.0 && rect.Height <= 16384.0)
+                            {
+                                var globalRect = new Rectangle(
+                                    (int)Math.Round(rect.Left),
+                                    (int)Math.Round(rect.Top),
+                                    (int)Math.Round(rect.Width),
+                                    (int)Math.Round(rect.Height));
+                                var screenCenter = new Point(
+                                    globalRect.Left + globalRect.Width / 2,
+                                    globalRect.Top + globalRect.Height / 2);
+
+                                bool insideCapture = bounds.IsEmpty || bounds.Contains(screenCenter);
+                                if (insideCapture)
+                                {
+                                    Point frameCenter = screenCenter;
+                                    if (!bounds.IsEmpty && bounds.Width > 0 && bounds.Height > 0 && frameW > 0 && frameH > 0)
+                                    {
+                                        int fx = (int)Math.Round((screenCenter.X - bounds.X) * (double)frameW / bounds.Width);
+                                        int fy = (int)Math.Round((screenCenter.Y - bounds.Y) * (double)frameH / bounds.Height);
+                                        if (fx < 0) fx = 0;
+                                        if (fx > frameW) fx = frameW;
+                                        if (fy < 0) fy = 0;
+                                        if (fy > frameH) fy = frameH;
+                                        frameCenter = new Point(fx, fy);
+                                    }
+
+                                    string cleanName = ExtractSafeElementName(el, interactiveType);
+                                    bool keep = !string.IsNullOrEmpty(cleanName) ||
+                                                interactiveType == "Edit" ||
+                                                interactiveType == "ComboBox";
+                                    if (keep)
+                                    {
+                                        if (string.IsNullOrEmpty(cleanName))
+                                        {
+                                            cleanName = interactiveType == "Edit" ? "Text field" : interactiveType;
+                                        }
+                                        string key = interactiveType + "|" + cleanName + "|" + (frameCenter.X / 8) + "|" + (frameCenter.Y / 8);
+                                        if (dedupe.Add(key))
+                                        {
+                                            collected.Add(new UiElementRef
+                                            {
+                                                AutomationElement = el,
+                                                ControlType = interactiveType,
+                                                Name = cleanName,
+                                                GlobalRect = globalRect,
+                                                ScreenCenterPx = screenCenter,
+                                                FrameCenterPx = frameCenter,
+                                                ProcessId = elPid
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (sw.ElapsedMilliseconds >= effectiveBudget) break;
+
+                    AutomationElement child = walker.GetFirstChild(el);
+                    int childCount = 0;
+                    while (child != null && childCount < 60)
+                    {
+                        if (sw.ElapsedMilliseconds >= effectiveBudget) break;
+                        queue.Enqueue(child);
+                        child = walker.GetNextSibling(child);
+                        childCount++;
+                    }
+                }
+                catch { }
+            }
+
+            // Sort in clean top-to-bottom, left-to-right reading order.
+            collected.Sort(delegate(UiElementRef a, UiElementRef b)
+            {
+                int rowA = a.FrameCenterPx.Y / 12;
+                int rowB = b.FrameCenterPx.Y / 12;
+                if (rowA != rowB) return rowA.CompareTo(rowB);
+                return a.FrameCenterPx.X.CompareTo(b.FrameCenterPx.X);
+            });
+
+            int take = Math.Min(cap, collected.Count);
+            var finalRefs = new List<UiElementRef>(take);
+            var lines = new List<string>(take);
+            int seq;
+            lock (_uiaLock)
+            {
+                _uiaSnapshotSeq++;
+                seq = _uiaSnapshotSeq;
+            }
+
+            for (int i = 0; i < take; i++)
+            {
+                UiElementRef item = collected[i];
+                item.Id = i + 1;
+                item.SnapshotSeq = seq;
+                finalRefs.Add(item);
+                lines.Add(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "#{0} [{1}] \"{2}\" @ {3} {4}",
+                    item.Id,
+                    item.ControlType,
+                    item.Name,
+                    item.FrameCenterPx.X,
+                    item.FrameCenterPx.Y));
+            }
+
+            StoreHarvestedElements(finalRefs, lines);
+            return new List<string>(lines);
+        }
+
+        private void StoreHarvestedElements(List<UiElementRef> refs, List<string> lines)
+        {
+            var map = new Dictionary<int, UiElementRef>(refs != null ? refs.Count : 0);
+            if (refs != null)
+            {
+                for (int i = 0; i < refs.Count; i++)
+                {
+                    map[refs[i].Id] = refs[i];
+                }
+            }
+            lock (_uiaLock)
+            {
+                _uiaElements = map;
+                _lastHarvestedLines = lines != null ? new List<string>(lines) : new List<string>();
+            }
+        }
+
+        private IntPtr ResolveHarvestTargetHwnd(IntPtr targetHwnd)
+        {
+            if (targetHwnd != IntPtr.Zero)
+            {
+                try
+                {
+                    if (Win32.IsWindow(targetHwnd)) return targetHwnd;
+                }
+                catch { }
+                return IntPtr.Zero;
+            }
+
+            if (IsPrivateMode)
+            {
+                if (BoundTargetPid <= 0) return IntPtr.Zero;
+                try
+                {
+                    var wins = Win32.ListTopLevelWindowsZOrder(false, false);
+                    for (int i = 0; i < wins.Count; i++)
+                    {
+                        if (wins[i].Pid == BoundTargetPid && wins[i].Hwnd != IntPtr.Zero)
+                        {
+                            return wins[i].Hwnd;
+                        }
+                    }
+                }
+                catch { }
+                return IntPtr.Zero;
+            }
+
+            try
+            {
+                IntPtr fg = Win32.GetForegroundWindow();
+                uint fgPid = 0;
+                if (fg != IntPtr.Zero)
+                {
+                    Win32.GetWindowThreadProcessId(fg, out fgPid);
+                }
+                if (fg != IntPtr.Zero && fgPid != 0 && (int)fgPid != OwnPid)
+                {
+                    return fg;
+                }
+
+                IntPtr ext = Win32.LastExternalHwnd;
+                if (ext != IntPtr.Zero && Win32.IsUsableExternalWindow(ext, OwnPid))
+                {
+                    return ext;
+                }
+                return Win32.GetValidExternalHwnd(OwnPid);
+            }
+            catch
+            {
+                return IntPtr.Zero;
+            }
+        }
+
+        private static string MapInteractiveControlType(ControlType ct)
+        {
+            if (ct == null) return null;
+            if (ct == ControlType.Button) return "Button";
+            if (ct == ControlType.Edit) return "Edit";
+            if (ct == ControlType.ComboBox) return "ComboBox";
+            if (ct == ControlType.TabItem) return "TabItem";
+            if (ct == ControlType.MenuItem) return "MenuItem";
+            if (ct == ControlType.Hyperlink) return "Hyperlink";
+            if (ct == ControlType.CheckBox) return "CheckBox";
+            if (ct == ControlType.RadioButton) return "RadioButton";
+            if (ct == ControlType.ListItem) return "ListItem";
+            return null;
+        }
+
+        private static string ExtractSafeElementName(AutomationElement el, string controlType)
+        {
+            string raw = null;
+            try { raw = el.Current.Name; } catch { }
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                try { raw = el.Current.HelpText; } catch { }
+            }
+            if (string.IsNullOrWhiteSpace(raw) && (controlType == "Edit" || controlType == "ComboBox" || controlType == "Button"))
+            {
+                try
+                {
+                    string autoId = el.Current.AutomationId;
+                    if (!string.IsNullOrWhiteSpace(autoId) && autoId.Length <= 32 && autoId.IndexOf('-') < 0)
+                    {
+                        raw = autoId;
+                    }
+                }
+                catch { }
+            }
+            return SanitizeElementLabel(raw, 48);
+        }
+
+        private static string SanitizeElementLabel(string raw, int maxLen)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "";
+            var sb = new StringBuilder(Math.Min(raw.Length, maxLen));
+            bool lastSpace = true;
+            for (int i = 0; i < raw.Length && sb.Length < maxLen; i++)
+            {
+                char ch = raw[i];
+                if (char.IsControl(ch) || char.IsWhiteSpace(ch))
+                {
+                    if (!lastSpace)
+                    {
+                        sb.Append(' ');
+                        lastSpace = true;
+                    }
+                }
+                else if (ch == '"')
+                {
+                    sb.Append('\'');
+                    lastSpace = false;
+                }
+                else
+                {
+                    sb.Append(ch);
+                    lastSpace = false;
+                }
+            }
+            return sb.ToString().Trim();
         }
     }
 }

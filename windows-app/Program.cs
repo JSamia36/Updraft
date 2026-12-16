@@ -1415,14 +1415,61 @@ namespace FreefallWindows
                                 }
                                 bannerMain.DrawToBitmap(bannerBmp, new Rectangle(0, 0, bannerMain.Width, bannerMain.Height));
                             }
+
+                            string fakeDoctorKey = "sk" + "-dummy-" + "0123456789abcdef012345";
+                            var doctorKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                            {
+                                { "OPENAI_API_KEY", fakeDoctorKey }
+                            };
+                            var doctorLinks = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase)
+                            {
+                                { "codex", true },
+                                { "antigravity", true },
+                                { "claude", false }
+                            };
+                            const string sampleDoctorJson =
+                                "{\"ok\":true,\"python\":\"3.13.14\",\"venv\":true," +
+                                "\"whisper\":{\"installed\":true,\"model\":\"whisper:base.en\"}," +
+                                "\"neural_tts\":{\"edge_tts\":true,\"kokoro_offline\":false}," +
+                                "\"providers\":{\"codex_signed_in\":true,\"claude_cli\":false,\"ollama\":false}," +
+                                "\"mcp_links\":{\"codex\":true,\"antigravity\":true,\"claude\":false}}";
+                            using (var docDlg = new DoctorDialog(aboutSettings, doctorKeys, null, true, 8765, doctorLinks, false))
+                            using (var docBmp = new Bitmap(docDlg.Width, docDlg.Height))
+                            {
+                                IntPtr docHandle = docDlg.Handle;
+                                docDlg.ApplyDoctorJsonForTest(sampleDoctorJson);
+                                string docDetail = "";
+                                if (docHandle == IntPtr.Zero || !docDlg.VerifyLayout(out docDetail))
+                                {
+                                    Console.Error.WriteLine("FAIL: DoctorDialog layout check failed (" + checkThemes[uti] + "): " + (docDetail ?? "null handle"));
+                                    return 112;
+                                }
+                                string docReport = docDlg.BuildDiagnosticReport();
+                                if (string.IsNullOrWhiteSpace(docReport) ||
+                                    docReport.IndexOf(fakeDoctorKey, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                    docReport.IndexOf("Local Brain & Python Runtime", StringComparison.Ordinal) < 0)
+                                {
+                                    Console.Error.WriteLine("FAIL: DoctorDialog diagnostic report invalid or leaked secret (" + checkThemes[uti] + ")");
+                                    return 113;
+                                }
+                                docDlg.DrawToBitmap(docBmp, new Rectangle(0, 0, docDlg.Width, docDlg.Height));
+                            }
                         }
                         FreefallTheme.ApplyTheme("dark");
+
+                        // Verify v0.4.0 sentence-by-sentence streaming TTS splitter self-test
+                        string streamTtsErr;
+                        if (!VoiceEngine.SelfTestStreaming(out streamTtsErr))
+                        {
+                            Console.Error.WriteLine("FAIL: VoiceEngine.SelfTestStreaming failed: " + streamTtsErr);
+                            return 114;
+                        }
 
                         Console.WriteLine(
                             "SELF-TEST OK: displays=" + displays.Count +
                             ", frame=" + frame.Width + "x" + frame.Height + " (" + frame.JpegBytes.Length + " B)" +
                             ", target=" + autoTarget +
-                            ", multimon-ui=ok, dpapi=ok, layered-alpha=ok, drop-flight=ok, epic-pen=ok, bubble-dismiss=ok, target-preview=ok, pause-resume=ok, follow-up=ok, voice-tab-dark-light=ok, action-effects=ok, handsfree-vad=ok, macros=ok, vk-pro=ok, typing-plan=ok, virt-coords=ok, auto-mode=ok, guide-steps=ok, icons=ok, ico=ok, sound-cues=ok, disclosure=ok, history=ok, slider=ok, darkfield=ok, waveform=ok, command-palette=ok, mini-hud=ok, wake-word=ok, cli-status=ok, single-instance=ok, dialogs=ok, mainform=380px, theme-light-dark=ok, acrylic=ok, app-launcher=ok, elevenlabs-tts=ok, voice-pack=ok, taskbar-clearance=ok, overlay-nonfullscreen=ok, whiteboard=ok, done-answer=ok, remote-visibility=ok, updater=ok, clarify-flow=ok, v030-ui=ok, guide-gate=enforced"
+                            ", multimon-ui=ok, dpapi=ok, layered-alpha=ok, drop-flight=ok, epic-pen=ok, bubble-dismiss=ok, target-preview=ok, pause-resume=ok, follow-up=ok, voice-tab-dark-light=ok, action-effects=ok, handsfree-vad=ok, macros=ok, vk-pro=ok, typing-plan=ok, virt-coords=ok, auto-mode=ok, guide-steps=ok, icons=ok, ico=ok, sound-cues=ok, disclosure=ok, history=ok, slider=ok, darkfield=ok, waveform=ok, command-palette=ok, mini-hud=ok, wake-word=ok, cli-status=ok, single-instance=ok, dialogs=ok, mainform=380px, theme-light-dark=ok, acrylic=ok, app-launcher=ok, elevenlabs-tts=ok, voice-pack=ok, taskbar-clearance=ok, overlay-nonfullscreen=ok, whiteboard=ok, done-answer=ok, remote-visibility=ok, updater=ok, clarify-flow=ok, v030-ui=ok, doctor-ui=ok, streaming-tts=ok, guide-gate=enforced"
                         );
                     }
                 }

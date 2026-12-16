@@ -306,13 +306,10 @@ namespace FreefallWindows
                     }
                 }
                 _neuralTts.BrainPort = BrainPort;
-                _neuralTts.Speak(
-                    clean,
-                    BrainPort,
-                    NeuralVoiceId,
-                    _voiceRate,
-                    interrupt,
-                    delegate(string fallbackText, string errMsg)
+                int errNotified = 0;
+                Action<string, string> neuralFallback = delegate(string fallbackText, string errMsg)
+                {
+                    if (Interlocked.Exchange(ref errNotified, 1) == 0)
                     {
                         string safeErr = RedactVoiceError(errMsg);
                         var errEv = ErrorOccurred;
@@ -320,8 +317,31 @@ namespace FreefallWindows
                         {
                             try { errEv("Neural voice unavailable (" + safeErr + "); using local Windows voice."); } catch { }
                         }
-                        SpeakLocal(fallbackText, false);
-                    });
+                    }
+                    SpeakLocal(fallbackText, false);
+                };
+
+                List<string> sentences = SplitIntoSentences(clean);
+                if (sentences.Count >= 2)
+                {
+                    _neuralTts.SpeakSentences(
+                        sentences,
+                        BrainPort,
+                        NeuralVoiceId,
+                        _voiceRate,
+                        interrupt,
+                        neuralFallback);
+                }
+                else
+                {
+                    _neuralTts.Speak(
+                        clean,
+                        BrainPort,
+                        NeuralVoiceId,
+                        _voiceRate,
+                        interrupt,
+                        neuralFallback);
+                }
                 return;
             }
 
@@ -342,14 +362,10 @@ namespace FreefallWindows
                             if (_tts != null) { try { _tts.SpeakAsyncCancelAll(); } catch { } }
                         }
                     }
-                    _elevenLabs.Speak(
-                        clean,
-                        elKey,
-                        ElevenLabsVoiceId,
-                        ElevenLabsModelId,
-                        _voiceRate,
-                        interrupt,
-                        delegate(string fallbackText, string errMsg)
+                    int elErrNotified = 0;
+                    Action<string, string> elFallback = delegate(string fallbackText, string errMsg)
+                    {
+                        if (Interlocked.Exchange(ref elErrNotified, 1) == 0)
                         {
                             string safeErr = RedactVoiceError(errMsg);
                             var errEv = ErrorOccurred;
@@ -357,8 +373,33 @@ namespace FreefallWindows
                             {
                                 try { errEv("ElevenLabs unavailable (" + safeErr + "); using local Windows voice."); } catch { }
                             }
-                            SpeakLocal(fallbackText, false);
-                        });
+                        }
+                        SpeakLocal(fallbackText, false);
+                    };
+
+                    List<string> sentences = SplitIntoSentences(clean);
+                    if (sentences.Count >= 2)
+                    {
+                        _elevenLabs.SpeakSentences(
+                            sentences,
+                            elKey,
+                            ElevenLabsVoiceId,
+                            ElevenLabsModelId,
+                            _voiceRate,
+                            interrupt,
+                            elFallback);
+                    }
+                    else
+                    {
+                        _elevenLabs.Speak(
+                            clean,
+                            elKey,
+                            ElevenLabsVoiceId,
+                            ElevenLabsModelId,
+                            _voiceRate,
+                            interrupt,
+                            elFallback);
+                    }
                     return;
                 }
             }
@@ -624,6 +665,289 @@ namespace FreefallWindows
                     try { ev(false); } catch { }
                 }
             }
+        }
+
+        private static readonly HashSet<string> NonBreakingAbbreviations = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc",
+            "eg", "ie", "e.g", "i.e", "u.s", "u.s.a", "a.m", "p.m",
+            "fig", "no", "vol", "approx", "inc", "ltd", "co", "corp", "dept", "est",
+            "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
+            "mon", "tue", "wed", "thu", "fri", "sat", "sun", "v", "ver"
+        };
+
+        private const int MinMergedSentenceLength = 24;
+
+        /// <summary>
+        /// Splits multi-sentence text on `. ! ?` boundaries while preserving IP addresses
+        /// (`65.109.92.5/21`), version numbers (`v0.4.0`), filenames (`home.css:582`),
+        /// abbreviations (`e.g.`, `i.e.`, `Dr.`), and numbered list markers (`1.`),
+        /// and merges fragments shorter than 24 characters so spoken playback sounds natural.
+        /// </summary>
+        public static List<string> SplitIntoSentences(string text)
+        {
+            var result = new List<string>();
+            if (string.IsNullOrWhiteSpace(text)) return result;
+
+            // Normalize whitespace cleanly into single spaces.
+            var normSb = new StringBuilder(text.Length);
+            bool prevSpace = true;
+            for (int idx = 0; idx < text.Length; idx++)
+            {
+                char ch = text[idx];
+                if (char.IsWhiteSpace(ch))
+                {
+                    if (!prevSpace)
+                    {
+                        normSb.Append(' ');
+                        prevSpace = true;
+                    }
+                }
+                else
+                {
+                    normSb.Append(ch);
+                    prevSpace = false;
+                }
+            }
+            string s = normSb.ToString().Trim();
+            if (string.IsNullOrEmpty(s)) return result;
+
+            var raw = new List<string>();
+            int start = 0;
+            int n = s.Length;
+            int i = 0;
+            while (i < n)
+            {
+                char c = s[i];
+                if (c != '.' && c != '!' && c != '?')
+                {
+                    i++;
+                    continue;
+                }
+
+                // Consume repeated sentence-ending punctuation (e.g. "...", "?!", "!!").
+                int punctStart = i;
+                int punctEnd = i;
+                while (punctEnd + 1 < n && (s[punctEnd + 1] == '.' || s[punctEnd + 1] == '!' || s[punctEnd + 1] == '?'))
+                {
+                    punctEnd++;
+                }
+
+                // Consume optional closing quotes or brackets immediately after punctuation.
+                int closeEnd = punctEnd;
+                while (closeEnd + 1 < n && IsClosingSentencePunct(s[closeEnd + 1]))
+                {
+                    closeEnd++;
+                }
+
+                // Must be followed by end-of-string or whitespace. This protects decimals,
+                // IPs (65.109.92.5/21), versions (v0.4.0), filenames (home.css:582), and domains.
+                bool followedByBoundary = (closeEnd + 1 >= n) || char.IsWhiteSpace(s[closeEnd + 1]);
+                if (!followedByBoundary)
+                {
+                    i = closeEnd + 1;
+                    continue;
+                }
+
+                bool isBoundary = true;
+                if (c == '.' && punctEnd == punctStart && closeEnd + 1 < n)
+                {
+                    // Single period followed by space: check abbreviations, initials, and numbered markers.
+                    if (IsNonBreakingPeriod(s, punctStart, start))
+                    {
+                        isBoundary = false;
+                    }
+                }
+                else if (c == '.' && punctEnd > punctStart && closeEnd + 1 < n)
+                {
+                    // Ellipsis followed by lowercase word continues the same thought.
+                    int nextNonSpace = closeEnd + 1;
+                    while (nextNonSpace < n && char.IsWhiteSpace(s[nextNonSpace])) nextNonSpace++;
+                    if (nextNonSpace < n && char.IsLower(s[nextNonSpace]))
+                    {
+                        isBoundary = false;
+                    }
+                }
+
+                if (isBoundary)
+                {
+                    string piece = s.Substring(start, closeEnd - start + 1).Trim();
+                    if (!string.IsNullOrEmpty(piece))
+                    {
+                        raw.Add(piece);
+                    }
+                    int nextStart = closeEnd + 1;
+                    while (nextStart < n && char.IsWhiteSpace(s[nextStart])) nextStart++;
+                    start = nextStart;
+                    i = nextStart;
+                }
+                else
+                {
+                    i = closeEnd + 1;
+                }
+            }
+
+            if (start < n)
+            {
+                string tail = s.Substring(start).Trim();
+                if (!string.IsNullOrEmpty(tail))
+                {
+                    raw.Add(tail);
+                }
+            }
+
+            if (raw.Count <= 1) return raw;
+
+            // Merge very short fragments (< 24 chars) so audio sounds natural and never choppy.
+            string carry = "";
+            for (int k = 0; k < raw.Count; k++)
+            {
+                string piece = string.IsNullOrEmpty(carry) ? raw[k] : (carry + " " + raw[k]);
+                if (piece.Length < MinMergedSentenceLength && k < raw.Count - 1)
+                {
+                    carry = piece;
+                }
+                else
+                {
+                    result.Add(piece);
+                    carry = "";
+                }
+            }
+            if (!string.IsNullOrEmpty(carry))
+            {
+                if (result.Count > 0)
+                {
+                    result[result.Count - 1] = result[result.Count - 1] + " " + carry;
+                }
+                else
+                {
+                    result.Add(carry);
+                }
+            }
+            if (result.Count >= 2 && result[result.Count - 1].Length < MinMergedSentenceLength)
+            {
+                result[result.Count - 2] = result[result.Count - 2] + " " + result[result.Count - 1];
+                result.RemoveAt(result.Count - 1);
+            }
+            return result;
+        }
+
+        private static bool IsClosingSentencePunct(char ch)
+        {
+            return ch == '"' || ch == '\'' || ch == ')' || ch == ']' || ch == '\u201D' || ch == '\u2019';
+        }
+
+        private static bool IsNonBreakingPeriod(string s, int dotIdx, int sentenceStart)
+        {
+            if (dotIdx <= 0) return true;
+            int tokStart = dotIdx - 1;
+            while (tokStart >= 0 && (char.IsLetterOrDigit(s[tokStart]) || s[tokStart] == '.'))
+            {
+                tokStart--;
+            }
+            tokStart++;
+            int tokLen = dotIdx - tokStart;
+            if (tokLen <= 0) return false;
+
+            string token = s.Substring(tokStart, tokLen);
+
+            // Known abbreviations including dotted forms like "e.g" and "i.e".
+            if (NonBreakingAbbreviations.Contains(token))
+            {
+                return true;
+            }
+
+            // Numbered list prefix like "1." or "12." at the start of a sentence.
+            bool allDigits = true;
+            for (int k = 0; k < token.Length; k++)
+            {
+                if (!char.IsDigit(token[k]))
+                {
+                    allDigits = false;
+                    break;
+                }
+            }
+            if (allDigits && token.Length <= 3 && tokStart == sentenceStart)
+            {
+                return true;
+            }
+
+            // Single-letter middle initial (e.g. "J. Smith") when preceded by start/space.
+            if (token.Length == 1 && char.IsLetter(token[0]) && (tokStart == 0 || char.IsWhiteSpace(s[tokStart - 1])))
+            {
+                return true;
+            }
+
+            // Dotted multi-letter acronym like "u.s." or "p.m." (alternating single letters and dots).
+            if (token.IndexOf('.') >= 0 && token.Length <= 7)
+            {
+                string[] parts = token.Split('.');
+                bool allSingleLetters = parts.Length >= 2;
+                for (int k = 0; k < parts.Length; k++)
+                {
+                    if (parts[k].Length != 1 || !char.IsLetter(parts[k][0]))
+                    {
+                        allSingleLetters = false;
+                        break;
+                    }
+                }
+                if (allSingleLetters) return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Offline self-test verifying sentence splitting preserves IP addresses (`65.109.92.5/21`),
+        /// version strings (`v0.4.0`), filenames (`home.css:582`), abbreviations (`e.g.`, `i.e.`),
+        /// merges short fragments (&lt; 24 chars), and cleanly splits multi-sentence replies.
+        /// </summary>
+        public static bool SelfTestStreaming(out string error)
+        {
+            error = "";
+
+            // 1. IP address + CIDR + filename + abbreviation + version must not falsely split
+            string techText = "Your server runs on 65.109.92.5/21 with Updraft v0.4.0 installed. Check e.g. home.css:582 for the flex rule, i.e. the toolbar layout!";
+            List<string> techParts = SplitIntoSentences(techText);
+            if (techParts.Count != 2 ||
+                !techParts[0].Contains("65.109.92.5/21") ||
+                !techParts[0].Contains("v0.4.0") ||
+                !techParts[1].Contains("e.g. home.css:582") ||
+                !techParts[1].Contains("i.e. the toolbar layout!"))
+            {
+                error = "SplitIntoSentences broke technical tokens (count=" + techParts.Count + ")";
+                return false;
+            }
+
+            // 2. Short leading and trailing fragments (< 24 chars) must merge cleanly
+            string shortFragText = "Sure! I opened the settings panel so you can adjust your voice speed easily. Done.";
+            List<string> shortParts = SplitIntoSentences(shortFragText);
+            if (shortParts.Count != 1 || !shortParts[0].StartsWith("Sure!", StringComparison.Ordinal) || !shortParts[0].EndsWith("Done.", StringComparison.Ordinal))
+            {
+                error = "SplitIntoSentences did not merge short fragments (<24 chars) cleanly (count=" + shortParts.Count + ")";
+                return false;
+            }
+
+            // 3. Multi-sentence reply with 3 substantive sentences splits into 3 clean sentences
+            string multiText = "First, I noticed the toolbar wraps on narrow screens. Second, the flex container is missing a gap property in home.css:582. Would you like me to apply that fix right now?";
+            List<string> multiParts = SplitIntoSentences(multiText);
+            if (multiParts.Count != 3 ||
+                !multiParts[0].EndsWith("screens.", StringComparison.Ordinal) ||
+                !multiParts[1].Contains("home.css:582.") ||
+                !multiParts[2].EndsWith("right now?", StringComparison.Ordinal))
+            {
+                error = "SplitIntoSentences failed 3-sentence split (count=" + multiParts.Count + ")";
+                return false;
+            }
+
+            // 4. Empty / whitespace returns 0 sentences
+            if (SplitIntoSentences("   \r\n\t ").Count != 0)
+            {
+                error = "SplitIntoSentences did not return empty list for whitespace";
+                return false;
+            }
+
+            return true;
         }
 
         private static readonly Regex WakePrefixStripRegex = new Regex(

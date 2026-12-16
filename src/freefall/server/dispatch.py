@@ -138,6 +138,9 @@ class WireSink(Executor):
             # The brain refuses these first; this holds even if a caller skips it.
             return ExecResult(cmd, error="guide_mode: Guide never acts")
         if cmd.verb == "say":
+            prefetch = getattr(s, "prefetch_say_tts", None)
+            if callable(prefetch):
+                prefetch(cmd.args["text"])
             await s.emit("say", text=cmd.args["text"])
         if cmd.verb in ("task", "note"):
             await s.publish_tasks()

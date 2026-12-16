@@ -447,8 +447,223 @@ def _port_open(host: str, port: int) -> bool:
         return s.connect_ex((host, port)) == 0
 
 
+def _redact_json_value(value):
+    """Recursively scrub secrets from all strings inside a JSON-serializable object."""
+    from .redact import redact
+
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, list):
+        return [_redact_json_value(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): _redact_json_value(v) for k, v in value.items()}
+    return value
+
+
+def collect_doctor_report(
+    cfg: Config,
+    *,
+    local_servers_list: list[tuple[str, str]] | None = None,
+    plan_check=None,
+    claude_check=None,
+    mcp_status=None,
+) -> dict:
+    """Build a structured, strictly-redacted diagnostics payload for ``freefall doctor --json``."""
+    import importlib.util
+    import platform
+
+    from . import link
+    from .audio import local_neural_tts
+    from .server import discover_port
+
+    py_ver = platform.python_version()
+    in_venv = bool(
+        sys.prefix != getattr(sys, "base_prefix", sys.prefix)
+        or os.environ.get("VIRTUAL_ENV")
+    )
+
+    whisper_installed = importlib.util.find_spec("faster_whisper") is not None
+    stt_vendor, _ = split_spec(cfg.stt)
+    whisper_model = cfg.stt if stt_vendor in ("whisper", "faster-whisper") else "whisper:base.en"
+
+    edge_installed = importlib.util.find_spec("edge_tts") is not None
+    kokoro_available = local_neural_tts.is_available()
+
+    local = local_servers_list if local_servers_list is not None else asyncio.run(_local_servers(cfg))
+    local_map = dict(local)
+    ollama_up = str(local_map.get("ollama", "")).startswith("reachable")
+    local_up = {v for v, s in local if str(s).startswith("reachable")}
+
+    plan_line, plan_fix = (plan_check or chatgpt_plan_check)(cfg)
+    codex_signed_in = "signed in with ChatGPT" in plan_line or (
+        "signed in" in plan_line and "not signed in" not in plan_line
+    )
+    claude_line, claude_fix = (claude_check or claude_cli_check)(cfg)
+    claude_signed_in = "signed in" in claude_line and "not signed in" not in claude_line
+
+    try:
+        link_st = (mcp_status or link.status)()
+    except Exception:
+        link_st = {}
+    mcp_links = {
+        "codex": bool((link_st.get("chatgpt") or {}).get("linked")),
+        "antigravity": bool((link_st.get("antigravity") or {}).get("linked")),
+        "claude": bool((link_st.get("claude") or {}).get("linked")),
+    }
+
+    keys_present = sorted(v for v in KEY_ENV_FOR if cfg.api_key(v))
+    up_providers = set(local_up)
+    if codex_signed_in:
+        up_providers.add("chatgpt")
+    if claude_signed_in:
+        up_providers.add("claude-cli")
+
+    sel_vendor, _ = split_spec(cfg.provider)
+    selected_needs_key = _key_vendor(cfg.provider) is not None
+    selected_ready = (
+        (not selected_needs_key and sel_vendor not in ("chatgpt", "codex", "claude-cli", "claude-code", "ollama", "lmstudio", "vllm"))
+        or (sel_vendor in ("chatgpt", "codex") and codex_signed_in)
+        or (sel_vendor in ("claude-cli", "claude-code") and claude_signed_in)
+        or (sel_vendor in ("ollama", "lmstudio", "vllm") and sel_vendor in local_up)
+        or (selected_needs_key and _vendor_has_key(cfg, cfg.provider))
+    )
+    any_provider_ready = bool(keys_present) or bool(up_providers) or selected_ready
+
+    brain_port = discover_port(8765)
+    brain_up = _port_open("127.0.0.1", brain_port)
+
+    display_count = 0
+    display_err = None
+    try:
+        from .capture.displays import list_displays
+
+        display_count = len(list_displays())
+    except Exception as exc:
+        display_err = f"{type(exc).__name__}: {str(exc)[:120]}"
+
+    checks: list[dict[str, str]] = []
+    checks.append(
+        {
+            "name": "python_runtime",
+            "status": "ok" if in_venv else "warn",
+            "detail": f"Python {py_ver}" + (" (.venv active)" if in_venv else " (system Python; .venv not active)"),
+            "fix": "" if in_venv else "Run Setup Updraft.cmd to create and use the local .venv.",
+        }
+    )
+    checks.append(
+        {
+            "name": "local_brain",
+            "status": "ok" if brain_up else "warn",
+            "detail": (
+                f"Listening on 127.0.0.1:{brain_port}"
+                if brain_up
+                else f"Not currently listening on 127.0.0.1:{brain_port}"
+            ),
+            "fix": "" if brain_up else "Start Updraft or run: freefall serve",
+        }
+    )
+    if selected_ready:
+        prov_status = "ok"
+        prov_detail = f"Selected provider {cfg.provider} is ready"
+        prov_fix = ""
+    elif any_provider_ready:
+        prov_status = "warn"
+        prov_detail = f"Selected provider {cfg.provider} is not signed in or missing key (other providers available)"
+        prov_fix = plan_fix or claude_fix or "Open Settings > Models to sign in or add an API key."
+    else:
+        prov_status = "error"
+        prov_detail = f"No reachable AI provider for {cfg.provider} (no sign-in, API key, or local server)"
+        prov_fix = plan_fix or claude_fix or "Sign in with Codex/Claude, add an API key in Settings > Models, or start Ollama."
+    checks.append(
+        {
+            "name": "ai_provider",
+            "status": prov_status,
+            "detail": prov_detail,
+            "fix": prov_fix,
+        }
+    )
+    checks.append(
+        {
+            "name": "whisper_stt",
+            "status": "ok" if whisper_installed else "warn",
+            "detail": (
+                f"Local Whisper installed ({whisper_model})"
+                if whisper_installed
+                else "faster-whisper is not installed (falling back to Windows SAPI / cloud STT)"
+            ),
+            "fix": "" if whisper_installed else "Install faster-whisper via Setup Updraft.cmd or pip install faster-whisper.",
+        }
+    )
+    tts_parts = []
+    if edge_installed:
+        tts_parts.append("Edge Neural TTS ready")
+    if kokoro_available:
+        tts_parts.append("Kokoro offline ready")
+    checks.append(
+        {
+            "name": "neural_tts",
+            "status": "ok" if (edge_installed or kokoro_available) else "warn",
+            "detail": ", ".join(tts_parts) if tts_parts else "No neural TTS backend installed",
+            "fix": "" if (edge_installed or kokoro_available) else "Install edge-tts or place Kokoro ONNX models in ~/.freefall/models/kokoro/.",
+        }
+    )
+    checks.append(
+        {
+            "name": "displays",
+            "status": "ok" if display_count > 0 else "warn",
+            "detail": (
+                f"{display_count} display(s) detected"
+                if display_count > 0
+                else f"Display probe unavailable ({display_err or '0 displays'})"
+            ),
+            "fix": "" if display_count > 0 else "Verify display access or restart Updraft.",
+        }
+    )
+    linked_names = [k for k, v in mcp_links.items() if v]
+    checks.append(
+        {
+            "name": "mcp_links",
+            "status": "ok" if linked_names else "warn",
+            "detail": (
+                f"Linked: {', '.join(linked_names)}"
+                if linked_names
+                else "No MCP clients linked (Codex, Antigravity, Claude)"
+            ),
+            "fix": "" if linked_names else "Run: freefall link all",
+        }
+    )
+
+    report = {
+        "ok": not any(c["status"] == "error" for c in checks),
+        "python": py_ver,
+        "venv": in_venv,
+        "whisper": {
+            "installed": whisper_installed,
+            "model": whisper_model,
+        },
+        "neural_tts": {
+            "edge_tts": edge_installed,
+            "kokoro_offline": kokoro_available,
+        },
+        "providers": {
+            "codex_signed_in": codex_signed_in,
+            "claude_cli": claude_signed_in,
+            "ollama": ollama_up,
+        },
+        "mcp_links": mcp_links,
+        "checks": checks,
+    }
+    return _redact_json_value(report)
+
+
 def cmd_doctor(args) -> int:
     cfg = _config_from_args(args)
+    if getattr(args, "json", False):
+        import json
+
+        report = collect_doctor_report(cfg)
+        print(json.dumps(report, ensure_ascii=False), flush=True)
+        return 0
     if args.ping_spec:
         # Fast targeted ping mode (`doctor --ping-spec ...` or `doctor --ping --ping-spec ...`):
         # skip unrelated display, local-server, and CLI status checks.
@@ -886,6 +1101,7 @@ def build_parser() -> argparse.ArgumentParser:
     common(d)
     d.add_argument("--ping", action="store_true", help="send a tiny request to each provider with a key")
     d.add_argument("--ping-spec", action="append", help="provider spec to ping (repeatable)")
+    d.add_argument("--json", action="store_true", help="print redacted structured diagnostics as JSON")
     d.set_defaults(func=cmd_doctor)
 
     rp = sub.add_parser("replay", help="print a recorded run (JSONL) with its timing table")
