@@ -28,6 +28,18 @@ namespace FreefallWindows
 
         private static readonly bool IsWin11OrNewer = Environment.OSVersion.Version.Major >= 10 && Environment.OSVersion.Version.Build >= 22000;
 
+        private const int HOTKEY_ID_WHITEBOARD = 0x4642; // 'FB'
+        private const int WM_HOTKEY = 0x0312;
+        private const uint MOD_CONTROL = 0x0002;
+        private const uint MOD_SHIFT = 0x0004;
+        private const uint VK_B = 0x42;
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
         private readonly AppSettings _settings;
         private readonly bool _wasFreshInstall;
         private Dictionary<string, string> _keys;
@@ -36,6 +48,7 @@ namespace FreefallWindows
         private readonly OverlayForm _overlay;
         private readonly EpicPenDock _penDock;
         private readonly ExplanationCard _explainCard;
+        private readonly WhiteboardForm _whiteboard;
         private readonly MiniHudForm _miniHud;
         private readonly GuideWalkthrough _walkthrough;
         private readonly InputExecutor _executor;
@@ -161,6 +174,7 @@ namespace FreefallWindows
         private readonly FreefallButton _footerHistoryBtn;
         private readonly FreefallButton _footerSettingsBtn;
         private readonly FreefallButton _footerLogBtn;
+        private readonly FreefallButton _footerBoardBtn;
         private readonly FreefallButton _footerUndoBtn;
         private readonly FreefallButton _footerQuitBtn;
         private readonly RoundedPanel _logWrap;
@@ -194,6 +208,14 @@ namespace FreefallWindows
         private bool _meterVisible;
         private DateTime _miniHudMicDownUtc = DateTime.MinValue;
         private bool _miniHudToggleRecording;
+        private bool _whiteboardHotkeyRegistered;
+
+        // Per-task speech & escalation tracking so silent Drive/investigation completions always speak & show answer
+        private int _taskSpokeCount;
+        private string _lastSpokenInTask = "";
+        private bool _taskWasEscalated;
+        private string _lastDoneAnnouncedTaskId = "";
+        private string _lastDoneAnnouncedText = "";
 
         private string EffectiveTurnMode
         {
@@ -252,6 +274,7 @@ namespace FreefallWindows
             _capturer = new ScreenCapturer(_overlay.SnapshotUserMarks);
             _penDock = new EpicPenDock(_overlay);
             _explainCard = new ExplanationCard();
+            _whiteboard = new WhiteboardForm();
             _miniHud = new MiniHudForm(_settings.LetModelSeeFreefall);
             _walkthrough = new GuideWalkthrough();
             _executor = new InputExecutor(_capturer, _overlay);
@@ -928,17 +951,32 @@ namespace FreefallWindows
                 Text = "Log",
                 IsLinkStyle = true,
                 TextAlignment = ContentAlignment.MiddleLeft,
-                Location = new Point(136, 7),
-                Size = new Size(34, 20),
+                Location = new Point(132, 7),
+                Size = new Size(30, 20),
                 TextColor = FreefallTheme.Ink2,
                 Font = new Font("Segoe UI", 8.2f)
             };
             _footerLogBtn.Click += delegate { ToggleLog(); };
 
+            _footerBoardBtn = new FreefallButton
+            {
+                Text = "Board",
+                Location = new Point(168, 7),
+                Size = new Size(52, 20),
+                CornerRadius = 10,
+                FillColor = FreefallTheme.SurfaceSunken,
+                TextColor = FreefallTheme.Ink2,
+                BorderColor = FreefallTheme.Hairline,
+                BorderWidth = 0.9f,
+                Font = new Font("Segoe UI Semibold", 7.6f)
+            };
+            _footerBoardBtn.Click += delegate { ToggleWhiteboard(); };
+            _toolTip.SetToolTip(_footerBoardBtn, "Open Khan Academy Blackboard (Ctrl+Shift+B)");
+
             _footerUndoBtn = new FreefallButton
             {
                 Text = "\u21B6 Undo",
-                Location = new Point(178, 7),
+                Location = new Point(226, 7),
                 Size = new Size(64, 20),
                 CornerRadius = 10,
                 FillColor = FreefallTheme.CanopySoft,
@@ -966,6 +1004,7 @@ namespace FreefallWindows
             _footerBar.Controls.Add(_footerHistoryBtn);
             _footerBar.Controls.Add(_footerSettingsBtn);
             _footerBar.Controls.Add(_footerLogBtn);
+            _footerBar.Controls.Add(_footerBoardBtn);
             _footerBar.Controls.Add(_footerUndoBtn);
             _footerBar.Controls.Add(_footerQuitBtn);
 
@@ -1078,6 +1117,7 @@ namespace FreefallWindows
             _trayMenu.Items.Add(_trayMiniHudItem);
 
             _trayMenu.Items.Add("Toggle Epic Pen Draw (Ctrl+Shift+D)", null, delegate { TogglePenDock(); });
+            _trayMenu.Items.Add("Toggle Khan Academy Blackboard (Ctrl+Shift+B)", null, delegate { ToggleWhiteboard(); });
             _trayMenu.Items.Add("Clear Screen Ink", null, delegate { ClearVisuals(); });
             _trayMenu.Items.Add("-");
             _trayMenu.Items.Add("History...", null, delegate { OpenHistory(null); });
@@ -1118,6 +1158,25 @@ namespace FreefallWindows
             _explainCard.DismissRequested += AcknowledgeAndDismissGuide;
             _walkthrough.Dismissed += delegate { SafeUi(OnWalkthroughDismissed); };
 
+            _whiteboard.StepNarrationRequested += narr =>
+            {
+                if (!string.IsNullOrWhiteSpace(narr))
+                {
+                    _voice.Speak(narr, interrupt: true);
+                }
+            };
+            _whiteboard.VisibilityChanged += delegate
+            {
+                SafeUi(() =>
+                {
+                    UpdateBoardButtonStyle();
+                    if (!_whiteboard.Visible && !_walkthrough.IsActive)
+                    {
+                        SyncWalkthroughState(false);
+                    }
+                });
+            };
+
             _voice.ErrorOccurred += err =>
             {
                 if (string.IsNullOrWhiteSpace(err)) return;
@@ -1147,6 +1206,7 @@ namespace FreefallWindows
                 _overlay.AddActionEffect(lbl, p1, p2);
             };
             _executor.DisplaySwitched += OnExecutorDisplaySwitched;
+            _executor.WhiteboardCommandReceived += OnExecutorWhiteboardCommand;
 
             _brain.LogLine += AppendLog;
             _client.LogLine += AppendLog;
@@ -1475,6 +1535,7 @@ namespace FreefallWindows
             _footerHistoryBtn.TextColor = FreefallTheme.Ink2;
             _footerSettingsBtn.TextColor = FreefallTheme.Ink2;
             _footerLogBtn.TextColor = _logExpanded ? FreefallTheme.CanopyDark : FreefallTheme.Ink2;
+            UpdateBoardButtonStyle();
             _footerUndoBtn.FillColor = FreefallTheme.CanopySoft;
             _footerUndoBtn.TextColor = FreefallTheme.IsLight ? FreefallTheme.CanopyDeep : FreefallTheme.CanopyHi;
             _footerUndoBtn.BorderColor = Color.FromArgb(110, FreefallTheme.Canopy);
@@ -1823,12 +1884,59 @@ namespace FreefallWindows
             _penBtn.TextColor = active ? Color.White : FreefallTheme.Ink2;
         }
 
+        private void ToggleWhiteboard()
+        {
+            if (_whiteboard == null || _whiteboard.IsDisposed) return;
+            _whiteboard.ToggleVisibility();
+            UpdateBoardButtonStyle();
+        }
+
+        private void UpdateBoardButtonStyle()
+        {
+            if (_footerBoardBtn == null) return;
+            bool open = _whiteboard != null && !_whiteboard.IsDisposed && _whiteboard.Visible;
+            if (open)
+            {
+                Color accent = FreefallTheme.Sky;
+                _footerBoardBtn.FillColor = Color.FromArgb(FreefallTheme.IsLight ? 28 : 42, accent);
+                _footerBoardBtn.TextColor = FreefallTheme.IsLight ? Color.FromArgb(255, 0x03, 0x69, 0xA1) : accent;
+                _footerBoardBtn.BorderColor = Color.FromArgb(140, accent);
+            }
+            else
+            {
+                _footerBoardBtn.FillColor = FreefallTheme.SurfaceSunken;
+                _footerBoardBtn.TextColor = FreefallTheme.Ink2;
+                _footerBoardBtn.BorderColor = FreefallTheme.Hairline;
+            }
+        }
+
+        private void OnExecutorWhiteboardCommand(WhiteboardCommand cmd)
+        {
+            if (cmd == null) return;
+            SafeUi(() =>
+            {
+                if (_whiteboard == null || _whiteboard.IsDisposed) return;
+                if (string.Equals(cmd.Verb, "wb_open", StringComparison.OrdinalIgnoreCase))
+                {
+                    _explainCard.Hide();
+                    SyncWalkthroughState(true);
+                }
+                _whiteboard.ExecuteCommand(cmd);
+                UpdateBoardButtonStyle();
+            });
+        }
+
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
             _executor.OwnWindowHandle = Handle;
             Win32.SetCaptureVisibility(Handle, _settings.LetModelSeeFreefall);
             FreefallGfx.ApplyFormBackdrop(this, _settings.AcrylicBackdrop, FreefallTheme.Hairline, 0.96);
+            try
+            {
+                _whiteboardHotkeyRegistered = RegisterHotKey(Handle, HOTKEY_ID_WHITEBOARD, MOD_CONTROL | MOD_SHIFT, VK_B);
+            }
+            catch { }
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -1838,11 +1946,21 @@ namespace FreefallWindows
                 OpenQuickActionsMenu();
                 return true;
             }
+            if (keyData == (Keys.Control | Keys.Shift | Keys.B))
+            {
+                ToggleWhiteboard();
+                return true;
+            }
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HOTKEY_ID_WHITEBOARD)
+            {
+                ToggleWhiteboard();
+                return;
+            }
             if (m.Msg == Win32.WM_ACTIVATE)
             {
                 int state = m.WParam.ToInt32() & 0xFFFF;
@@ -2204,6 +2322,10 @@ namespace FreefallWindows
             string norm = (routedMode ?? "guide").Trim().ToLowerInvariant();
             _activeTurnMode = norm;
             _activeTurnReason = (reason ?? "").Trim();
+            if (_activeTurnReason.IndexOf("escalated", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                _taskWasEscalated = true;
+            }
             SafeUi(() =>
             {
                 if (norm != "guide" && _walkthrough.IsActive)
@@ -3101,7 +3223,18 @@ namespace FreefallWindows
             }
 
             PaletteCommandItem chosen = null;
-            using (var dlg = new CommandPaletteDialog(appName, openApps, _macros, _settings, anchor, _settings.LetModelSeeFreefall))
+            var paletteItems = CommandPaletteDialog.BuildDefaultItems(appName, openApps, _macros, _settings);
+            paletteItems.Add(new PaletteCommandItem
+            {
+                Id = "tool.whiteboard",
+                Title = "Open Khan Academy Blackboard",
+                Subtitle = "Interactive animated chalk blackboard & visual tutor (Ctrl+Shift+B)",
+                Category = "Tools",
+                ActionKey = "tool:whiteboard",
+                Keywords = "whiteboard blackboard chalkboard khan academy tutor diagram math draw",
+                Priority = 74
+            });
+            using (var dlg = new CommandPaletteDialog(paletteItems, appName, anchor, _settings.LetModelSeeFreefall))
             {
                 if (dlg.ShowDialog(this) == DialogResult.OK)
                 {
@@ -3133,6 +3266,11 @@ namespace FreefallWindows
                 if (actionKey == "tool:draw")
                 {
                     TogglePenDock();
+                    return;
+                }
+                if (actionKey == "tool:whiteboard")
+                {
+                    ToggleWhiteboard();
                     return;
                 }
                 if (actionKey == "tool:settings")
@@ -3423,9 +3561,19 @@ namespace FreefallWindows
             }
         }
 
+        private void ResetTaskSpeechTracking()
+        {
+            _taskSpokeCount = 0;
+            _lastSpokenInTask = "";
+            _taskWasEscalated = false;
+            _lastDoneAnnouncedTaskId = "";
+            _lastDoneAnnouncedText = "";
+        }
+
         private void MarkTurnStarted()
         {
             CancelFollowUpWindow(resetVisuals: false);
+            ResetTaskSpeechTracking();
             _hadActiveTurnInProgress = true;
             _turnCompletedAwaitingFollowUp = false;
         }
@@ -4302,7 +4450,27 @@ namespace FreefallWindows
             SafeUi(() =>
             {
                 _pendingWalkthroughResetOnNewTask = false;
-                switch (action.Trim().ToLowerInvariant())
+                string norm = action.Trim().ToLowerInvariant();
+                if (_whiteboard != null && !_whiteboard.IsDisposed && _whiteboard.Visible && _whiteboard.HasSteps)
+                {
+                    switch (norm)
+                    {
+                        case "next":
+                            _whiteboard.StepNext(speakNarration: true);
+                            return;
+                        case "prev":
+                            _whiteboard.StepBack(speakNarration: true);
+                            return;
+                        case "repeat":
+                            _whiteboard.ReplayCurrentStep(speakNarration: true);
+                            return;
+                        case "dismiss":
+                            _whiteboard.Hide();
+                            SyncWalkthroughState(_walkthrough.IsActive);
+                            return;
+                    }
+                }
+                switch (norm)
                 {
                     case "next":
                         OnGuideNextClicked();
@@ -4459,6 +4627,28 @@ namespace FreefallWindows
 
         private void OnSayReceived(string text)
         {
+            string trimmedSay = (text ?? "").Trim();
+            if (!string.IsNullOrEmpty(trimmedSay))
+            {
+                _taskSpokeCount++;
+                _lastSpokenInTask = trimmedSay;
+            }
+
+            if (_whiteboard != null && !_whiteboard.IsDisposed && _whiteboard.IsSessionActive)
+            {
+                SyncWalkthroughState(true);
+                SafeUi(() =>
+                {
+                    _overlay.Buddy.DismissTranscriptBubble();
+                    _overlay.Buddy.ClearBubble();
+                    _explainCard.Hide();
+                    _whiteboard.OnNarration(trimmedSay);
+                    _voice.Speak(trimmedSay, interrupt: false);
+                    AddStatusNote("Board: " + (trimmedSay.Length > 64 ? trimmedSay.Substring(0, 64) + "..." : trimmedSay));
+                });
+                return;
+            }
+
             if (EffectiveTurnMode == "guide")
             {
                 bool speakNow;
@@ -4514,6 +4704,10 @@ namespace FreefallWindows
 
         private void OnTaskUpdated(string title, string state)
         {
+            if (state == "active" && _lastTaskFinished)
+            {
+                ResetTaskSpeechTracking();
+            }
             if (state == "active" && (_lastTaskFinished || _pendingWalkthroughResetOnNewTask) && (EffectiveTurnMode == "guide" || _settings.Mode == "auto"))
             {
                 _lastTaskFinished = false;
@@ -4589,7 +4783,138 @@ namespace FreefallWindows
                 SyncUiTimer();
                 RefreshTaskViews();
                 UpdateDisclosureUi();
+
+                if (string.Equals(ev.State, "done", StringComparison.OrdinalIgnoreCase))
+                {
+                    string summary = ExtractDoneSummaryFromTask(ev);
+                    if (!string.IsNullOrEmpty(summary))
+                    {
+                        AnnounceTaskDoneSummary(ev.TaskId, summary);
+                    }
+                }
             });
+        }
+
+        private static string NormalizeSpeechCompare(string s)
+        {
+            if (string.IsNullOrWhiteSpace(s)) return "";
+            var sb = new System.Text.StringBuilder(s.Length);
+            bool prevSpace = false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char ch = s[i];
+                if (char.IsWhiteSpace(ch))
+                {
+                    if (!prevSpace && sb.Length > 0) sb.Append(' ');
+                    prevSpace = true;
+                }
+                else
+                {
+                    sb.Append(char.ToLowerInvariant(ch));
+                    prevSpace = false;
+                }
+            }
+            return sb.ToString().Trim();
+        }
+
+        private static bool IsSubstantiveDoneSummary(string text)
+        {
+            string s = (text ?? "").Trim();
+            if (string.IsNullOrEmpty(s)) return false;
+            string low = s.ToLowerInvariant().TrimEnd('.', '!', '?');
+            if (low == "done" || low == "completed" || low == "complete" || low == "ok" ||
+                low == "asked" || low == "stopped" || low == "timeout" || low == "cancelled" ||
+                low == "canceled" || low == "(nothing)" || low == "finished")
+            {
+                return false;
+            }
+            if (low.StartsWith("walkthrough:", StringComparison.Ordinal)) return false;
+            return true;
+        }
+
+        private static string ExtractDoneSummaryFromTask(TaskUpdateEvent ev)
+        {
+            if (ev == null) return "";
+            if (IsSubstantiveDoneSummary(ev.Summary))
+            {
+                return ev.Summary.Trim();
+            }
+            if (ev.Notes != null)
+            {
+                for (int i = ev.Notes.Count - 1; i >= 0; i--)
+                {
+                    string n = (ev.Notes[i] ?? "").Trim();
+                    if (IsSubstantiveDoneSummary(n))
+                    {
+                        return n;
+                    }
+                }
+            }
+            return "";
+        }
+
+        private static string ExtractDoneSummaryFromLine(string line)
+        {
+            string s = (line ?? "").Trim();
+            if (s.Length <= 5 || !s.StartsWith("done ", StringComparison.OrdinalIgnoreCase)) return "";
+            string rest = s.Substring(5).Trim();
+            if (rest.Length >= 2 && ((rest[0] == '"' && rest[rest.Length - 1] == '"') || (rest[0] == '\'' && rest[rest.Length - 1] == '\'')))
+            {
+                rest = rest.Substring(1, rest.Length - 2).Trim();
+            }
+            return rest;
+        }
+
+        private void AnnounceTaskDoneSummary(string taskId, string rawSummary)
+        {
+            string summary = (rawSummary ?? "").Trim();
+            if (!IsSubstantiveDoneSummary(summary)) return;
+
+            string normSummary = NormalizeSpeechCompare(summary);
+            if (string.Equals(normSummary, NormalizeSpeechCompare(_lastDoneAnnouncedText), StringComparison.Ordinal) &&
+                (string.IsNullOrEmpty(taskId) || string.Equals(taskId, _lastDoneAnnouncedTaskId, StringComparison.Ordinal)))
+            {
+                return;
+            }
+
+            bool wasSilentBefore = (_taskSpokeCount == 0);
+            bool alreadySpoken = !string.IsNullOrEmpty(_lastSpokenInTask) &&
+                string.Equals(NormalizeSpeechCompare(_lastSpokenInTask), normSummary, StringComparison.Ordinal);
+
+            _lastDoneAnnouncedTaskId = taskId ?? "";
+            _lastDoneAnnouncedText = summary;
+
+            AddStatusNote("Answer: " + (summary.Length > 96 ? summary.Substring(0, 96) + "..." : summary));
+
+            if (!alreadySpoken)
+            {
+                _voice.Speak(summary, interrupt: false);
+                _taskSpokeCount++;
+                _lastSpokenInTask = summary;
+            }
+
+            bool boardActive = (_whiteboard != null && !_whiteboard.IsDisposed && _whiteboard.IsSessionActive);
+            bool showAnswerCard = _taskWasEscalated || (wasSilentBefore && summary.Length >= 28);
+            if (showAnswerCard && !boardActive)
+            {
+                _overlay.Buddy.DismissTranscriptBubble();
+                _overlay.Buddy.ClearBubble();
+                _explainCard.ShowAnswer(summary, Location);
+            }
+            else if (!alreadySpoken && !_walkthrough.IsActive && !boardActive)
+            {
+                if (summary.Length > 60)
+                {
+                    _overlay.Buddy.DismissTranscriptBubble();
+                    _overlay.Buddy.ClearBubble();
+                    _explainCard.ShowAnswer(summary, Location);
+                }
+                else
+                {
+                    _overlay.Buddy.DismissTranscriptBubble();
+                    _overlay.Buddy.ShowSay(summary);
+                }
+            }
         }
 
         private void OnCommandCompleted(CommandDoneEvent ev)
@@ -4614,6 +4939,14 @@ namespace FreefallWindows
                 }
                 HistoryStore.RecordStep(_history, sid, step);
                 HistoryStore.Save(_history);
+                if (ev.Ok)
+                {
+                    string doneText = ExtractDoneSummaryFromLine(ev.Line);
+                    if (!string.IsNullOrEmpty(doneText))
+                    {
+                        AnnounceTaskDoneSummary(_activeTask != null ? _activeTask.TaskId : "", doneText);
+                    }
+                }
                 if (ev.Ok && EffectiveTurnMode == "drive")
                 {
                     SetCanUndoLastDrive(true);
@@ -4994,8 +5327,10 @@ namespace FreefallWindows
             try { _brain.Dispose(); } catch { }
             try { if (_modelMenu != null) { _modelMenu.Dispose(); _modelMenu = null; } } catch { }
             try { if (_monitorMenu != null) { _monitorMenu.Dispose(); _monitorMenu = null; } } catch { }
+            try { if (_whiteboardHotkeyRegistered && IsHandleCreated) UnregisterHotKey(Handle, HOTKEY_ID_WHITEBOARD); } catch { }
             try { if (_penDock != null && !_penDock.IsDisposed) _penDock.Close(); } catch { }
             try { if (_explainCard != null && !_explainCard.IsDisposed) _explainCard.Close(); } catch { }
+            try { if (_whiteboard != null && !_whiteboard.IsDisposed) _whiteboard.Close(); } catch { }
             try { if (_miniHud != null && !_miniHud.IsDisposed) _miniHud.Close(); } catch { }
             try { if (_overlay != null) _overlay.Close(); } catch { }
             try { if (_windowIcon != null) { _windowIcon.Dispose(); _windowIcon = null; } } catch { }

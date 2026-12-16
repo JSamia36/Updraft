@@ -18,6 +18,7 @@ $sources = @(
     'SecureConfig.cs',
     'ScreenCapture.cs',
     'OverlayForm.cs',
+    'WhiteboardForm.cs',
     'GuideWalkthrough.cs',
     'ElevenLabsTts.cs',
     'VoiceEngine.cs',

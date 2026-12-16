@@ -19,6 +19,11 @@ One command per line; a line is executed as soon as its newline arrives.
     circle X Y R    arrow X1 Y1 X2 Y2    highlight X Y W H    clear
                                                     (ink on the overlay; an
                                                      `ink ` prefix is accepted)
+    wb_open "Title" | wb_clear | wb_text X Y "text" [color] [size]
+    wb_ellipse X Y RX RY [color] ["label"] | wb_box X Y W H [color] ["label"]
+    wb_arrow X1 Y1 X2 Y2 [color] [curved|straight] ["label"]
+    wb_line X1 Y1 X2 Y2 [color] | wb_plot "x1,y1;x2,y2;..." [color] ["label"]
+                                                    (blackboard 1000x600 canvas)
 
 Coordinates are screenshot pixels. Element lines are valid only when the
 parser has the element table the model was shown (`elements=`); the id must
@@ -36,11 +41,22 @@ from typing import Any, Union
 from .act.keys import MODIFIERS, normalize_key, parse_combo
 
 INK_VERBS = {"circle", "arrow", "highlight", "clear"}
+WB_VERBS = {
+    "wb_open", "wb_clear", "wb_text", "wb_ellipse", "wb_box", "wb_arrow", "wb_line", "wb_plot",
+}
+WB_WIDTH = 1000
+WB_HEIGHT = 600
+WB_COLORS = frozenset({"cyan", "green", "yellow", "orange", "pink", "red", "blue", "white"})
+WB_SIZES = frozenset({"sm", "md", "lg", "xl"})
+WB_MAX_PLOT_POINTS = 64
+WB_MAX_TITLE_CHARS = 160
+WB_MAX_TEXT_CHARS = 400
+WB_MAX_LABEL_CHARS = 120
 VERBS = {
     "move", "click", "double", "drag", "scroll", "type", "paste", "press", "hold", "release",
     "wait", "inspect", "switch_display", "say", "done", "task", "note", "escalate_drive",
     "point", "focus", "open", "ink",
-} | INK_VERBS
+} | INK_VERBS | WB_VERBS
 VERB_ALIASES = {
     "doubleclick": "double", "double_click": "double", "dblclick": "double",
     "rightclick": "click", "right_click": "click", "mouse_move": "move", "hover": "move",
@@ -54,8 +70,8 @@ ELEMENT_VERBS = {"el_press", "el_type", "el_focus"}
 MUTATING = {"click", "double", "drag", "type", "paste", "press", "hold", "scroll", "open"} | ELEMENT_VERBS
 POINTER = {"move", "click", "double", "drag", "scroll", "inspect"}
 # Guide mode shows, it never acts: `point X Y` (point_at), `point #N`
-# (el_point) and ink only draw on the client's overlay.
-SHOW_VERBS = {"point_at", "el_point"} | INK_VERBS
+# (el_point), ink and `wb_*` only draw on the client's overlay/blackboard.
+SHOW_VERBS = {"point_at", "el_point"} | INK_VERBS | WB_VERBS
 # Element-id lines the client resolves in its table (acting or not).
 ELEMENT_REF_VERBS = ELEMENT_VERBS | {"el_point"}
 # Lines with screenshot coordinates (grid conversion, stale checks).
@@ -124,6 +140,10 @@ class Command:
     # The line as the model wrote it, when `raw` was rewritten (coordinates
     # converted from the model's grid). Shown back to that model.
     source: str | None = None
+    color: str = ""
+    size: str = ""
+    curved: bool = False
+    points: tuple[tuple[int, int], ...] = ()
 
     def summary(self) -> str:
         return self.raw
@@ -313,6 +333,303 @@ def _ink_line(verb: str, verb_word: str, rest: str, raw: str, index: int, in_bou
     return Command("highlight", {"x": v[0], "y": v[1], "w": v[2], "h": v[3]}, raw, index)
 
 
+def _wb_in_bounds(x: int, y: int) -> bool:
+    return 0 <= x <= WB_WIDTH and 0 <= y <= WB_HEIGHT
+
+
+def _tokenize_wb(rest: str) -> list[tuple[str, bool]] | None:
+    """Split `rest` into `(value, was_quoted)` tokens; returns None on an
+    unterminated quote. Whitespace and commas separate tokens."""
+    tokens: list[tuple[str, bool]] = []
+    i, n = 0, len(rest)
+    while i < n:
+        while i < n and (rest[i].isspace() or rest[i] == ","):
+            i += 1
+        if i >= n:
+            break
+        if rest[i] in "\"'":
+            q = rest[i]
+            i += 1
+            buf: list[str] = []
+            closed = False
+            while i < n:
+                ch = rest[i]
+                if ch == "\\" and i + 1 < n:
+                    nxt = rest[i + 1]
+                    buf.append({"n": "\n", "t": "\t", '"': '"', "'": "'", "\\": "\\"}.get(nxt, "\\" + nxt))
+                    i += 2
+                    continue
+                if ch == q:
+                    i += 1
+                    closed = True
+                    break
+                buf.append(ch)
+                i += 1
+            if not closed:
+                return None
+            tokens.append(("".join(buf), True))
+        else:
+            start = i
+            while i < n and not rest[i].isspace() and rest[i] not in ",\"'":
+                i += 1
+            tokens.append((rest[start:i], False))
+    return tokens
+
+
+def _wb_printable(text: str, *, allow_newline: bool = False) -> bool:
+    return all((allow_newline and ch == "\n") or ch.isprintable() for ch in text)
+
+
+def _wb_optional_color_label(
+    tail: list[tuple[str, bool]], verb: str
+) -> tuple[str, str] | str:
+    """Parse optional `[color] ["label"]` tail. Returns `(color, label)` or an error string."""
+    color: str | None = None
+    label: str | None = None
+    for val, quoted in tail:
+        if quoted:
+            if label is not None:
+                return f"{verb} accepts at most one quoted label"
+            cleaned = " ".join(val.split())
+            if len(cleaned) > WB_MAX_LABEL_CHARS or not _wb_printable(cleaned):
+                return f'{verb} label must be printable and at most {WB_MAX_LABEL_CHARS} chars'
+            label = cleaned
+        else:
+            low = val.lower()
+            if low in WB_COLORS and color is None:
+                color = low
+            else:
+                return f"unknown {verb} option {val!r}"
+    return (color or "white", label or "")
+
+
+def _wb_line(verb: str, rest: str, raw: str, index: int) -> Parsed:
+    """Parse the 8 Khan Academy blackboard verbs on the virtual 1000x600 canvas."""
+
+    def bad(reason: str) -> Rejected:
+        return Rejected(raw=raw, reason=reason, index=index)
+
+    def make(args: dict[str, Any], **kw: Any) -> Command:
+        cmd = Command(verb, args, raw, index, **kw)
+        canon = format_command(cmd)
+        if canon != raw:
+            cmd.source = raw
+            cmd.raw = canon
+        return cmd
+
+    if verb == "wb_clear":
+        if rest:
+            return bad("wb_clear takes no arguments")
+        return make({})
+
+    if verb == "wb_open":
+        body = rest[1:].strip() if rest.startswith(":") else rest
+        if _unterminated_quote(body):
+            return bad("unterminated quoted string")
+        title = " ".join(_unquote(body).split())
+        if not title:
+            return bad('wb_open needs a title: wb_open "Title"')
+        if len(title) > WB_MAX_TITLE_CHARS or not _wb_printable(title):
+            return bad(f"wb_open title must be printable and at most {WB_MAX_TITLE_CHARS} chars")
+        return make({"text": title})
+
+    tokens = _tokenize_wb(rest)
+    if tokens is None:
+        return bad("unterminated quoted string")
+
+    if verb == "wb_text":
+        if len(tokens) < 3 or tokens[0][1] or tokens[1][1]:
+            return bad('wb_text needs X Y "text" [color] [size]')
+        xy = _nums([tokens[0][0], tokens[1][0]], 2)
+        if xy is None:
+            return bad('wb_text needs X Y "text" [color] [size]')
+        if not _wb_in_bounds(xy[0], xy[1]):
+            return bad(f"wb_text point {xy[0]},{xy[1]} outside {WB_WIDTH}x{WB_HEIGHT} blackboard")
+        if not tokens[2][1]:
+            return bad('wb_text needs quoted text: wb_text X Y "text" [color] [size]')
+        text = tokens[2][0]
+        if not text.strip():
+            return bad("wb_text needs non-empty text")
+        if len(text) > WB_MAX_TEXT_CHARS or not _wb_printable(text, allow_newline=True):
+            return bad(f"wb_text text must be printable and at most {WB_MAX_TEXT_CHARS} chars")
+        color: str | None = None
+        size: str | None = None
+        for val, quoted in tokens[3:]:
+            if quoted:
+                return bad(f"unexpected quoted argument {val!r} for wb_text")
+            low = val.lower()
+            if low in WB_COLORS and color is None:
+                color = low
+            elif low in WB_SIZES and size is None:
+                size = low
+            else:
+                return bad(f"unknown wb_text option {val!r}")
+        c, sz = color or "white", size or "md"
+        return make({"x": xy[0], "y": xy[1], "text": text, "color": c, "size": sz}, color=c, size=sz)
+
+    if verb in {"wb_ellipse", "wb_box"}:
+        if len(tokens) < 4 or any(tokens[i][1] for i in range(4)):
+            spec = "X Y RX RY" if verb == "wb_ellipse" else "X Y W H"
+            return bad(f'{verb} needs {spec} [color] ["label"]')
+        v = _nums([tokens[i][0] for i in range(4)], 4)
+        if v is None:
+            spec = "X Y RX RY" if verb == "wb_ellipse" else "X Y W H"
+            return bad(f'{verb} needs {spec} [color] ["label"]')
+        if not _wb_in_bounds(v[0], v[1]):
+            return bad(f"{verb} origin {v[0]},{v[1]} outside {WB_WIDTH}x{WB_HEIGHT} blackboard")
+        if not (0 < v[2] <= WB_WIDTH and 0 < v[3] <= WB_HEIGHT):
+            return bad(f"{verb} needs positive dimensions within {WB_WIDTH}x{WB_HEIGHT}")
+        parsed = _wb_optional_color_label(tokens[4:], verb)
+        if isinstance(parsed, str):
+            return bad(parsed)
+        c, label = parsed
+        if verb == "wb_ellipse":
+            return make({"x": v[0], "y": v[1], "rx": v[2], "ry": v[3], "color": c, "text": label}, color=c)
+        return make({"x": v[0], "y": v[1], "w": v[2], "h": v[3], "color": c, "text": label}, color=c)
+
+    if verb == "wb_arrow":
+        if len(tokens) < 4 or any(tokens[i][1] for i in range(4)):
+            return bad('wb_arrow needs X1 Y1 X2 Y2 [color] [curved|straight] ["label"]')
+        v = _nums([tokens[i][0] for i in range(4)], 4)
+        if v is None:
+            return bad('wb_arrow needs X1 Y1 X2 Y2 [color] [curved|straight] ["label"]')
+        if not (_wb_in_bounds(v[0], v[1]) and _wb_in_bounds(v[2], v[3])):
+            return bad(f"wb_arrow point outside {WB_WIDTH}x{WB_HEIGHT} blackboard")
+        if (v[0], v[1]) == (v[2], v[3]):
+            return bad("wb_arrow needs two different points")
+        color = None
+        curved_opt: bool | None = None
+        label: str | None = None
+        for val, quoted in tokens[4:]:
+            if quoted:
+                if label is not None:
+                    return bad("wb_arrow accepts at most one quoted label")
+                cleaned = " ".join(val.split())
+                if len(cleaned) > WB_MAX_LABEL_CHARS or not _wb_printable(cleaned):
+                    return bad(f"wb_arrow label must be printable and at most {WB_MAX_LABEL_CHARS} chars")
+                label = cleaned
+            else:
+                low = val.lower()
+                if low in WB_COLORS and color is None:
+                    color = low
+                elif low in {"curved", "straight"} and curved_opt is None:
+                    curved_opt = low == "curved"
+                else:
+                    return bad(f"unknown wb_arrow option {val!r}")
+        c, is_curved, lbl = color or "white", bool(curved_opt), label or ""
+        return make(
+            {"x1": v[0], "y1": v[1], "x2": v[2], "y2": v[3], "color": c, "curved": is_curved, "text": lbl},
+            color=c,
+            curved=is_curved,
+        )
+
+    if verb == "wb_line":
+        if len(tokens) < 4 or len(tokens) > 5 or any(tokens[i][1] for i in range(4)):
+            return bad("wb_line needs X1 Y1 X2 Y2 [color]")
+        v = _nums([tokens[i][0] for i in range(4)], 4)
+        if v is None:
+            return bad("wb_line needs X1 Y1 X2 Y2 [color]")
+        if not (_wb_in_bounds(v[0], v[1]) and _wb_in_bounds(v[2], v[3])):
+            return bad(f"wb_line point outside {WB_WIDTH}x{WB_HEIGHT} blackboard")
+        if (v[0], v[1]) == (v[2], v[3]):
+            return bad("wb_line needs two different points")
+        c = "white"
+        if len(tokens) == 5:
+            val, quoted = tokens[4]
+            if quoted or val.lower() not in WB_COLORS:
+                return bad(f"unknown wb_line color {val!r}")
+            c = val.lower()
+        return make({"x1": v[0], "y1": v[1], "x2": v[2], "y2": v[3], "color": c}, color=c)
+
+    # wb_plot "x1,y1;x2,y2;..." [color] ["label"]
+    if not tokens or not tokens[0][1]:
+        return bad('wb_plot needs quoted points: wb_plot "x1,y1;x2,y2;..." [color] ["label"]')
+    raw_pts = [p.strip() for p in tokens[0][0].split(";") if p.strip()]
+    if len(raw_pts) < 2:
+        return bad("wb_plot needs at least 2 points")
+    if len(raw_pts) > WB_MAX_PLOT_POINTS:
+        return bad(f"wb_plot accepts at most {WB_MAX_PLOT_POINTS} points")
+    pts: list[tuple[int, int]] = []
+    for part in raw_pts:
+        pair = [s.strip() for s in part.split(",")]
+        xy = _nums(pair, 2) if len(pair) == 2 else None
+        if xy is None:
+            return bad(f"invalid wb_plot point {part!r}")
+        if not _wb_in_bounds(xy[0], xy[1]):
+            return bad(f"wb_plot point {xy[0]},{xy[1]} outside {WB_WIDTH}x{WB_HEIGHT} blackboard")
+        pts.append((xy[0], xy[1]))
+    parsed = _wb_optional_color_label(tokens[1:], "wb_plot")
+    if isinstance(parsed, str):
+        return bad(parsed)
+    c, label = parsed
+    return make(
+        {"points": [[x, y] for x, y in pts], "color": c, "text": label},
+        color=c,
+        points=tuple(pts),
+    )
+
+
+def wb_wire_args(cmd: Command) -> dict[str, Any]:
+    """Exact JSON-serializable wire `args` dict for a `wb_*` command."""
+    a = cmd.args
+    if cmd.verb == "wb_open":
+        return {"text": str(a.get("text", ""))}
+    if cmd.verb == "wb_clear":
+        return {}
+    if cmd.verb == "wb_text":
+        return {
+            "x": int(a["x"]),
+            "y": int(a["y"]),
+            "text": str(a["text"]),
+            "color": str(a.get("color") or cmd.color or "white"),
+            "size": str(a.get("size") or cmd.size or "md"),
+        }
+    if cmd.verb == "wb_ellipse":
+        return {
+            "x": int(a["x"]),
+            "y": int(a["y"]),
+            "rx": int(a["rx"]),
+            "ry": int(a["ry"]),
+            "color": str(a.get("color") or cmd.color or "white"),
+            "text": str(a.get("text", "")),
+        }
+    if cmd.verb == "wb_box":
+        return {
+            "x": int(a["x"]),
+            "y": int(a["y"]),
+            "w": int(a["w"]),
+            "h": int(a["h"]),
+            "color": str(a.get("color") or cmd.color or "white"),
+            "text": str(a.get("text", "")),
+        }
+    if cmd.verb == "wb_arrow":
+        return {
+            "x1": int(a["x1"]),
+            "y1": int(a["y1"]),
+            "x2": int(a["x2"]),
+            "y2": int(a["y2"]),
+            "color": str(a.get("color") or cmd.color or "white"),
+            "curved": bool(a.get("curved", cmd.curved)),
+            "text": str(a.get("text", "")),
+        }
+    if cmd.verb == "wb_line":
+        return {
+            "x1": int(a["x1"]),
+            "y1": int(a["y1"]),
+            "x2": int(a["x2"]),
+            "y2": int(a["y2"]),
+            "color": str(a.get("color") or cmd.color or "white"),
+        }
+    if cmd.verb == "wb_plot":
+        raw_pts = a.get("points") if "points" in a else cmd.points
+        return {
+            "points": [[int(p[0]), int(p[1])] for p in raw_pts],
+            "color": str(a.get("color") or cmd.color or "white"),
+            "text": str(a.get("text", "")),
+        }
+    return dict(a)
+
+
 def parse_line(line: str, *, width: int | None = None, height: int | None = None, index: int = 0,
                elements=None) -> Parsed | None:
     """Parse one line. Returns None for blank lines and prose.
@@ -369,6 +686,9 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
 
     if verb in INK_VERBS:
         return _ink_line(verb, m.group(1), rest, raw, index, in_bounds)
+
+    if verb in WB_VERBS:
+        return _wb_line(verb, rest, raw, index)
 
     if verb in STRING_VERBS:
         quoted = len(rest) >= 2 and rest[0] in "\"'" and rest[-1] == rest[0]
@@ -554,6 +874,28 @@ def format_command(cmd: Command) -> str:
         return f"circle {a['x']} {a['y']} {a['r']}"
     if cmd.verb == "arrow":
         return f"arrow {a['x1']} {a['y1']} {a['x2']} {a['y2']}"
+    if cmd.verb == "wb_open":
+        return f"wb_open {quote(a['text'])}"
+    if cmd.verb == "wb_clear":
+        return "wb_clear"
+    if cmd.verb == "wb_text":
+        return f"wb_text {a['x']} {a['y']} {quote(a['text'])} {a['color']} {a['size']}"
+    if cmd.verb == "wb_ellipse":
+        lbl = f" {quote(a['text'])}" if a.get("text") else ""
+        return f"wb_ellipse {a['x']} {a['y']} {a['rx']} {a['ry']} {a['color']}{lbl}"
+    if cmd.verb == "wb_box":
+        lbl = f" {quote(a['text'])}" if a.get("text") else ""
+        return f"wb_box {a['x']} {a['y']} {a['w']} {a['h']} {a['color']}{lbl}"
+    if cmd.verb == "wb_arrow":
+        style = "curved" if a.get("curved") else "straight"
+        lbl = f" {quote(a['text'])}" if a.get("text") else ""
+        return f"wb_arrow {a['x1']} {a['y1']} {a['x2']} {a['y2']} {a['color']} {style}{lbl}"
+    if cmd.verb == "wb_line":
+        return f"wb_line {a['x1']} {a['y1']} {a['x2']} {a['y2']} {a['color']}"
+    if cmd.verb == "wb_plot":
+        pts = ";".join(f"{p[0]},{p[1]}" for p in a["points"])
+        lbl = f" {quote(a['text'])}" if a.get("text") else ""
+        return f"wb_plot {quote(pts)} {a['color']}{lbl}"
     return cmd.raw
 
 

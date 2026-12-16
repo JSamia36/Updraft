@@ -241,6 +241,12 @@ namespace FreefallWindows
         /// </summary>
         public event Action<int> DisplaySwitched;
 
+        /// <summary>
+        /// Fired when the brain emits a Khan Academy Blackboard visual command (`wb_*`).
+        /// Always read-only visual; executes in ALL modes with zero mouse/keyboard injection.
+        /// </summary>
+        public event Action<WhiteboardCommand> WhiteboardCommandReceived;
+
         private static readonly Dictionary<string, ushort> VkMap = BuildVkMap();
         private static readonly HashSet<ushort> ExtendedVks = new HashSet<ushort>
         {
@@ -249,7 +255,8 @@ namespace FreefallWindows
 
         private static readonly HashSet<string> GuideAllowedVerbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "say", "done", "note", "task", "wait", "inspect", "switch_display", "point", "circle", "arrow", "highlight", "clear"
+            "say", "done", "note", "task", "wait", "inspect", "switch_display", "point", "circle", "arrow", "highlight", "clear",
+            "wb_open", "wb_clear", "wb_text", "wb_ellipse", "wb_box", "wb_arrow", "wb_line", "wb_plot"
         };
 
         private static readonly HashSet<string> PrimaryActionableRoles = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -533,24 +540,53 @@ namespace FreefallWindows
 
         public ExecOutcome Execute(string line, string mode, uint frameSeq, bool driveConsent)
         {
-            return Execute(line, mode, frameSeq, driveConsent, null);
+            return Execute(line, mode, frameSeq, driveConsent, null, null, null);
         }
 
         public ExecOutcome Execute(string line, string mode, uint frameSeq, bool driveConsent, ElementTableSnapshot elementTable)
         {
-            string trimmed = (line ?? "").Trim();
-            if (string.IsNullOrEmpty(trimmed))
-            {
-                return new ExecOutcome { Ok = true, Via = "noop" };
-            }
+            return Execute(line, mode, frameSeq, driveConsent, elementTable, null, null);
+        }
 
+        public ExecOutcome Execute(string line, string mode, uint frameSeq, bool driveConsent, ElementTableSnapshot elementTable, string structuredVerb, Dictionary<string, object> structuredArgs)
+        {
+            string trimmed = (line ?? "").Trim();
             string verb;
             string rest;
-            SplitVerb(trimmed, out verb, out rest);
+            if (!string.IsNullOrWhiteSpace(structuredVerb))
+            {
+                verb = structuredVerb.Trim().ToLowerInvariant();
+                string dummy;
+                SplitVerb(trimmed, out dummy, out rest);
+            }
+            else
+            {
+                if (string.IsNullOrEmpty(trimmed))
+                {
+                    return new ExecOutcome { Ok = true, Via = "noop" };
+                }
+                SplitVerb(trimmed, out verb, out rest);
+            }
 
             if (verb == "ink")
             {
                 SplitVerb(rest, out verb, out rest);
+            }
+
+            // Khan Academy Blackboard (`wb_*`) visual commands are read-only and execute in ALL modes.
+            if (verb.StartsWith("wb_", StringComparison.OrdinalIgnoreCase))
+            {
+                WhiteboardCommand wbCmd = ParseWhiteboardCommand(verb, rest, structuredArgs);
+                if (wbCmd == null)
+                {
+                    return new ExecOutcome { Ok = false, Error = "bad_command", Via = "noop" };
+                }
+                var wbEv = WhiteboardCommandReceived;
+                if (wbEv != null)
+                {
+                    try { wbEv(wbCmd); } catch { }
+                }
+                return new ExecOutcome { Ok = true, Via = "noop", Detail = verb };
             }
 
             // Hard client-side Guide mode barrier: never acts.
@@ -4027,6 +4063,396 @@ namespace FreefallWindows
             m["rightoption"] = 0xA5; m["rightalt"] = 0xA5;
             m["rightcontrol"] = 0xA3; m["rightctrl"] = 0xA3;
             return m;
+        }
+
+        private static readonly HashSet<string> WbValidColors = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "cyan", "green", "yellow", "orange", "pink", "red", "blue", "white"
+        };
+
+        private static readonly HashSet<string> WbValidSizes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "sm", "md", "lg", "xl"
+        };
+
+        private static string NormalizeWbColor(string raw, string fallback)
+        {
+            string s = (raw ?? "").Trim().ToLowerInvariant();
+            return WbValidColors.Contains(s) ? s : fallback;
+        }
+
+        private static string NormalizeWbSize(string raw, string fallback)
+        {
+            string s = (raw ?? "").Trim().ToLowerInvariant();
+            return WbValidSizes.Contains(s) ? s : fallback;
+        }
+
+        private static bool TryReadDictDouble(Dictionary<string, object> d, string key, out double val)
+        {
+            val = 0.0;
+            if (d == null) return false;
+            object o;
+            if (!d.TryGetValue(key, out o) || o == null) return false;
+            try
+            {
+                val = Convert.ToDouble(o, CultureInfo.InvariantCulture);
+                return !double.IsNaN(val) && !double.IsInfinity(val);
+            }
+            catch { return false; }
+        }
+
+        private static string ReadDictString(Dictionary<string, object> d, string key, string fallback)
+        {
+            if (d == null) return fallback;
+            object o;
+            if (d.TryGetValue(key, out o) && o != null)
+            {
+                return Convert.ToString(o, CultureInfo.InvariantCulture);
+            }
+            return fallback;
+        }
+
+        private static bool ReadDictBool(Dictionary<string, object> d, string key, bool fallback)
+        {
+            if (d == null) return fallback;
+            object o;
+            if (!d.TryGetValue(key, out o) || o == null) return fallback;
+            if (o is bool) return (bool)o;
+            string s = Convert.ToString(o, CultureInfo.InvariantCulture).Trim().ToLowerInvariant();
+            if (s == "true" || s == "1" || s == "yes" || s == "curved") return true;
+            if (s == "false" || s == "0" || s == "no" || s == "straight") return false;
+            return fallback;
+        }
+
+        private static List<PointF> ReadDictPoints(Dictionary<string, object> d, string key)
+        {
+            var pts = new List<PointF>();
+            if (d == null) return pts;
+            object o;
+            if (!d.TryGetValue(key, out o) || o == null) return pts;
+            var outer = o as IEnumerable;
+            if (outer == null || o is string) return pts;
+            foreach (object item in outer)
+            {
+                var pair = item as IEnumerable;
+                if (pair == null || item is string) continue;
+                var coords = new List<double>();
+                foreach (object c in pair)
+                {
+                    if (c == null) continue;
+                    try { coords.Add(Convert.ToDouble(c, CultureInfo.InvariantCulture)); } catch { }
+                    if (coords.Count >= 2) break;
+                }
+                if (coords.Count >= 2)
+                {
+                    pts.Add(new PointF((float)coords[0], (float)coords[1]));
+                }
+            }
+            return pts;
+        }
+
+        private static List<string> TokenizeWbLine(string rest)
+        {
+            var tokens = new List<string>();
+            if (string.IsNullOrWhiteSpace(rest)) return tokens;
+            int i = 0;
+            int n = rest.Length;
+            while (i < n)
+            {
+                while (i < n && char.IsWhiteSpace(rest[i])) i++;
+                if (i >= n) break;
+                if (rest[i] == '"' || rest[i] == '\'')
+                {
+                    char q = rest[i++];
+                    var sb = new StringBuilder();
+                    while (i < n && rest[i] != q)
+                    {
+                        if (rest[i] == '\\' && i + 1 < n)
+                        {
+                            i++;
+                            if (rest[i] == 'n') sb.Append('\n');
+                            else sb.Append(rest[i]);
+                            i++;
+                        }
+                        else
+                        {
+                            sb.Append(rest[i++]);
+                        }
+                    }
+                    if (i < n && rest[i] == q) i++;
+                    tokens.Add("\"" + sb.ToString() + "\"");
+                }
+                else
+                {
+                    int start = i;
+                    while (i < n && !char.IsWhiteSpace(rest[i])) i++;
+                    tokens.Add(rest.Substring(start, i - start));
+                }
+            }
+            return tokens;
+        }
+
+        private static string StripTokenQuotes(string tok)
+        {
+            if (string.IsNullOrEmpty(tok)) return "";
+            if (tok.Length >= 2 && tok[0] == '"' && tok[tok.Length - 1] == '"')
+            {
+                return tok.Substring(1, tok.Length - 2);
+            }
+            return tok;
+        }
+
+        private static WhiteboardCommand ParseWhiteboardCommand(string verb, string rest, Dictionary<string, object> args)
+        {
+            string v = (verb ?? "").Trim().ToLowerInvariant();
+            if (v == "wb_open")
+            {
+                string title = args != null ? ReadDictString(args, "text", "") : Unquote(rest);
+                return new WhiteboardCommand { Verb = "wb_open", Text = (title ?? "").Trim() };
+            }
+            if (v == "wb_clear")
+            {
+                return new WhiteboardCommand { Verb = "wb_clear" };
+            }
+            if (v == "wb_text")
+            {
+                if (args != null)
+                {
+                    double x, y;
+                    if (!TryReadDictDouble(args, "x", out x) || !TryReadDictDouble(args, "y", out y)) return null;
+                    return new WhiteboardCommand
+                    {
+                        Verb = "wb_text",
+                        X = x,
+                        Y = y,
+                        Text = ReadDictString(args, "text", ""),
+                        ColorName = NormalizeWbColor(ReadDictString(args, "color", "cyan"), "cyan"),
+                        SizeName = NormalizeWbSize(ReadDictString(args, "size", "md"), "md")
+                    };
+                }
+                var toks = TokenizeWbLine(rest);
+                double tx, ty;
+                if (toks.Count < 3 ||
+                    !double.TryParse(toks[0], NumberStyles.Float, CultureInfo.InvariantCulture, out tx) ||
+                    !double.TryParse(toks[1], NumberStyles.Float, CultureInfo.InvariantCulture, out ty))
+                {
+                    return null;
+                }
+                string text = StripTokenQuotes(toks[2]);
+                string col = "cyan";
+                string sz = "md";
+                for (int i = 3; i < toks.Count; i++)
+                {
+                    string t = StripTokenQuotes(toks[i]).ToLowerInvariant();
+                    if (WbValidColors.Contains(t)) col = t;
+                    else if (WbValidSizes.Contains(t)) sz = t;
+                }
+                return new WhiteboardCommand { Verb = "wb_text", X = tx, Y = ty, Text = text, ColorName = col, SizeName = sz };
+            }
+            if (v == "wb_ellipse")
+            {
+                if (args != null)
+                {
+                    double x, y, rx, ry;
+                    if (!TryReadDictDouble(args, "x", out x) || !TryReadDictDouble(args, "y", out y) ||
+                        !TryReadDictDouble(args, "rx", out rx) || !TryReadDictDouble(args, "ry", out ry))
+                    {
+                        return null;
+                    }
+                    return new WhiteboardCommand
+                    {
+                        Verb = "wb_ellipse",
+                        X = x,
+                        Y = y,
+                        Rx = rx,
+                        Ry = ry,
+                        ColorName = NormalizeWbColor(ReadDictString(args, "color", "cyan"), "cyan"),
+                        Text = ReadDictString(args, "text", "")
+                    };
+                }
+                var toks = TokenizeWbLine(rest);
+                double x2, y2, rx2, ry2;
+                if (toks.Count < 4 ||
+                    !double.TryParse(toks[0], NumberStyles.Float, CultureInfo.InvariantCulture, out x2) ||
+                    !double.TryParse(toks[1], NumberStyles.Float, CultureInfo.InvariantCulture, out y2) ||
+                    !double.TryParse(toks[2], NumberStyles.Float, CultureInfo.InvariantCulture, out rx2) ||
+                    !double.TryParse(toks[3], NumberStyles.Float, CultureInfo.InvariantCulture, out ry2))
+                {
+                    return null;
+                }
+                string col = "cyan";
+                string lbl = "";
+                for (int i = 4; i < toks.Count; i++)
+                {
+                    if (toks[i].StartsWith("\"")) lbl = StripTokenQuotes(toks[i]);
+                    else if (WbValidColors.Contains(toks[i])) col = toks[i].ToLowerInvariant();
+                    else if (string.IsNullOrEmpty(lbl)) lbl = toks[i];
+                }
+                return new WhiteboardCommand { Verb = "wb_ellipse", X = x2, Y = y2, Rx = rx2, Ry = ry2, ColorName = col, Text = lbl };
+            }
+            if (v == "wb_box")
+            {
+                if (args != null)
+                {
+                    double x, y, w, h;
+                    if (!TryReadDictDouble(args, "x", out x) || !TryReadDictDouble(args, "y", out y) ||
+                        !TryReadDictDouble(args, "w", out w) || !TryReadDictDouble(args, "h", out h))
+                    {
+                        return null;
+                    }
+                    return new WhiteboardCommand
+                    {
+                        Verb = "wb_box",
+                        X = x,
+                        Y = y,
+                        W = w,
+                        H = h,
+                        ColorName = NormalizeWbColor(ReadDictString(args, "color", "yellow"), "yellow"),
+                        Text = ReadDictString(args, "text", "")
+                    };
+                }
+                var toks = TokenizeWbLine(rest);
+                double x2, y2, w2, h2;
+                if (toks.Count < 4 ||
+                    !double.TryParse(toks[0], NumberStyles.Float, CultureInfo.InvariantCulture, out x2) ||
+                    !double.TryParse(toks[1], NumberStyles.Float, CultureInfo.InvariantCulture, out y2) ||
+                    !double.TryParse(toks[2], NumberStyles.Float, CultureInfo.InvariantCulture, out w2) ||
+                    !double.TryParse(toks[3], NumberStyles.Float, CultureInfo.InvariantCulture, out h2))
+                {
+                    return null;
+                }
+                string col = "yellow";
+                string lbl = "";
+                for (int i = 4; i < toks.Count; i++)
+                {
+                    if (toks[i].StartsWith("\"")) lbl = StripTokenQuotes(toks[i]);
+                    else if (WbValidColors.Contains(toks[i])) col = toks[i].ToLowerInvariant();
+                    else if (string.IsNullOrEmpty(lbl)) lbl = toks[i];
+                }
+                return new WhiteboardCommand { Verb = "wb_box", X = x2, Y = y2, W = w2, H = h2, ColorName = col, Text = lbl };
+            }
+            if (v == "wb_arrow")
+            {
+                if (args != null)
+                {
+                    double x1, y1, x2, y2;
+                    if (!TryReadDictDouble(args, "x1", out x1) || !TryReadDictDouble(args, "y1", out y1) ||
+                        !TryReadDictDouble(args, "x2", out x2) || !TryReadDictDouble(args, "y2", out y2))
+                    {
+                        return null;
+                    }
+                    return new WhiteboardCommand
+                    {
+                        Verb = "wb_arrow",
+                        X1 = x1,
+                        Y1 = y1,
+                        X2 = x2,
+                        Y2 = y2,
+                        ColorName = NormalizeWbColor(ReadDictString(args, "color", "green"), "green"),
+                        Curved = ReadDictBool(args, "curved", false),
+                        Text = ReadDictString(args, "text", "")
+                    };
+                }
+                var toks = TokenizeWbLine(rest);
+                double ax1, ay1, ax2, ay2;
+                if (toks.Count < 4 ||
+                    !double.TryParse(toks[0], NumberStyles.Float, CultureInfo.InvariantCulture, out ax1) ||
+                    !double.TryParse(toks[1], NumberStyles.Float, CultureInfo.InvariantCulture, out ay1) ||
+                    !double.TryParse(toks[2], NumberStyles.Float, CultureInfo.InvariantCulture, out ax2) ||
+                    !double.TryParse(toks[3], NumberStyles.Float, CultureInfo.InvariantCulture, out ay2))
+                {
+                    return null;
+                }
+                string col = "green";
+                bool curved = false;
+                string lbl = "";
+                for (int i = 4; i < toks.Count; i++)
+                {
+                    if (toks[i].StartsWith("\"")) lbl = StripTokenQuotes(toks[i]);
+                    else if (string.Equals(toks[i], "curved", StringComparison.OrdinalIgnoreCase)) curved = true;
+                    else if (string.Equals(toks[i], "straight", StringComparison.OrdinalIgnoreCase)) curved = false;
+                    else if (WbValidColors.Contains(toks[i])) col = toks[i].ToLowerInvariant();
+                }
+                return new WhiteboardCommand { Verb = "wb_arrow", X1 = ax1, Y1 = ay1, X2 = ax2, Y2 = ay2, ColorName = col, Curved = curved, Text = lbl };
+            }
+            if (v == "wb_line")
+            {
+                if (args != null)
+                {
+                    double x1, y1, x2, y2;
+                    if (!TryReadDictDouble(args, "x1", out x1) || !TryReadDictDouble(args, "y1", out y1) ||
+                        !TryReadDictDouble(args, "x2", out x2) || !TryReadDictDouble(args, "y2", out y2))
+                    {
+                        return null;
+                    }
+                    return new WhiteboardCommand
+                    {
+                        Verb = "wb_line",
+                        X1 = x1,
+                        Y1 = y1,
+                        X2 = x2,
+                        Y2 = y2,
+                        ColorName = NormalizeWbColor(ReadDictString(args, "color", "white"), "white")
+                    };
+                }
+                var toks = TokenizeWbLine(rest);
+                double lx1, ly1, lx2, ly2;
+                if (toks.Count < 4 ||
+                    !double.TryParse(toks[0], NumberStyles.Float, CultureInfo.InvariantCulture, out lx1) ||
+                    !double.TryParse(toks[1], NumberStyles.Float, CultureInfo.InvariantCulture, out ly1) ||
+                    !double.TryParse(toks[2], NumberStyles.Float, CultureInfo.InvariantCulture, out lx2) ||
+                    !double.TryParse(toks[3], NumberStyles.Float, CultureInfo.InvariantCulture, out ly2))
+                {
+                    return null;
+                }
+                string col = toks.Count >= 5 ? NormalizeWbColor(StripTokenQuotes(toks[4]), "white") : "white";
+                return new WhiteboardCommand { Verb = "wb_line", X1 = lx1, Y1 = ly1, X2 = lx2, Y2 = ly2, ColorName = col };
+            }
+            if (v == "wb_plot")
+            {
+                if (args != null)
+                {
+                    List<PointF> pts = ReadDictPoints(args, "points");
+                    if (pts.Count < 2) return null;
+                    return new WhiteboardCommand
+                    {
+                        Verb = "wb_plot",
+                        Points = pts,
+                        ColorName = NormalizeWbColor(ReadDictString(args, "color", "cyan"), "cyan"),
+                        Text = ReadDictString(args, "text", "")
+                    };
+                }
+                var toks = TokenizeWbLine(rest);
+                var pts2 = new List<PointF>();
+                string col = "cyan";
+                string lbl = "";
+                for (int i = 0; i < toks.Count; i++)
+                {
+                    string tok = toks[i];
+                    if (tok.StartsWith("\""))
+                    {
+                        lbl = StripTokenQuotes(tok);
+                    }
+                    else if (WbValidColors.Contains(tok))
+                    {
+                        col = tok.ToLowerInvariant();
+                    }
+                    else if (tok.Contains(","))
+                    {
+                        string[] parts = tok.Split(',');
+                        double px, py;
+                        if (parts.Length == 2 &&
+                            double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out px) &&
+                            double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out py))
+                        {
+                            pts2.Add(new PointF((float)px, (float)py));
+                        }
+                    }
+                }
+                if (pts2.Count < 2) return null;
+                return new WhiteboardCommand { Verb = "wb_plot", Points = pts2, ColorName = col, Text = lbl };
+            }
+            return null;
         }
     }
 }

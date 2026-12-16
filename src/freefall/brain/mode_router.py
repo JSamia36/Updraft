@@ -71,6 +71,18 @@ _PREVIEW_UI_QUESTION = re.compile(
     re.I,
 )
 
+# Khan Academy / Blackboard / Whiteboard visual tutoring -> always Guide (uses wb_* commands).
+_WHITEBOARD_TUTOR = re.compile(
+    r"(?:"
+    r"\bkhan\s+academy\b"
+    r"|\b(?:on|using|with|in)\s+(?:a|the|your)\s+(?:white\s*board|black\s*board|chalk\s*board)\b"
+    r"|^(?:open|pull\s+up|bring\s+up|show|start|use|launch)\s+(?:a\s+|the\s+|your\s+)?(?:white\s*board|black\s*board|chalk\s*board)\b"
+    r"|^(?:draw|sketch|diagram|illustrate|plot|graph|solve|work\s+(?:out|through)|break\s+down)\b"
+    r"[^.?!]*\b(?:white\s*board|black\s*board|chalk\s*board|step[\s-]+by[\s-]+step|visually|diagram)\b"
+    r")",
+    re.I,
+)
+
 # 2. How-to / hypothetical guide leads whose subordinate "and <verb>" stays an explanation.
 _HOW_TO_GUIDE_LEAD = re.compile(
     r"^(?:how\s+(?:do|does|did|can|could|would|should|to)\b"
@@ -246,7 +258,7 @@ def route_mode(
         if not _POLITE_QUESTION_LEAD.match(body):
             return _resolve_guide(modes)
         q_body = stripped.rstrip("? ").strip()
-        if not q_body or _HOW_TO_GUIDE_LEAD.match(q_body):
+        if not q_body or _HOW_TO_GUIDE_LEAD.match(q_body) or _WHITEBOARD_TUTOR.search(q_body):
             return _resolve_guide(modes)
         if _DIRECT_DO_IT.match(q_body) or _ACTIVE_DEVTOOLS_INSPECT.match(q_body):
             return _resolve_action(drive_consent, modes, "action requested")
@@ -263,6 +275,11 @@ def route_mode(
             or _OFFICE_NEW_IMPERATIVE.match(q_body)
         ):
             return _resolve_action(drive_consent, modes, "action requested")
+        return _resolve_guide(modes)
+
+    # 2b. Khan Academy / Whiteboard / Blackboard visual tutoring always routes to Guide
+    #     (wb_* commands run directly in Guide mode without touching mouse/keyboard).
+    if _WHITEBOARD_TUTOR.search(body) or _WHITEBOARD_TUTOR.search(stripped):
         return _resolve_guide(modes)
 
     # 3. Zero-ms instant commands (excluding guide-only intents) -> Action.

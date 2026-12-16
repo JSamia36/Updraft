@@ -5273,6 +5273,7 @@ namespace FreefallWindows
             if (snap.Total > 1)
             {
                 _titleLabel.Text = "STEP " + (snap.Index + 1) + " OF " + snap.Total;
+                _titleLabel.ForeColor = FreefallTheme.CanopyDark;
                 _dotsPanel.Visible = true;
                 _dotsPanel.Left = _titleLabel.Right + 10;
                 _dotsPanel.Invalidate();
@@ -5280,6 +5281,7 @@ namespace FreefallWindows
             else
             {
                 _titleLabel.Text = "FREEFALL GUIDE";
+                _titleLabel.ForeColor = FreefallTheme.CanopyDark;
                 _dotsPanel.Visible = false;
             }
 
@@ -5343,6 +5345,23 @@ namespace FreefallWindows
                 AllStepsText = text.Trim()
             };
             ShowStep(snap, anchorTopLeft);
+        }
+
+        public void ShowAnswer(string text, Point? anchorTopLeft = null)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return;
+            if (InvokeRequired)
+            {
+                BeginInvoke(new Action<string, Point?>(ShowAnswer), text, anchorTopLeft);
+                return;
+            }
+            ShowMessage(text.Trim(), anchorTopLeft);
+            _titleLabel.Text = "FREEFALL ANSWER";
+            _titleLabel.ForeColor = FreefallTheme.Landed;
+            _dotsPanel.Visible = false;
+            _hintLabel.Text = "Click Copy or Got it  \u2022  Esc dismisses";
+            ClampToWorkingArea();
+            Invalidate(true);
         }
 
         private void PositionNearAnchor(Point? anchorTopLeft, List<Rectangle> avoidRects)

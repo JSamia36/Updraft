@@ -28,7 +28,7 @@ import time
 from dataclasses import dataclass
 from typing import Awaitable, Callable
 
-from ..commands import Command, describe_command, element_text
+from ..commands import WB_VERBS, Command, describe_command, element_text
 from ..decide import base as q
 from ..decide.base import Answer, Decider
 from ..decide.local import LocalDecider
@@ -145,7 +145,7 @@ class SafetyGate:
         self.held: set[str] = set()
 
     def rule_check(self, cmd: Command) -> Verdict | None:
-        if cmd.verb == "escalate_drive":
+        if cmd.verb == "escalate_drive" or cmd.verb in WB_VERBS:
             return Verdict("allow")
         if cmd.verb in TEXT_VERBS or cmd.verb in PASTE_VERBS:
             text = cmd.args["text"]

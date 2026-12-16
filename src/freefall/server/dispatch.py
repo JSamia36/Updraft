@@ -8,7 +8,10 @@ from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import Brain
 from ..clock import ActionTiming
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import (
+    COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, WB_VERBS,
+    Command, describe_command, parse_line, wb_wire_args,
+)
 from ..safety.gate import SafetyGate
 
 
@@ -156,6 +159,9 @@ class WireSink(Executor):
             frame_seq=frame.seq,
             mode=s.mode,
         )
+        if cmd.verb in WB_VERBS:
+            item["verb"] = cmd.verb
+            item["args"] = wb_wire_args(cmd)
         if point := target(cmd, frame):
             item["target"] = point
         if cmd.verb in ELEMENT_REF_VERBS:

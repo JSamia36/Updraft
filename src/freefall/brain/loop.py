@@ -475,7 +475,8 @@ class Brain:
         self.feedback.append(
             f"Escalated to Drive mode to: {plan}. Execute the inspection steps directly now "
             "(e.g., press ctrl+shift+c or f12, click the element, read DevTools in the next screenshot) "
-            "— do not ask the user to do it."
+            "— do not ask the user to do it. Always emit say \"clear concise answer\" BEFORE done \"summary\" "
+            "once you confirm the finding."
         )
         self.confirmed.append(f"{cmd.as_written} (escalated to Drive)")
         self.print(f"  ESCALATED -> drive: {plan}")

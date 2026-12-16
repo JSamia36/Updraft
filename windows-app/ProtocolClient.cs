@@ -26,6 +26,7 @@ namespace FreefallWindows
         public string TaskId = "";
         public string Title = "";
         public string State = "";
+        public string Summary = "";
         public List<string> Notes = new List<string>();
     }
 
@@ -85,6 +86,8 @@ namespace FreefallWindows
         {
             public string CmdId = "";
             public string Line = "";
+            public string Verb = "";
+            public Dictionary<string, object> Args;
             public string Mode = "";
             public uint FrameSeq;
             public string ElementTableId;
@@ -1235,6 +1238,11 @@ namespace FreefallWindows
             {
                 EnqueueCommands(data);
             }
+            else if (type == "cmd")
+            {
+                var wrapped = new Dictionary<string, object> { { "cmds", new object[] { data } } };
+                EnqueueCommands(wrapped);
+            }
             else if (type == "computer.safety.started" || type == "computer.safety.finished")
             {
                 var se = new SafetyEvent
@@ -1301,11 +1309,12 @@ namespace FreefallWindows
                 var ev = MacroMatched;
                 if (ev != null) ev(trigger, prompt, mode);
             }
-            else if (type == "task.updated")
+            else if (type == "task.updated" || type == "task.done")
             {
                 string taskId = data.ContainsKey("task_id") && data["task_id"] != null ? Convert.ToString(data["task_id"]) : "";
                 string title = ReadString(data, "title") ?? "";
-                string state = ReadString(data, "state") ?? "";
+                string state = (type == "task.done") ? "done" : (ReadString(data, "state") ?? "");
+                string summary = ReadString(data, "summary") ?? (type == "task.done" ? (ReadString(data, "text") ?? "") : "");
                 var notes = new List<string>();
                 if (data.ContainsKey("notes") && data["notes"] != null)
                 {
@@ -1321,11 +1330,16 @@ namespace FreefallWindows
                         }
                     }
                 }
+                if (!string.IsNullOrWhiteSpace(summary) && notes.Count == 0)
+                {
+                    notes.Add(summary);
+                }
                 var detail = new TaskUpdateEvent
                 {
                     TaskId = taskId,
                     Title = title,
                     State = state,
+                    Summary = summary,
                     Notes = notes
                 };
                 var dev = TaskDetailUpdated;
@@ -1371,6 +1385,8 @@ namespace FreefallWindows
                     if (cmd == null) continue;
                     string cmdId = cmd.ContainsKey("cmd_id") ? Convert.ToString(cmd["cmd_id"]) : "";
                     string line = cmd.ContainsKey("line") ? Convert.ToString(cmd["line"]) : "";
+                    string verb = ReadString(cmd, "verb") ?? "";
+                    var cmdArgs = cmd.ContainsKey("args") ? cmd["args"] as Dictionary<string, object> : null;
                     string mode = cmd.ContainsKey("mode") && cmd["mode"] != null
                         ? Convert.ToString(cmd["mode"])
                         : (!string.IsNullOrEmpty(ActiveTurnMode) ? ActiveTurnMode : CurrentMode);
@@ -1391,6 +1407,8 @@ namespace FreefallWindows
                     {
                         CmdId = cmdId,
                         Line = line,
+                        Verb = verb,
+                        Args = cmdArgs,
                         Mode = mode,
                         FrameSeq = seq,
                         ElementTableId = elemTableId,
@@ -1661,7 +1679,7 @@ namespace FreefallWindows
             }
 
             // 4. Execute off the WebSocket receive thread.
-            return await Task.Run(() => _executor.Execute(cmd.Line, cmd.Mode, cmd.FrameSeq, DriveConsent, elemTable));
+            return await Task.Run(() => _executor.Execute(cmd.Line, cmd.Mode, cmd.FrameSeq, DriveConsent, elemTable, cmd.Verb, cmd.Args));
         }
 
         private void HandleInkDraw(Dictionary<string, object> data)

@@ -800,6 +800,7 @@ namespace FreefallWindows
                             {
                                 IntPtr dockHandle = penDock.Handle;
                                 IntPtr cardHandle = expCard.Handle;
+                                expCard.ShowAnswer("Found the issue: .directory-toolbar uses display: flex (home.css:582) without flex-wrap.", new Point(120, 120));
                                 Rectangle dockWork = Screen.FromControl(penDock).WorkingArea;
                                 Rectangle cardWork = Screen.FromControl(expCard).WorkingArea;
                                 if (dockHandle == IntPtr.Zero || cardHandle == IntPtr.Zero ||
@@ -808,6 +809,7 @@ namespace FreefallWindows
                                     Console.Error.WriteLine("FAIL: EpicPenDock or ExplanationCard taskbar clearance invalid (" + checkThemes[ti] + ")");
                                     return 81;
                                 }
+                                expCard.Hide();
                             }
 
                             var voiceTabSettings = new AppSettings
@@ -938,11 +940,116 @@ namespace FreefallWindows
                             }
                         }
 
+                        // Verify Khan Academy Blackboard (`WhiteboardForm`) + `wb_*` read-only commands across modes
+                        var receivedWb = new List<WhiteboardCommand>();
+                        Action<WhiteboardCommand> wbHandler = delegate(WhiteboardCommand c) { receivedWb.Add(c); };
+                        exec.WhiteboardCommandReceived += wbHandler;
+                        try
+                        {
+                            var wbOpenArgs = new Dictionary<string, object> { { "text", "Sample Population" } };
+                            var wbEllipseArgs = new Dictionary<string, object>
+                            {
+                                { "x", 390 }, { "y", 335 }, { "rx", 250 }, { "ry", 175 }, { "color", "cyan" }, { "text", "150m Men" }
+                            };
+                            var wbArrowArgs = new Dictionary<string, object>
+                            {
+                                { "x1", 365 }, { "y1", 350 }, { "x2", 660 }, { "y2", 245 }, { "color", "green" }, { "curved", true }, { "text", "Sample" }
+                            };
+                            var wbPlotArgs = new Dictionary<string, object>
+                            {
+                                { "points", new object[] { new object[] { 100, 500 }, new object[] { 300, 320 }, new object[] { 550, 260 } } },
+                                { "color", "pink" },
+                                { "text", "f(x)" }
+                            };
+                            var rOpen = exec.Execute("wb_open \"Sample Population\"", "guide", frame.Seq, false, null, "wb_open", wbOpenArgs);
+                            var rEllipse = exec.Execute("wb_ellipse 390 335 250 175 cyan \"150m Men\"", "guide", frame.Seq, false, null, "wb_ellipse", wbEllipseArgs);
+                            var rArrow = exec.Execute("wb_arrow 365 350 660 245 green curved \"Sample\"", "drive", frame.Seq, false, null, "wb_arrow", wbArrowArgs);
+                            var rPlot = exec.Execute("wb_plot 100,500 300,320 550,260 pink \"f(x)\"", "dry-run", frame.Seq, false, null, "wb_plot", wbPlotArgs);
+                            var rClear = exec.Execute("wb_clear", "background", frame.Seq, false, null, "wb_clear", new Dictionary<string, object>());
+                            if (!rOpen.Ok || !rEllipse.Ok || !rArrow.Ok || !rPlot.Ok || !rClear.Ok ||
+                                receivedWb.Count != 5 || !receivedWb[2].Curved || receivedWb[3].Points.Count != 3)
+                            {
+                                Console.Error.WriteLine("FAIL: wb_* InputExecutor dispatch across modes invalid");
+                                return 85;
+                            }
+                        }
+                        finally
+                        {
+                            exec.WhiteboardCommandReceived -= wbHandler;
+                        }
+
+                        using (var wb = new WhiteboardForm())
+                        {
+                            IntPtr wbHandle = wb.Handle;
+                            wb.LoadSampleKhanLesson(true);
+                            Rectangle wbWork = Screen.FromControl(wb).WorkingArea;
+                            if (wbHandle == IntPtr.Zero || wb.FormBorderStyle != FormBorderStyle.None || wb.Region != null ||
+                                wb.Bottom > wbWork.Bottom || wb.Right > wbWork.Right || wb.Left < wbWork.Left || wb.Top < wbWork.Top ||
+                                wb.StepCount < 2 || !wb.IsDarkBoard || !wb.VisibleToAi)
+                            {
+                                Console.Error.WriteLine(
+                                    "FAIL: WhiteboardForm geometry/WorkingArea/defaults invalid (bounds=" + wb.Bounds + ", work=" + wbWork + ", region=" + (wb.Region != null) + ")"
+                                );
+                                return 86;
+                            }
+
+                            // Verify Dark blackboard offscreen render contains non-empty luminous chalk pixels
+                            using (var darkBmp = wb.RenderCanvasToBitmap(800, 480))
+                            {
+                                int chalkPixels = 0;
+                                Color darkBg = Color.FromArgb(255, 0x0B, 0x0D, 0x12);
+                                for (int y = 0; y < darkBmp.Height; y += 2)
+                                {
+                                    for (int x = 0; x < darkBmp.Width; x += 2)
+                                    {
+                                        Color px = darkBmp.GetPixel(x, y);
+                                        if (Math.Abs(px.R - darkBg.R) + Math.Abs(px.G - darkBg.G) + Math.Abs(px.B - darkBg.B) > 45)
+                                        {
+                                            chalkPixels++;
+                                        }
+                                    }
+                                }
+                                if (chalkPixels < 400)
+                                {
+                                    Console.Error.WriteLine("FAIL: WhiteboardForm Dark canvas render had too few chalk pixels (" + chalkPixels + ")");
+                                    return 87;
+                                }
+                            }
+
+                            // Verify Light whiteboard theme + step navigation
+                            wb.SetDarkBoard(false);
+                            wb.StepBack(false);
+                            wb.StepNext(false);
+                            using (var lightBmp = wb.RenderCanvasToBitmap(800, 480))
+                            {
+                                int inkPixels = 0;
+                                Color lightBg = Color.FromArgb(255, 0xFA, 0xFA, 0xFB);
+                                for (int y = 0; y < lightBmp.Height; y += 2)
+                                {
+                                    for (int x = 0; x < lightBmp.Width; x += 2)
+                                    {
+                                        Color px = lightBmp.GetPixel(x, y);
+                                        if (Math.Abs(px.R - lightBg.R) + Math.Abs(px.G - lightBg.G) + Math.Abs(px.B - lightBg.B) > 45)
+                                        {
+                                            inkPixels++;
+                                        }
+                                    }
+                                }
+                                if (wb.IsDarkBoard || inkPixels < 400)
+                                {
+                                    Console.Error.WriteLine("FAIL: WhiteboardForm Light canvas render invalid (inkPixels=" + inkPixels + ")");
+                                    return 88;
+                                }
+                            }
+                            wb.SetDarkBoard(true);
+                            wb.Hide();
+                        }
+
                         Console.WriteLine(
                             "SELF-TEST OK: displays=" + displays.Count +
                             ", frame=" + frame.Width + "x" + frame.Height + " (" + frame.JpegBytes.Length + " B)" +
                             ", target=" + autoTarget +
-                            ", multimon-ui=ok, dpapi=ok, layered-alpha=ok, drop-flight=ok, epic-pen=ok, bubble-dismiss=ok, target-preview=ok, pause-resume=ok, follow-up=ok, voice-tab-dark-light=ok, action-effects=ok, handsfree-vad=ok, macros=ok, vk-pro=ok, typing-plan=ok, virt-coords=ok, auto-mode=ok, guide-steps=ok, icons=ok, ico=ok, sound-cues=ok, disclosure=ok, history=ok, slider=ok, darkfield=ok, waveform=ok, command-palette=ok, mini-hud=ok, wake-word=ok, cli-status=ok, single-instance=ok, dialogs=ok, mainform=380px, theme-light-dark=ok, acrylic=ok, app-launcher=ok, elevenlabs-tts=ok, taskbar-clearance=ok, overlay-nonfullscreen=ok, guide-gate=enforced"
+                            ", multimon-ui=ok, dpapi=ok, layered-alpha=ok, drop-flight=ok, epic-pen=ok, bubble-dismiss=ok, target-preview=ok, pause-resume=ok, follow-up=ok, voice-tab-dark-light=ok, action-effects=ok, handsfree-vad=ok, macros=ok, vk-pro=ok, typing-plan=ok, virt-coords=ok, auto-mode=ok, guide-steps=ok, icons=ok, ico=ok, sound-cues=ok, disclosure=ok, history=ok, slider=ok, darkfield=ok, waveform=ok, command-palette=ok, mini-hud=ok, wake-word=ok, cli-status=ok, single-instance=ok, dialogs=ok, mainform=380px, theme-light-dark=ok, acrylic=ok, app-launcher=ok, elevenlabs-tts=ok, taskbar-clearance=ok, overlay-nonfullscreen=ok, whiteboard=ok, done-answer=ok, guide-gate=enforced"
                         );
                     }
                 }
