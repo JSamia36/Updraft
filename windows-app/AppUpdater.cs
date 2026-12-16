@@ -34,7 +34,7 @@ namespace FreefallWindows
     /// </summary>
     public static class AppUpdater
     {
-        public const string CurrentVersion = "0.2.4";
+        public const string CurrentVersion = "0.2.5";
         public const string GitHubRepo = "JSamia36/Updraft";
         public const string LatestReleaseApiUrl = "https://api.github.com/repos/JSamia36/Updraft/releases/latest";
         public const string ReleasesPageUrl = "https://github.com/JSamia36/Updraft/releases";

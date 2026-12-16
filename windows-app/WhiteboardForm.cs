@@ -1542,12 +1542,16 @@ namespace FreefallWindows
             if (drawingOnVisibleStep && activeStep.Strokes.Count > 0)
             {
                 ChalkStroke prev = activeStep.Strokes[activeStep.Strokes.Count - 1];
-                double prevMid = prev.StartTimeSec + Math.Min(0.32, prev.DurationSec * 0.62);
-                if (prevMid > startAt) startAt = prevMid;
+                double prevEnd = prev.StartTimeSec + prev.DurationSec + 0.14;
+                if (prevEnd > startAt) startAt = prevEnd;
             }
 
             ChalkStroke stroke = BuildStroke(cmd, _strokeSeedCounter++, startAt);
             activeStep.Strokes.Add(stroke);
+            if (drawingOnVisibleStep && !_showAllMode && !string.IsNullOrWhiteSpace(activeStep.Narration))
+            {
+                PacePendingStrokesToSpeech(activeStep, now);
+            }
 
             if (_showAllMode)
             {
@@ -1618,6 +1622,10 @@ namespace FreefallWindows
                     // or wb_clear that created a fresh-page step before its say).
                     last.Narration = trimmed;
                     isCurrentStep = (_currentStepIndex == _steps.Count - 1);
+                    if (isCurrentStep && !_showAllMode)
+                    {
+                        PacePendingStrokesToSpeech(last, _animClock.Elapsed.TotalSeconds);
+                    }
                 }
                 else
                 {
@@ -1803,7 +1811,7 @@ namespace FreefallWindows
 
         private void CompleteStrokesUpTo(int stepIdx)
         {
-            double past = _animClock.Elapsed.TotalSeconds - 10.0;
+            double past = _animClock.Elapsed.TotalSeconds - 120.0;
             int max = Math.Min(stepIdx, _steps.Count - 1);
             for (int s = 0; s <= max; s++)
             {
@@ -1815,17 +1823,104 @@ namespace FreefallWindows
             }
         }
 
+        private static double EstimateSpeechDurationSec(string narration)
+        {
+            if (string.IsNullOrWhiteSpace(narration)) return 2.8;
+            string t = narration.Trim();
+            int pauses = 0;
+            for (int i = 0; i < t.Length; i++)
+            {
+                char c = t[i];
+                if (c == '.' || c == '!' || c == '?' || c == ';' || c == ':') pauses++;
+            }
+            // Natural ElevenLabs / conversational pace: ~15.5 chars/sec plus brief clause pauses
+            double sec = (t.Length / 15.5) + (pauses * 0.22);
+            return Math.Max(1.8, Math.Min(12.5, sec));
+        }
+
+        private static double BaseStrokeDurationSec(ChalkStroke s)
+        {
+            if (s == null || s.Cmd == null) return 0.70;
+            string verb = (s.Cmd.Verb ?? "").Trim().ToLowerInvariant();
+            if (verb == "wb_ellipse") return 0.95;
+            if (verb == "wb_box") return 0.95;
+            if (verb == "wb_arrow") return 0.85;
+            if (verb == "wb_line") return 0.68;
+            if (verb == "wb_plot") return 1.15;
+            if (verb == "wb_text")
+            {
+                int len = (s.Cmd.Text ?? "").Length;
+                return Math.Max(0.75, Math.Min(1.55, 0.55 + len * 0.028));
+            }
+            return 0.72;
+        }
+
+        private static void PacePendingStrokesToSpeech(BoardStep step, double now)
+        {
+            if (step == null || step.Strokes.Count == 0) return;
+            List<ChalkStroke> list = step.Strokes;
+            double speechTarget = EstimateSpeechDurationSec(step.Narration) * 0.88;
+            double baseGap = 0.16;
+            double naturalTotal = 0.0;
+            for (int i = 0; i < list.Count; i++)
+            {
+                naturalTotal += BaseStrokeDurationSec(list[i]);
+                if (i > 0) naturalTotal += baseGap;
+            }
+            if (naturalTotal <= 0.01) return;
+
+            double scale = speechTarget / naturalTotal;
+            if (scale < 0.72) scale = 0.72;
+            if (scale > 1.85) scale = 1.85;
+
+            double gap = baseGap * Math.Min(1.5, scale);
+            double cursor = list[0].StartTimeSec;
+            for (int i = 0; i < list.Count; i++)
+            {
+                ChalkStroke st = list[i];
+                double pacedDur = BaseStrokeDurationSec(st) * scale;
+                // Preserve already-started strokes smoothly; reschedule upcoming strokes cleanly
+                if (st.StartTimeSec > now)
+                {
+                    st.StartTimeSec = Math.Max(now, cursor);
+                    st.DurationSec = pacedDur;
+                }
+                else if (i == 0 && st.ProgressAt(now) < 0.25)
+                {
+                    st.DurationSec = pacedDur;
+                }
+                cursor = st.StartTimeSec + st.DurationSec + gap;
+            }
+        }
+
         private void AnimateStep(int stepIdx)
         {
             if (stepIdx < 0 || stepIdx >= _steps.Count) return;
-            double cursor = _animClock.Elapsed.TotalSeconds;
-            List<ChalkStroke> list = _steps[stepIdx].Strokes;
+            BoardStep step = _steps[stepIdx];
+            List<ChalkStroke> list = step.Strokes;
+            if (list.Count == 0) return;
+
+            double speechTarget = EstimateSpeechDurationSec(step.Narration) * 0.88;
+            double baseGap = 0.16;
+            double naturalTotal = 0.0;
             for (int i = 0; i < list.Count; i++)
             {
-                list[i].StartTimeSec = cursor;
-                cursor += Math.Min(0.32, list[i].DurationSec * 0.62);
+                naturalTotal += BaseStrokeDurationSec(list[i]);
+                if (i > 0) naturalTotal += baseGap;
             }
-            if (list.Count > 0) EnsureAnimationRunning();
+            double scale = naturalTotal > 0.01 ? (speechTarget / naturalTotal) : 1.0;
+            if (scale < 0.72) scale = 0.72;
+            if (scale > 1.85) scale = 1.85;
+
+            double gap = baseGap * Math.Min(1.5, scale);
+            double cursor = _animClock.Elapsed.TotalSeconds + 0.08;
+            for (int i = 0; i < list.Count; i++)
+            {
+                list[i].DurationSec = BaseStrokeDurationSec(list[i]) * scale;
+                list[i].StartTimeSec = cursor;
+                cursor += list[i].DurationSec + gap;
+            }
+            EnsureAnimationRunning();
         }
 
         private void EnsureAnimationRunning()
@@ -1895,7 +1990,7 @@ namespace FreefallWindows
 
             if (verb == "wb_ellipse")
             {
-                s.DurationSec = 0.56;
+                s.DurationSec = 0.95;
                 float cx = (float)cmd.X;
                 float cy = (float)cmd.Y;
                 float rx = (float)Math.Max(8.0, Math.Abs(cmd.Rx));
@@ -1917,7 +2012,7 @@ namespace FreefallWindows
             }
             else if (verb == "wb_box")
             {
-                s.DurationSec = 0.54;
+                s.DurationSec = 0.95;
                 float x = (float)cmd.X;
                 float y = (float)cmd.Y;
                 float w = (float)Math.Max(10.0, Math.Abs(cmd.W));
@@ -1954,7 +2049,7 @@ namespace FreefallWindows
             }
             else if (verb == "wb_line" || verb == "wb_arrow")
             {
-                s.DurationSec = (verb == "wb_arrow") ? 0.50 : 0.42;
+                s.DurationSec = (verb == "wb_arrow") ? 0.85 : 0.68;
                 float x1 = (float)cmd.X1;
                 float y1 = (float)cmd.Y1;
                 float x2 = (float)cmd.X2;
@@ -2016,7 +2111,7 @@ namespace FreefallWindows
             }
             else if (verb == "wb_plot")
             {
-                s.DurationSec = 0.62;
+                s.DurationSec = 1.15;
                 List<PointF> pts = cmd.Points;
                 if (pts != null && pts.Count >= 2)
                 {
@@ -2041,11 +2136,11 @@ namespace FreefallWindows
             else if (verb == "wb_text")
             {
                 int len = (cmd.Text ?? "").Length;
-                s.DurationSec = Math.Max(0.36, Math.Min(0.65, 0.30 + len * 0.012));
+                s.DurationSec = Math.Max(0.75, Math.Min(1.55, 0.55 + len * 0.028));
             }
             else
             {
-                s.DurationSec = 0.38;
+                s.DurationSec = 0.72;
             }
 
             // Compute cumulative arc length for smooth head interpolation
