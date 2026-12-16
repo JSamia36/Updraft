@@ -236,16 +236,16 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
 
     @m.tool()
     async def freefall_davinci(
-        action: Literal["status", "open_page", "add_marker", "list_timelines", "create_timeline"] = "status",
+        action: Literal["status", "project_summary", "open_page", "add_marker", "list_timelines", "create_timeline"] = "status",
         page: str | None = None,
         name: str | None = None,
         note: str | None = None,
         color: str | None = None,
         frame: int | None = None,
     ) -> dict:
-        """Inspect or control DaVinci Resolve locally via its scripting API (status, open_page,
-        add_marker, list_timelines, create_timeline). Degrades gracefully when Resolve scripting
-        is unavailable so callers can fall back to Freefall Drive mode + shortcuts."""
+        """Inspect or control DaVinci Resolve locally via its scripting API (status, project_summary,
+        open_page, add_marker, list_timelines, create_timeline). Degrades gracefully when Resolve
+        scripting is unavailable so callers can fall back to Freefall Drive mode + shortcuts."""
         from ..integrations.davinci import davinci_action
 
         kwargs = {}

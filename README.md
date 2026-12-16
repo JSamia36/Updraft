@@ -116,16 +116,20 @@ Built specifically for Windows 10 and 11 with synchronized **Dark & Light themes
 
 - **Smart Auto Mode (`Auto | Guide | Dry-run | Bg | Drive`) + Autonomous DevTools & 1-Click `Fix it`**
   Ask a question and Updraft automatically answers, points, highlights, and walks you through step by step in **Guide** mode. Ask it to diagnose a layout or code bug and it opens DevTools, finds the exact CSS/code cause, speaks and displays a copyable **UPDRAFT ANSWER** card with a 1-click **`⚡ Fix it`** button, and remembers findings across turns.
-- **Interactive Chalkboard & Visual Tutor (`Ctrl+Shift+B`)**
-  Speech-paced animated chalk lessons on **Updraft Board** with step-by-step narration, non-destructive **Clarify** sub-steps (`/`), real math **Function Graphing**, interactive **Quiz Mode**, multi-page history, adjustable speed (`Slow / 1× / Fast`), Chalk + Eraser co-drawing, **Copy Notes** (Markdown), and **Copy PNG**.
+- **Interactive Chalkboard & Visual Tutor (`Ctrl+Shift+B`) + Saved Lessons**
+  Speech-paced animated chalk lessons on **Updraft Board** with step-by-step narration, auto-saved **Saved** board lesson history (reopenable from the Board header or **History → Saved Boards**), non-destructive **Clarify** sub-steps (`/`), real math **Function Graphing**, interactive **Quiz Mode**, multi-page history, adjustable speed (`Slow / 1× / Fast`), Chalk + Eraser co-drawing, **Copy Notes** (Markdown), and **Copy PNG**.
+- **Snip-to-Ask (`Ctrl+Shift+S`), Watch & Notify, and Teach-a-Routine Macros**
+  - **Snip-to-Ask (`Ctrl+Shift+S`):** Drag any screen area for lossless 1:1 native-resolution vision capture (ideal for tiny error logs, formulas, and spreadsheets).
+  - **Watch & Notify:** Drag over a DaVinci render bar, build output, or download (*"watch this render"*) — monitors locally at 0 LLM calls and speaks + alerts you the moment it finishes.
+  - **Teach-a-Routine:** Record repetitive click & hotkey workflows and replay them in `< 1 s` with zero AI calls (*"run routine <name>"*, cancelled anytime with `Esc × 2`).
 - **Epic Pen Co-Drawing (`Ctrl+Shift+D`)**
   Circle a bug, underline a formula, or draw arrows directly on top of any Windows app — Updraft sees your ink on screen and draws visual callouts right back.
 - **Smart Multi-Monitor Vision**
   Automatically detects which display holds your active code or app, lets you switch displays on the fly from the popover pill or **Choose Monitor — Updraft** quick picker (`1–2` or `B` for **Both Monitors**), and supports dual-display awareness mid-task.
-- **Free Built-In Natural Neural Voice + Local Whisper + Optional ElevenLabs**
-  Pre-warmed offline `whisper:base.en` (~280 ms local CPU speech-to-text) via **Push-to-Talk (`Ctrl+Space`)** or **Hands-Free VAD (`Ctrl+Shift+M`)**, paired with a **built-in 44-phrase 0-ms offline voice pack** + **free Updraft Neural Voice** (Ava, Andrew, Aria, Brian, Emma — no API key required!), plus optional streaming **ElevenLabs Natural AI** (`eleven_flash_v2_5`).
-- **DaVinci Resolve, Office & 0-ms Windows Power Commands**
-  Instant 0-ms timeline/navigation shortcuts for **DaVinci Resolve**, fast **Excel / Word / PowerPoint** automation, and 20+ instant Windows/Dev voice commands (*"snap left"*, *"open devtools"*, *"inspect element"*, *"open terminal"*, *"format document"*), plus app-aware smart suggestions in **`Ctrl+K`**.
+- **Free Built-In Natural Neural Voice + 1-Click Offline Kokoro + Local Whisper + Optional ElevenLabs**
+  Pre-warmed offline `whisper:base.en` (~280 ms local CPU speech-to-text) via customizable **Push-to-Talk** (`Ctrl+Space`, `Alt+Space`, `F9`, `F10`, etc. in **Settings → Shortcuts**) or **Hands-Free VAD (`Ctrl+Shift+M`)**, paired with a **built-in 44-phrase 0-ms offline voice pack**, **free Updraft Neural Voice** (Ava, Andrew, Aria, Brian, Emma), 1-click **Offline Kokoro Neural (~88 MB)** in **Settings → Voice**, and optional streaming **ElevenLabs Natural AI** (`eleven_flash_v2_5`).
+- **DaVinci Resolve Editing Superpowers, Office & 0-ms Windows Power Commands**
+  Instant 0-ms timeline/navigation shortcuts and 1-click **`Ctrl+K`** editing workflows for **DaVinci Resolve** (*cut silence / dead air*, *auto captions*, *cinematic color grade*, *voice isolation*, *YouTube 1080p/4K export*, *watch & notify render*), fast **Excel / Word / PowerPoint** automation, and 20+ instant Windows/Dev voice commands.
 - **Automatic GitHub Updates + 1-Click MCP Linking**
   Automatically checks `JSamia36/Updraft` for new releases with a 1-click **Update Now** banner (preserving settings, DPAPI keys, and `.venv`), and exposes Updraft's screen vision, guided overlays, and safe action execution directly to **Codex**, **Antigravity**, and **Claude** via local MCP (`127.0.0.1`).
 - **Privacy & Safety First**
@@ -140,12 +144,13 @@ Built specifically for Windows 10 and 11 with synchronized **Dark & Light themes
 
 | Shortcut | Action |
 |---|---|
-| **`Ctrl+Space`** *(hold)* | Push-to-talk from any Windows app |
+| **`Ctrl+Space`** *(hold · customizable)* | Push-to-talk from any Windows app (remap in Settings → Shortcuts) |
+| **`Ctrl+Shift+S`** | Snip-to-Ask — drag any region for 1:1 crisp capture |
 | **`Ctrl+Shift+M`** | Toggle Hands-Free Voice (VAD) listening |
 | **`Ctrl+Shift+D`** | Toggle Epic Pen screen co-drawing overlay |
 | **`Ctrl+Shift+B`** | Open or focus the Updraft Board (Interactive Chalkboard) |
-| **`Ctrl+K`** | Open Quick Workflow Actions & Voice Macros palette |
-| **`Esc` × 2** | Emergency stop — immediately halts all actions and speech |
+| **`Ctrl+K`** | Open Quick Workflow Actions, Routines & Voice Macros palette |
+| **`Esc` × 2** | Emergency stop — immediately halts all actions, routines, and speech |
 
 ---
 

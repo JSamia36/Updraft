@@ -52,6 +52,8 @@ namespace FreefallWindows
         private const long CombinedHighDetailJpegQuality = 84L;
         private const int CombinedFastMaxEdge = 1920;
         private const long CombinedFastJpegQuality = 76L;
+        private const int NativeSnipMaxEdge = 2048;
+        private const long NativeSnipJpegQuality = 92L;
         private const int ThumbW = 48;
         private const int ThumbH = 27;
         private const double ChangeThreshold = 1.6;
@@ -95,6 +97,7 @@ namespace FreefallWindows
         private double _lastSentTime = -10.0;
         private uint _seq = 0;
         private CapturedFrame _latest;
+        private CapturedFrame _pendingSnipFrame;
 
         private readonly object _pinLock = new object();
         private bool _hasPinnedDisplay;
@@ -210,6 +213,115 @@ namespace FreefallWindows
         public void SetUserInkProvider(Func<List<ScreenMark>> provider)
         {
             _userInkProvider = provider;
+        }
+
+        public bool HasPendingSnipFrame
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _pendingSnipFrame != null;
+                }
+            }
+        }
+
+        public void SetOneShotSnipFrame(CapturedFrame snipFrame)
+        {
+            lock (_lock)
+            {
+                _pendingSnipFrame = snipFrame;
+            }
+        }
+
+        public void ClearOneShotSnipFrame()
+        {
+            lock (_lock)
+            {
+                _pendingSnipFrame = null;
+            }
+        }
+
+        /// <summary>
+        /// Captures globalRect at true 1:1 native pixel resolution (no downscaling up to 2048px,
+        /// JPEG quality 92) so tiny math formulas, code, and error text stay razor sharp.
+        /// </summary>
+        public CapturedFrame CaptureRegionNative(Rectangle globalRect)
+        {
+            if (globalRect.Width < 4 || globalRect.Height < 4) return null;
+
+            Rectangle vScreen = Win32.VirtualScreenBounds();
+            Rectangle clamped = Rectangle.Intersect(globalRect, vScreen);
+            if (clamped.Width < 4 || clamped.Height < 4) return null;
+
+            var displays = Win32.ListDisplays();
+            DisplayInfo display = PickDisplayForRect(clamped, displays);
+
+            int targetW = clamped.Width;
+            int targetH = clamped.Height;
+            int longest = Math.Max(targetW, targetH);
+            if (longest > NativeSnipMaxEdge)
+            {
+                double ratio = (double)NativeSnipMaxEdge / longest;
+                targetW = Math.Max(1, (int)Math.Round(targetW * ratio));
+                targetH = Math.Max(1, (int)Math.Round(targetH * ratio));
+            }
+
+            byte[] jpeg;
+            using (var raw = new Bitmap(clamped.Width, clamped.Height, PixelFormat.Format24bppRgb))
+            {
+                using (var g = Graphics.FromImage(raw))
+                {
+                    g.CopyFromScreen(clamped.X, clamped.Y, 0, 0, clamped.Size, CopyPixelOperation.SourceCopy);
+                    CompositeUserInk(g, clamped.X, clamped.Y);
+                }
+
+                if (targetW == raw.Width && targetH == raw.Height)
+                {
+                    jpeg = EncodeJpeg(raw, NativeSnipJpegQuality);
+                }
+                else
+                {
+                    using (var scaled = new Bitmap(targetW, targetH, PixelFormat.Format24bppRgb))
+                    {
+                        using (var sg = Graphics.FromImage(scaled))
+                        {
+                            sg.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            sg.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                            sg.DrawImage(raw, 0, 0, targetW, targetH);
+                        }
+                        jpeg = EncodeJpeg(scaled, NativeSnipJpegQuality);
+                    }
+                }
+            }
+
+            lock (_lock)
+            {
+                _seq++;
+                var frame = new CapturedFrame
+                {
+                    Seq = _seq,
+                    Timestamp = 0.0,
+                    JpegBytes = jpeg,
+                    Width = targetW,
+                    Height = targetH,
+                    Display = display,
+                    SourceRect = clamped,
+                    Changed = true,
+                    ChangedRect = new int[] { 0, 0, targetW, targetH },
+                    Region = new double[] { clamped.X, clamped.Y, clamped.Width, clamped.Height },
+                    Windows = new List<Rectangle>(),
+                    WindowCount = null
+                };
+                _history[frame.Seq] = frame;
+                _order.Enqueue(frame.Seq);
+                while (_order.Count > 24)
+                {
+                    uint old = _order.Dequeue();
+                    _history.Remove(old);
+                }
+                return frame;
+            }
         }
 
         public void ConfigureCapture(string captureMode, string privateApp)
@@ -982,6 +1094,30 @@ namespace FreefallWindows
 
         public CapturedFrame CaptureIfChanged(int preferredDisplayId, double nowSec, bool force)
         {
+            CapturedFrame pendingSnip = null;
+            bool hasPendingSnip = false;
+            lock (_lock)
+            {
+                if (_pendingSnipFrame != null)
+                {
+                    hasPendingSnip = true;
+                    if (force)
+                    {
+                        pendingSnip = _pendingSnipFrame;
+                        _pendingSnipFrame = null;
+                    }
+                }
+            }
+            if (hasPendingSnip)
+            {
+                if (pendingSnip == null)
+                {
+                    // Keep the one-shot snip frame intact until the forced prompt capture runs.
+                    return null;
+                }
+                return CommitPendingSnipFrame(pendingSnip, nowSec);
+            }
+
             if (IsPrivateMode)
             {
                 return CapturePrivateIfChanged(nowSec, force);
@@ -1003,6 +1139,52 @@ namespace FreefallWindows
                     CompositeUserInk(g, sourceRect.X, sourceRect.Y);
                 }
                 return FinalizeFrameLocked(raw, display, sourceRect, null, null, null, nowSec, force);
+            }
+        }
+
+        private CapturedFrame CommitPendingSnipFrame(CapturedFrame snipFrame, double nowSec)
+        {
+            lock (_bufLock)
+            {
+                _lastThumb = null;
+                _lastSourceSize = Size.Empty;
+                _lastTargetSize = Size.Empty;
+                _lastWindowCount = -1;
+                _lastSentTime = nowSec;
+                PrivateUnavailableReason = null;
+                LastPrivateUsedDirectWindowCapture = false;
+                if (snipFrame.Display != null)
+                {
+                    ActiveCapturedDisplayId = snipFrame.Display.Id == 0 ? -1 : snipFrame.Display.Id;
+                }
+
+                lock (_lock)
+                {
+                    _seq++;
+                    snipFrame.Seq = _seq;
+                    snipFrame.Timestamp = nowSec;
+                    snipFrame.Changed = true;
+                    snipFrame.ChangedRect = new int[] { 0, 0, Math.Max(1, snipFrame.Width), Math.Max(1, snipFrame.Height) };
+                    _latest = snipFrame;
+                    _history[snipFrame.Seq] = snipFrame;
+                    _order.Enqueue(snipFrame.Seq);
+                    while (_order.Count > 24)
+                    {
+                        uint old = _order.Dequeue();
+                        _history.Remove(old);
+                    }
+                    _staleHistory.Add(new FrameHistoryEntry
+                    {
+                        Seq = snipFrame.Seq,
+                        Timestamp = snipFrame.Timestamp,
+                        ChangedRect = snipFrame.ChangedRect
+                    });
+                    if (_staleHistory.Count > 64)
+                    {
+                        _staleHistory.RemoveRange(0, _staleHistory.Count - 64);
+                    }
+                    return snipFrame;
+                }
             }
         }
 

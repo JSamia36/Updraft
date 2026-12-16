@@ -1057,6 +1057,7 @@ namespace FreefallWindows
 
                         using (var wb = new WhiteboardForm())
                         {
+                            wb.AutoSaveEnabled = false;
                             IntPtr wbHandle = wb.Handle;
                             wb.LoadSampleVisualLesson(true);
                             Rectangle wbWork = Screen.FromControl(wb).WorkingArea;
@@ -1345,6 +1346,40 @@ namespace FreefallWindows
                             }
                             wb.SetSpeaking(false);
 
+                            // Verify v0.5.0 WhiteboardForm Saved pill header + ExportSession -> LoadSavedSession round-trip
+                            string wbHdrDetail;
+                            if (!wb.VerifyHeaderLayout(out wbHdrDetail))
+                            {
+                                Console.Error.WriteLine("FAIL: WhiteboardForm header Saved/Speed pill layout invalid: " + wbHdrDetail);
+                                return 115;
+                            }
+                            SavedBoardSession exportedSess = wb.ExportSession();
+                            if (exportedSess == null || exportedSess.Steps == null || exportedSess.Steps.Count < 5 ||
+                                exportedSess.Title != "Subnetting 65.109.92.5/21")
+                            {
+                                Console.Error.WriteLine("FAIL: WhiteboardForm.ExportSession returned invalid snapshot");
+                                return 116;
+                            }
+                            int exportedSteps = exportedSess.Steps.Count;
+                            using (var wb2 = new WhiteboardForm())
+                            {
+                                wb2.AutoSaveEnabled = false;
+                                wb2.LoadSavedSession(exportedSess);
+                                if (wb2.LessonTitle != "Subnetting 65.109.92.5/21" ||
+                                    wb2.StepCount != exportedSteps ||
+                                    wb2.CurrentStepIndex != 0 ||
+                                    !wb2.NarrationBodyText.StartsWith("First, look at the /21", StringComparison.Ordinal) ||
+                                    wb2.GetVisibleStrokeCount(0) < 3)
+                                {
+                                    Console.Error.WriteLine(
+                                        "FAIL: WhiteboardForm.LoadSavedSession round-trip mismatch (title='" + wb2.LessonTitle +
+                                        "', steps=" + wb2.StepCount + ", cur=" + wb2.CurrentStepIndex + ", strokes=" + wb2.GetVisibleStrokeCount(0) + ")"
+                                    );
+                                    return 117;
+                                }
+                                wb2.Hide();
+                            }
+
                             wb.SetClarifyBarVisible(false, false);
                             wb.Hide();
                         }
@@ -1465,11 +1500,118 @@ namespace FreefallWindows
                             return 114;
                         }
 
+                        // Verify v0.5.0 core engines (ScreenWatcher, RoutineRecorder, BoardHistoryStore, SafetyHooks PTT,
+                        // Snip-to-Ask 1:1 capture, DaVinci Ctrl+K, RoutineManagerDialog & Settings Shortcuts/Voice Dark+Light)
+                        string v050Err;
+                        if (!ScreenWatcher.SelfTest(out v050Err))
+                        {
+                            Console.Error.WriteLine("FAIL: ScreenWatcher.SelfTest failed: " + v050Err);
+                            return 118;
+                        }
+                        if (!RoutineRecorder.SelfTest(out v050Err))
+                        {
+                            Console.Error.WriteLine("FAIL: RoutineRecorder.SelfTest failed: " + v050Err);
+                            return 119;
+                        }
+                        if (!BoardHistoryStore.SelfTest(out v050Err))
+                        {
+                            Console.Error.WriteLine("FAIL: BoardHistoryStore.SelfTest failed: " + v050Err);
+                            return 120;
+                        }
+                        if (!SafetyHooks.SelfTestHotkeys(out v050Err))
+                        {
+                            Console.Error.WriteLine("FAIL: SafetyHooks.SelfTestHotkeys failed: " + v050Err);
+                            return 121;
+                        }
+                        if (!string.Equals(AppUpdater.CurrentVersion, "0.5.0", StringComparison.Ordinal))
+                        {
+                            Console.Error.WriteLine("FAIL: AppUpdater.CurrentVersion expected 0.5.0, got " + AppUpdater.CurrentVersion);
+                            return 122;
+                        }
+
+                        var sampleRoutines = new List<SavedRoutine>
+                        {
+                            new SavedRoutine
+                            {
+                                Id = "r1",
+                                Name = "Export YouTube Clip",
+                                AppHint = "Resolve",
+                                Steps = new List<RoutineStep>
+                                {
+                                    new RoutineStep { Kind = "key", Keys = "shift+8", DelayMs = 100 },
+                                    new RoutineStep { Kind = "click", X = 240, Y = 420, Button = "left", DelayMs = 120 }
+                                }
+                            },
+                            new SavedRoutine
+                            {
+                                Id = "r2",
+                                Name = "Morning Workspace",
+                                AppHint = "Code",
+                                Steps = new List<RoutineStep>
+                                {
+                                    new RoutineStep { Kind = "key", Keys = "ctrl+`", DelayMs = 80 }
+                                }
+                            }
+                        };
+
+                        for (int vti = 0; vti < checkThemes.Length; vti++)
+                        {
+                            FreefallTheme.ApplyTheme(checkThemes[vti]);
+                            var v050Settings = new AppSettings
+                            {
+                                Provider = "chatgpt:",
+                                Mode = "auto",
+                                ThemeMode = checkThemes[vti],
+                                PttHotkey = vti == 0 ? "Alt+Space" : "F9"
+                            };
+                            using (var scDlg = new SettingsDialog(v050Settings, new Dictionary<string, string>(), null, 4, "Ready"))
+                            using (var scBmp = new Bitmap(scDlg.Width, scDlg.Height))
+                            {
+                                string scDetail;
+                                if (!scDlg.VerifyShortcutsTab(out scDetail))
+                                {
+                                    Console.Error.WriteLine("FAIL: Settings Shortcuts tab check failed (" + checkThemes[vti] + "): " + scDetail);
+                                    return 123;
+                                }
+                                scDlg.DrawToBitmap(scBmp, new Rectangle(0, 0, scDlg.Width, scDlg.Height));
+                            }
+                            using (var rmDlg = new RoutineManagerDialog(sampleRoutines))
+                            using (var rmBmp = new Bitmap(rmDlg.Width, rmDlg.Height))
+                            {
+                                string rmDetail;
+                                if (!rmDlg.VerifyLayout(out rmDetail))
+                                {
+                                    Console.Error.WriteLine("FAIL: RoutineManagerDialog layout check failed (" + checkThemes[vti] + "): " + rmDetail);
+                                    return 124;
+                                }
+                                rmDlg.DrawToBitmap(rmBmp, new Rectangle(0, 0, rmDlg.Width, rmDlg.Height));
+                            }
+                            using (var dvPal = new CommandPaletteDialog("Resolve", new List<string> { "Resolve" }, defMacros, v050Settings))
+                            {
+                                dvPal.SetFilterQuery("silence");
+                                int silCount = dvPal.FilteredCount;
+                                dvPal.SetFilterQuery("captions");
+                                int capCount = dvPal.FilteredCount;
+                                dvPal.SetFilterQuery("snip");
+                                int snipCount = dvPal.FilteredCount;
+                                dvPal.SetFilterQuery("watch");
+                                int watchCount = dvPal.FilteredCount;
+                                dvPal.SetFilterQuery("routine");
+                                int routCount = dvPal.FilteredCount;
+                                if (silCount < 1 || capCount < 1 || snipCount < 1 || watchCount < 1 || routCount < 2)
+                                {
+                                    Console.Error.WriteLine("FAIL: v0.5.0 CommandPalette items missing (sil=" + silCount + ", cap=" + capCount + ", snip=" + snipCount + ", watch=" + watchCount + ", rout=" + routCount + ")");
+                                    return 125;
+                                }
+                            }
+                        }
+                        FreefallTheme.ApplyTheme("dark");
+
                         Console.WriteLine(
                             "SELF-TEST OK: displays=" + displays.Count +
                             ", frame=" + frame.Width + "x" + frame.Height + " (" + frame.JpegBytes.Length + " B)" +
                             ", target=" + autoTarget +
-                            ", multimon-ui=ok, dpapi=ok, layered-alpha=ok, drop-flight=ok, epic-pen=ok, bubble-dismiss=ok, target-preview=ok, pause-resume=ok, follow-up=ok, voice-tab-dark-light=ok, action-effects=ok, handsfree-vad=ok, macros=ok, vk-pro=ok, typing-plan=ok, virt-coords=ok, auto-mode=ok, guide-steps=ok, icons=ok, ico=ok, sound-cues=ok, disclosure=ok, history=ok, slider=ok, darkfield=ok, waveform=ok, command-palette=ok, mini-hud=ok, wake-word=ok, cli-status=ok, single-instance=ok, dialogs=ok, mainform=380px, theme-light-dark=ok, acrylic=ok, app-launcher=ok, elevenlabs-tts=ok, voice-pack=ok, taskbar-clearance=ok, overlay-nonfullscreen=ok, whiteboard=ok, done-answer=ok, remote-visibility=ok, updater=ok, clarify-flow=ok, v030-ui=ok, doctor-ui=ok, streaming-tts=ok, guide-gate=enforced"
+                            ", multimon-ui=ok, dpapi=ok, layered-alpha=ok, drop-flight=ok, epic-pen=ok, bubble-dismiss=ok, target-preview=ok, pause-resume=ok, follow-up=ok, voice-tab-dark-light=ok, action-effects=ok, handsfree-vad=ok, macros=ok, vk-pro=ok, typing-plan=ok, virt-coords=ok, auto-mode=ok, guide-steps=ok, icons=ok, ico=ok, sound-cues=ok, disclosure=ok, history=ok, slider=ok, darkfield=ok, waveform=ok, command-palette=ok, mini-hud=ok, wake-word=ok, cli-status=ok, single-instance=ok, dialogs=ok, mainform=380px, theme-light-dark=ok, acrylic=ok, app-launcher=ok, elevenlabs-tts=ok, voice-pack=ok, taskbar-clearance=ok, overlay-nonfullscreen=ok, whiteboard=ok, done-answer=ok, remote-visibility=ok, updater=ok, clarify-flow=ok, v030-ui=ok, doctor-ui=ok, streaming-tts=ok, v050-features=ok, guide-gate=enforced"
                         );
                     }
                 }

@@ -35,6 +35,27 @@ namespace FreefallWindows
         public string Error;
     }
 
+    public sealed class KokoroStatusResult
+    {
+        public bool Ok;
+        public bool Installed;
+        public bool PackageInstalled;
+        public bool ModelsPresent;
+        public string ModelDir = "";
+        public string ModelFile = "";
+        public string Error = "";
+    }
+
+    public sealed class KokoroInstallResult
+    {
+        public bool Ok;
+        public bool Installed;
+        public string ModelDir = "";
+        public string ModelFile = "";
+        public string Summary = "";
+        public string Error = "";
+    }
+
     /// <summary>
     /// Starts and manages the local Freefall Python brain (`freefall serve`), or targets an
     /// external brain URL when AutoStartBrain is false / a remote BrainUrl is configured.
@@ -490,6 +511,345 @@ namespace FreefallWindows
         public async Task<string> RunDoctorJsonAsync(AppSettings settings, Dictionary<string, string> keys)
         {
             return await Task.Run(() => RunDoctorJson(settings, keys));
+        }
+
+        public async Task<KokoroStatusResult> CheckKokoroStatusAsync()
+        {
+            return await Task.Run(() => RunCheckKokoroStatus());
+        }
+
+        public async Task<KokoroInstallResult> InstallKokoroAsync(Action<string> onProgress)
+        {
+            return await InstallKokoroAsync(onProgress, CancellationToken.None);
+        }
+
+        public async Task<KokoroInstallResult> InstallKokoroAsync(Action<string> onProgress, CancellationToken ct)
+        {
+            return await Task.Run(() => RunInstallKokoro(onProgress, ct));
+        }
+
+        private KokoroStatusResult RunCheckKokoroStatus()
+        {
+            List<string> secrets;
+            lock (_lock)
+            {
+                secrets = _knownSecrets != null ? new List<string>(_knownSecrets) : new List<string>();
+            }
+
+            string repoRoot = FindRepoRoot();
+            string python = FindPythonExe(repoRoot);
+            var psi = new ProcessStartInfo
+            {
+                FileName = python,
+                Arguments = "-m freefall.cli tts-install-kokoro --check",
+                WorkingDirectory = repoRoot,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            psi.EnvironmentVariables["PYTHONUTF8"] = "1";
+            psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
+
+            Process p = null;
+            try
+            {
+                p = new Process { StartInfo = psi };
+                p.Start();
+                Task<string> outTask = p.StandardOutput.ReadToEndAsync();
+                Task<string> errTask = p.StandardError.ReadToEndAsync();
+
+                if (!p.WaitForExit(15000))
+                {
+                    KillProcessTree(p);
+                    return new KokoroStatusResult
+                    {
+                        Ok = false,
+                        Error = "Timed out checking Kokoro offline voice status"
+                    };
+                }
+
+                string stdout = "";
+                string stderr = "";
+                try { if (outTask.Wait(1500)) stdout = outTask.Result ?? ""; } catch { }
+                try { if (errTask.Wait(1500)) stderr = errTask.Result ?? ""; } catch { }
+
+                string safeOut = RedactSecrets(stdout, secrets);
+                string safeErr = RedactSecrets(stderr, secrets);
+                return ParseKokoroStatusOutput(p.ExitCode, safeOut, safeErr);
+            }
+            catch (Exception ex)
+            {
+                return new KokoroStatusResult
+                {
+                    Ok = false,
+                    Error = RedactSecrets(ex.Message, secrets)
+                };
+            }
+            finally
+            {
+                if (p != null) { try { p.Dispose(); } catch { } }
+            }
+        }
+
+        public static KokoroStatusResult ParseKokoroStatusOutput(int exitCode, string safeOut, string safeErr)
+        {
+            string jsonCandidate = ExtractLastJsonLineOrObject(safeOut);
+            if (!string.IsNullOrEmpty(jsonCandidate))
+            {
+                try
+                {
+                    var js = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
+                    var dict = js.Deserialize<Dictionary<string, object>>(jsonCandidate);
+                    if (dict != null)
+                    {
+                        bool installed = ReadJsonBool(dict, "installed", false);
+                        bool pkgInstalled = ReadJsonBool(dict, "package_installed", installed);
+                        bool modelsPresent = ReadJsonBool(dict, "models_present", installed);
+                        bool ok = ReadJsonBool(dict, "ok", exitCode == 0);
+                        string err = ReadJsonString(dict, "error") ?? "";
+                        return new KokoroStatusResult
+                        {
+                            Ok = ok,
+                            Installed = installed,
+                            PackageInstalled = pkgInstalled,
+                            ModelsPresent = modelsPresent,
+                            ModelDir = ReadJsonString(dict, "model_dir") ?? "",
+                            ModelFile = ReadJsonString(dict, "model_file") ?? "",
+                            Error = err
+                        };
+                    }
+                }
+                catch { }
+            }
+
+            string errMsg = LastNonEmptyLine(safeErr);
+            if (string.IsNullOrEmpty(errMsg)) errMsg = LastNonEmptyLine(safeOut);
+            if (string.IsNullOrEmpty(errMsg))
+            {
+                errMsg = exitCode == 0 ? "No status JSON returned by tts-install-kokoro --check" : ("Kokoro check failed (exit " + exitCode + ")");
+            }
+            return new KokoroStatusResult
+            {
+                Ok = false,
+                Installed = false,
+                Error = errMsg
+            };
+        }
+
+        private KokoroInstallResult RunInstallKokoro(Action<string> onProgress, CancellationToken ct)
+        {
+            List<string> secrets;
+            lock (_lock)
+            {
+                secrets = _knownSecrets != null ? new List<string>(_knownSecrets) : new List<string>();
+            }
+
+            string repoRoot = FindRepoRoot();
+            string python = FindPythonExe(repoRoot);
+            var psi = new ProcessStartInfo
+            {
+                FileName = python,
+                Arguments = "-m freefall.cli tts-install-kokoro --json",
+                WorkingDirectory = repoRoot,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            psi.EnvironmentVariables["PYTHONUTF8"] = "1";
+            psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
+
+            var outLines = new List<string>();
+            var errLines = new List<string>();
+            object lineLock = new object();
+
+            Action<string> reportProgress = delegate(string msg)
+            {
+                if (string.IsNullOrWhiteSpace(msg)) return;
+                string safe = RedactSecrets(msg, secrets).Trim();
+                if (string.IsNullOrEmpty(safe)) return;
+                EmitLog("[kokoro] " + safe);
+                if (onProgress != null)
+                {
+                    try { onProgress(safe); } catch { }
+                }
+            };
+
+            Process p = null;
+            try
+            {
+                reportProgress("Starting offline Kokoro neural voice installer...");
+                p = new Process { StartInfo = psi };
+                p.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e)
+                {
+                    if (string.IsNullOrEmpty(e.Data)) return;
+                    string safe = RedactSecrets(e.Data, secrets);
+                    lock (lineLock) { outLines.Add(safe); }
+                    if (!safe.TrimStart().StartsWith("{"))
+                    {
+                        reportProgress(safe);
+                    }
+                };
+                p.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
+                {
+                    if (string.IsNullOrEmpty(e.Data)) return;
+                    string safe = RedactSecrets(e.Data, secrets);
+                    lock (lineLock) { errLines.Add(safe); }
+                    reportProgress(safe);
+                };
+
+                p.Start();
+                p.BeginOutputReadLine();
+                p.BeginErrorReadLine();
+
+                var sw = Stopwatch.StartNew();
+                while (!p.WaitForExit(250))
+                {
+                    if (ct.IsCancellationRequested)
+                    {
+                        KillProcessTree(p);
+                        return new KokoroInstallResult
+                        {
+                            Ok = false,
+                            Installed = false,
+                            Error = "Installation cancelled"
+                        };
+                    }
+                    if (sw.Elapsed.TotalSeconds >= 300.0)
+                    {
+                        KillProcessTree(p);
+                        return new KokoroInstallResult
+                        {
+                            Ok = false,
+                            Installed = false,
+                            Error = "Timed out after 5 minutes installing Kokoro offline voice"
+                        };
+                    }
+                }
+                // Flush async stdout/stderr callbacks.
+                p.WaitForExit();
+
+                string combinedOut;
+                string combinedErr;
+                lock (lineLock)
+                {
+                    combinedOut = string.Join("\n", outLines.ToArray());
+                    combinedErr = string.Join("\n", errLines.ToArray());
+                }
+
+                return ParseKokoroInstallOutput(p.ExitCode, combinedOut, combinedErr);
+            }
+            catch (Exception ex)
+            {
+                string err = RedactSecrets(ex.Message, secrets);
+                EmitLog("[kokoro] Install exception: " + err);
+                return new KokoroInstallResult
+                {
+                    Ok = false,
+                    Installed = false,
+                    Error = err
+                };
+            }
+            finally
+            {
+                if (p != null) { try { p.Dispose(); } catch { } }
+            }
+        }
+
+        public static KokoroInstallResult ParseKokoroInstallOutput(int exitCode, string safeOut, string safeErr)
+        {
+            string jsonCandidate = ExtractLastJsonLineOrObject(safeOut);
+            if (!string.IsNullOrEmpty(jsonCandidate))
+            {
+                try
+                {
+                    var js = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
+                    var dict = js.Deserialize<Dictionary<string, object>>(jsonCandidate);
+                    if (dict != null)
+                    {
+                        bool installed = ReadJsonBool(dict, "installed", exitCode == 0);
+                        bool ok = ReadJsonBool(dict, "ok", exitCode == 0 && installed);
+                        string modelDir = ReadJsonString(dict, "model_dir") ?? "";
+                        string modelFile = ReadJsonString(dict, "model_file") ?? "";
+                        string summary = ReadJsonString(dict, "summary") ?? ReadJsonString(dict, "message") ?? "";
+                        string err = ReadJsonString(dict, "error") ?? "";
+                        if (string.IsNullOrWhiteSpace(summary) && ok)
+                        {
+                            summary = "Offline Kokoro neural voice installed and ready";
+                        }
+                        if (!ok && string.IsNullOrWhiteSpace(err))
+                        {
+                            err = LastNonEmptyLine(safeErr);
+                            if (string.IsNullOrWhiteSpace(err)) err = "Kokoro install failed (exit " + exitCode + ")";
+                        }
+                        return new KokoroInstallResult
+                        {
+                            Ok = ok,
+                            Installed = installed,
+                            ModelDir = modelDir,
+                            ModelFile = modelFile,
+                            Summary = summary,
+                            Error = ok ? "" : err
+                        };
+                    }
+                }
+                catch { }
+            }
+
+            if (exitCode == 0)
+            {
+                string sum = LastNonEmptyLine(safeOut);
+                if (string.IsNullOrWhiteSpace(sum)) sum = "Offline Kokoro neural voice installed and ready";
+                return new KokoroInstallResult
+                {
+                    Ok = true,
+                    Installed = true,
+                    Summary = sum,
+                    Error = ""
+                };
+            }
+
+            string errSummary = LastNonEmptyLine(safeErr);
+            if (string.IsNullOrWhiteSpace(errSummary)) errSummary = LastNonEmptyLine(safeOut);
+            if (string.IsNullOrWhiteSpace(errSummary)) errSummary = "Kokoro install failed (exit " + exitCode + ")";
+            return new KokoroInstallResult
+            {
+                Ok = false,
+                Installed = false,
+                Summary = "",
+                Error = errSummary
+            };
+        }
+
+        private static string ExtractLastJsonLineOrObject(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            string[] lines = text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = lines.Length - 1; i >= 0; i--)
+            {
+                string cand = lines[i].Trim();
+                if (cand.StartsWith("{") && cand.EndsWith("}"))
+                {
+                    return cand;
+                }
+            }
+            return ExtractJsonObjectString(text);
+        }
+
+        private static bool ReadJsonBool(Dictionary<string, object> d, string key, bool fallback)
+        {
+            object v;
+            if (d != null && d.TryGetValue(key, out v) && v != null)
+            {
+                if (v is bool) return (bool)v;
+                bool parsed;
+                if (bool.TryParse(Convert.ToString(v, CultureInfo.InvariantCulture), out parsed))
+                {
+                    return parsed;
+                }
+            }
+            return fallback;
         }
 
         private string RunDoctorJson(AppSettings settings, Dictionary<string, string> keys)

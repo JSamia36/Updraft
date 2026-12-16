@@ -72,6 +72,7 @@ namespace FreefallWindows
         public bool ShowMiniHud = false;
         public int FollowUpListenSec = 0; // 0 = off, 4 = stay listening 4s after Freefall answers
         public bool AutoCheckUpdates = true;
+        public string PttHotkey = "Ctrl+Space"; // "Ctrl+Space" | "Alt+Space" | "Ctrl+Shift+Space" | "Ctrl+Alt+Space" | "F9" | "F10"
     }
 
     public static class SecureConfig
@@ -84,6 +85,16 @@ namespace FreefallWindows
             "OPENAI_API_KEY",
             "GEMINI_API_KEY",
             "OPENROUTER_API_KEY"
+        };
+
+        public static readonly string[] SupportedPttHotkeys = new[]
+        {
+            "Ctrl+Space",
+            "Alt+Space",
+            "Ctrl+Shift+Space",
+            "Ctrl+Alt+Space",
+            "F9",
+            "F10"
         };
 
         public static string DataDir
@@ -197,6 +208,7 @@ namespace FreefallWindows
                         s.ShowMiniHud = ReadBool(raw, "ShowMiniHud", s.ShowMiniHud);
                         s.FollowUpListenSec = Math.Max(0, Math.Min(30, ReadInt(raw, "FollowUpListenSec", s.FollowUpListenSec)));
                         s.AutoCheckUpdates = ReadBool(raw, "AutoCheckUpdates", s.AutoCheckUpdates);
+                        s.PttHotkey = NormalizePttHotkey(ReadString(raw, "PttHotkey", s.PttHotkey));
 
                         if (upgraded)
                         {
@@ -267,7 +279,8 @@ namespace FreefallWindows
                 { "WakeWord", NormalizeWakeWord(s.WakeWord) },
                 { "ShowMiniHud", s.ShowMiniHud },
                 { "FollowUpListenSec", Math.Max(0, Math.Min(30, s.FollowUpListenSec)) },
-                { "AutoCheckUpdates", s.AutoCheckUpdates }
+                { "AutoCheckUpdates", s.AutoCheckUpdates },
+                { "PttHotkey", NormalizePttHotkey(s.PttHotkey) }
             };
             File.WriteAllText(SettingsPath, Json.Serialize(dict), Encoding.UTF8);
         }
@@ -329,6 +342,20 @@ namespace FreefallWindows
         {
             string w = (wakeWord ?? "").Trim();
             return string.IsNullOrEmpty(w) ? "updraft" : w;
+        }
+
+        public static string NormalizePttHotkey(string preset)
+        {
+            if (string.IsNullOrWhiteSpace(preset)) return "Ctrl+Space";
+            string compact = preset.Trim().Replace(" ", "");
+            for (int i = 0; i < SupportedPttHotkeys.Length; i++)
+            {
+                if (string.Equals(compact, SupportedPttHotkeys[i], StringComparison.OrdinalIgnoreCase))
+                {
+                    return SupportedPttHotkeys[i];
+                }
+            }
+            return "Ctrl+Space";
         }
 
         private static string ReadString(Dictionary<string, object> d, string key, string fallback)

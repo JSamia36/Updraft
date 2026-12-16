@@ -385,12 +385,16 @@ namespace FreefallWindows
         private bool _eraserEnabled = false;
         private string _userChalkColor = "yellow";
         private string _lessonTitle = "Updraft Board";
+        private string _sessionId = Guid.NewGuid().ToString("N");
+        private bool _autoSaveEnabled = true;
         private string _handFontFamily;
 
         // UI controls
         private readonly Panel _headerPanel;
         private readonly Label _badgeLabel;
         private readonly Label _titleLabel;
+        private readonly BoardPillButton _savedBtn;
+        private ContextMenuStrip _savedMenu;
         private readonly BoardPillButton _speedBtn;
         private readonly BoardPillButton _aiSeeBtn;
         private readonly BoardPillButton _themeBtn;
@@ -441,6 +445,9 @@ namespace FreefallWindows
         public bool IsDarkBoard { get { return _darkBoard; } }
         public double DrawSpeed { get { return _drawSpeed; } }
         public string SpeedButtonText { get { return _speedBtn != null ? (_speedBtn.Text ?? "") : ""; } }
+        public string SavedButtonText { get { return _savedBtn != null ? (_savedBtn.Text ?? "") : ""; } }
+        public string SessionId { get { return _sessionId; } }
+        public bool AutoSaveEnabled { get { return _autoSaveEnabled; } set { _autoSaveEnabled = value; } }
         public bool IsSpeaking { get { return _isSpeaking; } }
         public bool IsEraserEnabled { get { return _eraserEnabled; } }
         public int UserStrokeCount { get { return _userStrokes.Count; } }
@@ -499,7 +506,250 @@ namespace FreefallWindows
                 try { BeginInvoke(new Action(EndSession)); } catch { }
                 return;
             }
+            AutoSaveCurrentSession();
             _sessionActive = false;
+        }
+
+        public void AutoSaveCurrentSession()
+        {
+            if (!_autoSaveEnabled || !HasLessonContent()) return;
+            try
+            {
+                SavedBoardSession snap = ExportSession();
+                if (snap != null && snap.Steps != null && snap.Steps.Count > 0)
+                {
+                    BoardHistoryStore.SaveSession(snap);
+                }
+            }
+            catch { }
+        }
+
+        public SavedBoardSession ExportSession()
+        {
+            if (string.IsNullOrWhiteSpace(_sessionId))
+            {
+                _sessionId = Guid.NewGuid().ToString("N");
+            }
+            var exportedSteps = new List<SavedBoardStep>();
+            for (int i = 0; i < _steps.Count; i++)
+            {
+                BoardStep st = _steps[i];
+                if (st == null) continue;
+                var cmds = new List<SavedBoardCmd>();
+                if (st.Strokes != null)
+                {
+                    for (int k = 0; k < st.Strokes.Count; k++)
+                    {
+                        ChalkStroke stroke = st.Strokes[k];
+                        if (stroke != null && stroke.Cmd != null)
+                        {
+                            SavedBoardCmd sc = SavedBoardCmd.FromWhiteboardCommand(stroke.Cmd);
+                            if (sc != null) cmds.Add(sc);
+                        }
+                    }
+                }
+                if (cmds.Count == 0 && string.IsNullOrWhiteSpace(st.Narration) && string.IsNullOrWhiteSpace(st.StepBadgeLabel))
+                {
+                    continue;
+                }
+                exportedSteps.Add(new SavedBoardStep
+                {
+                    Narration = st.Narration ?? "",
+                    StartsFreshPage = st.StartsFreshPage,
+                    IsClarification = st.IsClarification,
+                    StepBadgeLabel = st.StepBadgeLabel ?? "",
+                    Commands = cmds
+                });
+            }
+            return new SavedBoardSession
+            {
+                Id = _sessionId,
+                Title = string.IsNullOrWhiteSpace(_lessonTitle) ? "Updraft Board" : _lessonTitle.Trim(),
+                SavedUtc = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
+                Steps = exportedSteps,
+                StepCount = exportedSteps.Count
+            };
+        }
+
+        public void LoadSavedSession(SavedBoardSession session)
+        {
+            if (session == null) return;
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action<SavedBoardSession>(LoadSavedSession), session); } catch { }
+                return;
+            }
+
+            _animTimer.Stop();
+            _awaitingClarification = false;
+            _clarificationInserted = false;
+            _clarificationInsertIndex = -1;
+            if (_clarifyBusy) SetClarifyBusy(false);
+
+            _sessionId = string.IsNullOrWhiteSpace(session.Id) ? Guid.NewGuid().ToString("N") : session.Id.Trim();
+            _lessonTitle = string.IsNullOrWhiteSpace(session.Title) ? "Updraft Board" : session.Title.Trim();
+            _titleLabel.Text = _lessonTitle;
+            Text = "Updraft Board \u2014 " + _lessonTitle;
+
+            _steps.Clear();
+            _userStrokes.Clear();
+            _userUndoStack.Clear();
+            _activeUserStroke = null;
+            _showAllMode = false;
+            _strokeSeedCounter = 1;
+
+            int mainStepCount = 0;
+            if (session.Steps != null)
+            {
+                for (int i = 0; i < session.Steps.Count; i++)
+                {
+                    SavedBoardStep savedStep = session.Steps[i];
+                    if (savedStep == null) continue;
+                    if (!savedStep.IsClarification) mainStepCount++;
+
+                    var step = new BoardStep
+                    {
+                        Narration = savedStep.Narration ?? "",
+                        StartsFreshPage = savedStep.StartsFreshPage,
+                        IsClarification = savedStep.IsClarification,
+                        StepBadgeLabel = savedStep.StepBadgeLabel ?? "",
+                        ParentLessonStepNumber = Math.Max(1, mainStepCount)
+                    };
+
+                    if (savedStep.Commands != null)
+                    {
+                        for (int k = 0; k < savedStep.Commands.Count; k++)
+                        {
+                            SavedBoardCmd sc = savedStep.Commands[k];
+                            if (sc == null) continue;
+                            WhiteboardCommand cmd = sc.ToWhiteboardCommand();
+                            ChalkStroke stroke = BuildStroke(cmd, _strokeSeedCounter++, 0.0);
+                            if (_drawSpeed > 0.01 && Math.Abs(_drawSpeed - 1.0) > 0.001)
+                            {
+                                stroke.DurationSec = Math.Max(0.15, stroke.DurationSec / _drawSpeed);
+                            }
+                            step.Strokes.Add(stroke);
+                        }
+                    }
+
+                    _steps.Add(step);
+                }
+            }
+
+            if (_steps.Count == 0)
+            {
+                _steps.Add(new BoardStep());
+            }
+
+            _currentStepIndex = 0;
+            _sessionActive = true;
+            AnimateStep(0);
+            UpdateStepControls();
+            ClampToWorkingArea();
+            if (!Visible)
+            {
+                Show();
+            }
+            BringToFront();
+            _canvasPanel.Invalidate();
+        }
+
+        public static string FormatSavedBoardLabel(SavedBoardSession session)
+        {
+            if (session == null) return "Saved Board Lesson";
+            string title = string.IsNullOrWhiteSpace(session.Title) ? "Updraft Board" : session.Title.Trim();
+            if (title.Length > 40) title = title.Substring(0, 39).TrimEnd() + "\u2026";
+            int stepCnt = (session.Steps != null && session.Steps.Count > 0) ? session.Steps.Count : Math.Max(1, session.StepCount);
+            string when = "";
+            DateTime utc;
+            if (!string.IsNullOrWhiteSpace(session.SavedUtc) &&
+                DateTime.TryParse(session.SavedUtc, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out utc))
+            {
+                DateTime local = utc.ToLocalTime();
+                if (local.Date == DateTime.Today) when = "Today " + local.ToString("HH:mm", CultureInfo.InvariantCulture);
+                else if (local.Date == DateTime.Today.AddDays(-1)) when = "Yesterday " + local.ToString("HH:mm", CultureInfo.InvariantCulture);
+                else when = local.ToString("MMM d HH:mm", CultureInfo.InvariantCulture);
+            }
+            string stepsText = stepCnt.ToString(CultureInfo.InvariantCulture) + (stepCnt == 1 ? " step" : " steps");
+            return string.IsNullOrEmpty(when)
+                ? string.Format(CultureInfo.InvariantCulture, "{0} ({1})", title, stepsText)
+                : string.Format(CultureInfo.InvariantCulture, "{0} ({1} \u00B7 {2})", title, stepsText, when);
+        }
+
+        private void OpenSavedSessionsMenu()
+        {
+            if (_savedMenu != null)
+            {
+                try { _savedMenu.Dispose(); } catch { }
+                _savedMenu = null;
+            }
+
+            _savedMenu = new ContextMenuStrip
+            {
+                Renderer = new DarkMenuRenderer(),
+                BackColor = FreefallTheme.SurfaceElevated,
+                ForeColor = FreefallTheme.Ink,
+                ShowImageMargin = false,
+                ShowCheckMargin = false,
+                Font = new Font("Segoe UI", 8.4f)
+            };
+
+            List<SavedBoardSession> sessions = BoardHistoryStore.Load();
+            if (sessions == null || sessions.Count == 0)
+            {
+                var emptyItem = new ToolStripMenuItem("No saved board lessons yet")
+                {
+                    Enabled = false,
+                    BackColor = FreefallTheme.SurfaceElevated,
+                    ForeColor = FreefallTheme.Ink3
+                };
+                _savedMenu.Items.Add(emptyItem);
+            }
+            else
+            {
+                int limit = Math.Min(15, sessions.Count);
+                for (int i = 0; i < limit; i++)
+                {
+                    SavedBoardSession sess = sessions[i];
+                    if (sess == null) continue;
+                    string label = FormatSavedBoardLabel(sess).Replace("&", "&&");
+                    var item = new ToolStripMenuItem(label)
+                    {
+                        BackColor = FreefallTheme.SurfaceElevated,
+                        ForeColor = FreefallTheme.Ink
+                    };
+                    item.Click += delegate
+                    {
+                        LoadSavedSession(sess);
+                        EmitStepActivated();
+                    };
+                    _savedMenu.Items.Add(item);
+                }
+            }
+
+            _savedMenu.Show(_savedBtn, new Point(0, _savedBtn.Height + 3));
+        }
+
+        internal bool VerifyHeaderLayout(out string detail)
+        {
+            LayoutSubControls();
+            if (_savedBtn == null || _speedBtn == null || _titleLabel == null)
+            {
+                detail = "Board header Saved or Speed pill missing";
+                return false;
+            }
+            if (_savedBtn.Text != "Saved")
+            {
+                detail = "Saved pill text mismatch: '" + _savedBtn.Text + "'";
+                return false;
+            }
+            if (_savedBtn.Right >= _speedBtn.Left || _titleLabel.Right > _savedBtn.Left)
+            {
+                detail = "Board header overlap: title=" + _titleLabel.Bounds + ", saved=" + _savedBtn.Bounds + ", speed=" + _speedBtn.Bounds;
+                return false;
+            }
+            detail = "Board header OK (Saved=" + _savedBtn.Bounds + ", Speed=" + _speedBtn.Bounds + ")";
+            return true;
         }
 
         public WhiteboardForm()
@@ -599,6 +849,10 @@ namespace FreefallWindows
             };
             _titleLabel.MouseDown += DragHeaderMouseDown;
 
+            _savedBtn = MakeToolbarPill("Saved", 52, 24);
+            _savedBtn.Click += delegate { OpenSavedSessionsMenu(); };
+            _toolTip.SetToolTip(_savedBtn, "Load a saved Updraft Board lesson");
+
             _speedBtn = MakeToolbarPill("1\u00D7", 48, 24);
             _speedBtn.Click += delegate { CycleDrawSpeed(); };
             _toolTip.SetToolTip(_speedBtn, "Chalk drawing speed (Slow 0.7\u00D7 \u2192 1\u00D7 \u2192 Fast 1.45\u00D7)");
@@ -621,6 +875,7 @@ namespace FreefallWindows
 
             _headerPanel.Controls.Add(_badgeLabel);
             _headerPanel.Controls.Add(_titleLabel);
+            _headerPanel.Controls.Add(_savedBtn);
             _headerPanel.Controls.Add(_speedBtn);
             _headerPanel.Controls.Add(_aiSeeBtn);
             _headerPanel.Controls.Add(_themeBtn);
@@ -811,6 +1066,7 @@ namespace FreefallWindows
                 }
                 else if (HasLessonContent())
                 {
+                    AutoSaveCurrentSession();
                     var ev = LessonDismissed;
                     if (ev != null)
                     {
@@ -1561,6 +1817,8 @@ namespace FreefallWindows
             string verb = cmd.Verb.Trim().ToLowerInvariant();
             if (verb == "wb_open")
             {
+                AutoSaveCurrentSession();
+                _sessionId = Guid.NewGuid().ToString("N");
                 _awaitingClarification = false;
                 _clarificationInserted = false;
                 _clarificationInsertIndex = -1;
@@ -3168,6 +3426,8 @@ namespace FreefallWindows
             _titleLabel.BackColor = chrome;
             _titleLabel.ForeColor = ink;
 
+            StylePill(_savedBtn, pillFill, ink, border);
+
             Color speedTint = Math.Abs(_drawSpeed - 1.0) > 0.05 ? Color.FromArgb(_darkBoard ? 36 : 24, cyan) : pillFill;
             Color speedTxt = Math.Abs(_drawSpeed - 1.0) > 0.05 ? cyan : ink;
             Color speedBorder = Math.Abs(_drawSpeed - 1.0) > 0.05 ? cyan : border;
@@ -3375,9 +3635,11 @@ namespace FreefallWindows
             _aiSeeBtn.Location = new Point(rightX - _aiSeeBtn.Width, 7);
             rightX = _aiSeeBtn.Left - 6;
             _speedBtn.Location = new Point(rightX - _speedBtn.Width, 7);
+            rightX = _speedBtn.Left - 6;
+            _savedBtn.Location = new Point(rightX - _savedBtn.Width, 7);
             int titleLeft = Math.Max(116, _badgeLabel.Right + 10);
             _titleLabel.Location = new Point(titleLeft, 9);
-            _titleLabel.Size = new Size(Math.Max(80, _speedBtn.Left - titleLeft - 10), 20);
+            _titleLabel.Size = new Size(Math.Max(80, _savedBtn.Left - titleLeft - 10), 20);
 
             int clarifyH = _clarifyBarVisible ? ClarifyBarHeight : 0;
             int canvasTop = HeaderHeight + 1;
@@ -3704,6 +3966,7 @@ namespace FreefallWindows
             }
             else
             {
+                AutoSaveCurrentSession();
                 _animTimer.Stop();
                 _micPulseTimer.Stop();
                 _speakPulseTimer.Stop();
@@ -3762,6 +4025,7 @@ namespace FreefallWindows
                 try { _micPulseTimer.Stop(); _micPulseTimer.Dispose(); } catch { }
                 try { _speakPulseTimer.Stop(); _speakPulseTimer.Dispose(); } catch { }
                 try { _toolTip.Dispose(); } catch { }
+                try { if (_savedMenu != null) { _savedMenu.Dispose(); _savedMenu = null; } } catch { }
             }
             base.Dispose(disposing);
         }

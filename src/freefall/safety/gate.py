@@ -84,16 +84,28 @@ SAFE_COMBOS = [
     {"control", "shift", "tab"},
 ]
 WINDOWS_SAFE_COMBOS = [
-    {"control", key} for key in ("l", "t", "f", "c", "v", "a", "z", "r", "tab", "=", "+", "-", "`", "/")
+    {"control", key} for key in ("l", "t", "f", "c", "v", "a", "z", "r", "tab", "=", "+", "-", "`", "/", "b", "d", "s", "home")
 ] + [
     {"shift", "tab"}, {"option", "tab"}, {"control", "shift", "tab"}, {"control", "shift", "t"},
     {"control", "shift", "v"}, {"control", "shift", "c"}, {"control", "shift", "i"},
     {"control", "shift", "j"}, {"control", "shift", "r"}, {"control", "shift", "p"},
+    {"control", "shift", "z"}, {"control", "shift", "["}, {"control", "shift", "]"},
     {"shift", "option", "f"}, {"f12"},
     # Safe Windows window-management, virtual desktop, clipboard history, and snipping combos:
     {"cmd", "left"}, {"cmd", "right"}, {"cmd", "up"}, {"cmd", "down"},
     {"cmd", "d"}, {"cmd", "tab"}, {"cmd", "v"}, {"cmd", "shift", "s"},
     {"control", "cmd", "right"}, {"control", "cmd", "left"},
+    # Safe DaVinci Resolve editing, timeline, page-switch, and color-grading combos
+    # (note: "delete" here is canonical Backspace 0x08; Shift+Del permanent file delete is
+    #  "shift"+"forwarddelete" and remains enforced in WINDOWS_CONFIRM_COMBOS above):
+    {"j"}, {"k"}, {"l"}, {"i"}, {"o"}, {"a"}, {"b"}, {"t"}, {"w"}, {"n"}, {"d"}, {"m"}, {"delete"},
+    {"shift", "left"}, {"shift", "right"}, {"shift", "delete"}, {"shift", "z"},
+    {"shift", "t"}, {"shift", "r"}, {"shift", "d"},
+    {"shift", "2"}, {"shift", "3"}, {"shift", "4"}, {"shift", "5"}, {"shift", "6"}, {"shift", "7"}, {"shift", "8"},
+    {"option", "x"}, {"option", "s"}, {"option", "p"}, {"option", "a"},
+    {"control", "option", "l"}, {"control", "option", "g"}, {"control", "option", "w"},
+    # Safe media keys:
+    {"mute"}, {"volumeup"}, {"volumedown"},
 ]
 CHECK_VERBS = {"click", "double", "drag", "type", "press", "el_press", "el_type", "open"}
 # Element commands are gated like the pixel commands they replace: `press #N`

@@ -484,6 +484,10 @@ namespace FreefallWindows
         private FreefallButton _testVoiceBtn;
         private Label _voiceEngineNoteLabel;
         private Label _voicePackBadgeLabel;
+        private FreefallButton _kokoroInstallBtn;
+        private Label _kokoroStatusLabel;
+        private bool _kokoroInstalled;
+        private bool _kokoroInstalling;
         private FreefallToggleSwitch _soundCuesToggle;
         private VoiceEngine _testVoiceEngine;
         private ElevenLabsTts _testElevenLabs;
@@ -499,6 +503,10 @@ namespace FreefallWindows
         private string _selectedTolerance;
         private Label _tolNoteLabel;
         private FreefallToggleSwitch _driveToggle;
+
+        // Tab 4: Shortcuts
+        private RoundedPanel _shortcutsCard;
+        private DarkComboBox _pttHotkeyCombo;
 
         // Tab 5: Privacy
         private Label _privacySummaryLabel;
@@ -714,7 +722,11 @@ namespace FreefallWindows
             SelectTab(Math.Max(0, Math.Min(_tabPages.Count - 1, initialTab)));
             Shown += delegate
             {
-                if (_brainHost != null) RunLink("status");
+                if (_brainHost != null)
+                {
+                    RunLink("status");
+                    RefreshKokoroStatusAsync();
+                }
             };
         }
 
@@ -1947,6 +1959,37 @@ namespace FreefallWindows
                 oy += 22;
             }
 
+            _kokoroInstallBtn = new FreefallButton
+            {
+                Text = "Install Offline Neural Voice (~88 MB)",
+                Location = new Point(14, oy),
+                Size = new Size(252, 26),
+                CornerRadius = 7,
+                FillColor = FreefallTheme.SurfaceElevated,
+                TextColor = FreefallTheme.Ink,
+                BorderColor = FreefallTheme.Hairline,
+                BorderWidth = 1f,
+                Font = new Font("Segoe UI Semibold", 7.8f)
+            };
+            _kokoroInstallBtn.Click += delegate { InstallKokoroFromSettingsAsync(); };
+            _toolTip.SetToolTip(_kokoroInstallBtn, "Download local Kokoro ONNX neural voice (~88 MB) for 100% offline human-quality speech");
+            outCard.Controls.Add(_kokoroInstallBtn);
+
+            _kokoroStatusLabel = new Label
+            {
+                Text = "Optional 100% offline neural TTS",
+                ForeColor = FreefallTheme.Ink3,
+                BackColor = FreefallTheme.SurfaceSunken,
+                Font = new Font("Segoe UI", 7.6f),
+                AutoSize = false,
+                AutoEllipsis = true,
+                UseMnemonic = false,
+                Location = new Point(272, oy + 5),
+                Size = new Size(Math.Max(80, outRightEdge - 272), 16)
+            };
+            outCard.Controls.Add(_kokoroStatusLabel);
+            oy += 34;
+
             outCard.Controls.Add(new Panel
             {
                 Location = new Point(14, oy),
@@ -2250,14 +2293,165 @@ namespace FreefallWindows
                 detail = "Built-in voice pack badge missing in Voice Output card";
                 return false;
             }
+            if (_kokoroInstallBtn == null || _kokoroStatusLabel == null ||
+                _kokoroInstallBtn.Right >= _kokoroStatusLabel.Left ||
+                _kokoroStatusLabel.Right > _voiceOutCard.Width)
+            {
+                detail = "Offline Kokoro Neural Voice installer controls missing or overflowing card width";
+                return false;
+            }
+            if (_tabPages.Count > 2 && _tabPages[2].HorizontalScroll.Visible)
+            {
+                detail = "Voice tab unexpectedly shows a horizontal scrollbar";
+                return false;
+            }
             string elDetail;
             if (!ElevenLabsTts.SelfTest(out elDetail))
             {
                 detail = "ElevenLabsTts self-test failed: " + elDetail;
                 return false;
             }
-            detail = "Voice tab OK (6 STT presets, ElevenLabs TTS, Test Mic & Voice, Follow-up toggle)";
+            detail = "Voice tab OK (6 STT presets, Offline Kokoro installer, ElevenLabs TTS, Test Mic & Voice, Follow-up toggle)";
             return true;
+        }
+
+        private async void RefreshKokoroStatusAsync()
+        {
+            if (_kokoroInstallBtn == null || _kokoroInstalling || IsDisposed) return;
+            try
+            {
+                KokoroStatusResult res;
+                if (_brainHost != null)
+                {
+                    res = await _brainHost.CheckKokoroStatusAsync();
+                }
+                else
+                {
+                    using (var tempHost = new BrainHost())
+                    {
+                        res = await tempHost.CheckKokoroStatusAsync();
+                    }
+                }
+                if (IsDisposed || _kokoroInstalling) return;
+                ApplyKokoroStatusUi(res != null && res.Installed, res != null ? res.Error : null);
+            }
+            catch { }
+        }
+
+        private void ApplyKokoroStatusUi(bool installed, string note)
+        {
+            _kokoroInstalled = installed;
+            if (_kokoroInstallBtn == null || _kokoroInstallBtn.IsDisposed) return;
+            if (installed)
+            {
+                _kokoroInstallBtn.Text = "\u2713 Offline Kokoro Neural Ready";
+                _kokoroInstallBtn.FillColor = FreefallTheme.LandedSoft;
+                _kokoroInstallBtn.TextColor = FreefallTheme.Landed;
+                _kokoroInstallBtn.BorderColor = Color.FromArgb(FreefallTheme.IsLight ? 140 : 120, FreefallTheme.Landed);
+                _kokoroInstallBtn.Enabled = true;
+                if (_kokoroStatusLabel != null)
+                {
+                    _kokoroStatusLabel.ForeColor = FreefallTheme.Landed;
+                    _kokoroStatusLabel.Text = "100% offline neural voice ready";
+                }
+            }
+            else
+            {
+                _kokoroInstallBtn.Text = "Install Offline Neural Voice (~88 MB)";
+                _kokoroInstallBtn.FillColor = FreefallTheme.SurfaceElevated;
+                _kokoroInstallBtn.TextColor = FreefallTheme.Ink;
+                _kokoroInstallBtn.BorderColor = FreefallTheme.Hairline;
+                _kokoroInstallBtn.Enabled = true;
+                if (_kokoroStatusLabel != null)
+                {
+                    _kokoroStatusLabel.ForeColor = string.IsNullOrWhiteSpace(note) ? FreefallTheme.Ink3 : FreefallTheme.Hold;
+                    _kokoroStatusLabel.Text = string.IsNullOrWhiteSpace(note) ? "Optional 100% offline neural TTS" : note;
+                }
+            }
+        }
+
+        private async void InstallKokoroFromSettingsAsync()
+        {
+            if (_kokoroInstalling || _kokoroInstallBtn == null || IsDisposed) return;
+            if (_kokoroInstalled)
+            {
+                if (_kokoroStatusLabel != null)
+                {
+                    _kokoroStatusLabel.ForeColor = FreefallTheme.Landed;
+                    _kokoroStatusLabel.Text = "Offline Kokoro Neural is already installed";
+                }
+                return;
+            }
+
+            _kokoroInstalling = true;
+            _kokoroInstallBtn.Enabled = false;
+            _kokoroInstallBtn.Text = "Installing Offline Voice...";
+            if (_kokoroStatusLabel != null)
+            {
+                _kokoroStatusLabel.ForeColor = FreefallTheme.Hold;
+                _kokoroStatusLabel.Text = "Downloading Kokoro (~88 MB)...";
+            }
+
+            Action<string> progressCb = delegate(string line)
+            {
+                if (string.IsNullOrWhiteSpace(line) || IsDisposed) return;
+                string clean = line.Trim();
+                if (clean.Length > 48) clean = clean.Substring(0, 47) + "\u2026";
+                try
+                {
+                    BeginInvoke(new Action(delegate
+                    {
+                        if (!IsDisposed && _kokoroStatusLabel != null)
+                        {
+                            _kokoroStatusLabel.ForeColor = FreefallTheme.Hold;
+                            _kokoroStatusLabel.Text = clean;
+                            _toolTip.SetToolTip(_kokoroStatusLabel, line.Trim());
+                        }
+                    }));
+                }
+                catch { }
+            };
+
+            KokoroInstallResult res = null;
+            try
+            {
+                if (_brainHost != null)
+                {
+                    res = await _brainHost.InstallKokoroAsync(progressCb);
+                }
+                else
+                {
+                    using (var tempHost = new BrainHost())
+                    {
+                        res = await tempHost.InstallKokoroAsync(progressCb);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                res = new KokoroInstallResult { Ok = false, Installed = false, Error = ex.Message };
+            }
+            finally
+            {
+                _kokoroInstalling = false;
+            }
+
+            if (IsDisposed) return;
+            if (res != null && res.Ok && res.Installed)
+            {
+                ApplyKokoroStatusUi(true, null);
+                _toolTip.SetToolTip(_kokoroStatusLabel, string.IsNullOrWhiteSpace(res.Summary) ? "Offline Kokoro Neural Ready" : res.Summary);
+            }
+            else
+            {
+                string err = (res != null && !string.IsNullOrWhiteSpace(res.Error)) ? res.Error.Trim() : "Install failed — click to retry";
+                ApplyKokoroStatusUi(false, err);
+                if (_kokoroStatusLabel != null)
+                {
+                    _kokoroStatusLabel.ForeColor = FreefallTheme.Cutaway;
+                    _toolTip.SetToolTip(_kokoroStatusLabel, err);
+                }
+            }
         }
 
         private async void RunMicTestAsync()
@@ -3303,7 +3497,9 @@ namespace FreefallWindows
 
             string[][] rows = new[]
             {
-                new[] { "Push to talk (anywhere)", "Ctrl + Space" },
+                new[] { "Push to talk (anywhere)", "__PTT_COMBO__" },
+                new[] { "Snip Region to Ask (1:1 crisp)", "Ctrl + Shift + S" },
+                new[] { "Open / toggle Updraft Board", "Ctrl + Shift + B" },
                 new[] { "Toggle Hands-Free Voice (anywhere)", "Ctrl + Shift + M" },
                 new[] { "Quick Workflow Actions (in popover)", "Ctrl + K" },
                 new[] { "Show / hide Updraft window", "Ctrl + Shift + Space" },
@@ -3314,10 +3510,12 @@ namespace FreefallWindows
                 new[] { "Approve / Cancel risky confirmation", "Enter / Esc" }
             };
 
-            var card = new RoundedPanel { Location = new Point(0, y), Size = new Size(sz.Width - 6, rows.Length * 40 + 18), CornerRadius = 10 };
+            const int rowStep = 36;
+            var card = new RoundedPanel { Location = new Point(0, y), Size = new Size(sz.Width - 6, rows.Length * rowStep + 18), CornerRadius = 10 };
+            _shortcutsCard = card;
             p.Controls.Add(card);
 
-            int ry = 14;
+            int ry = 12;
             for (int i = 0; i < rows.Length; i++)
             {
                 card.Controls.Add(new Label
@@ -3325,28 +3523,74 @@ namespace FreefallWindows
                     Text = rows[i][0],
                     ForeColor = FreefallTheme.Ink,
                     BackColor = FreefallTheme.SurfaceSunken,
-                    Font = new Font("Segoe UI", 9.0f),
+                    Font = new Font("Segoe UI", 8.8f),
                     AutoSize = true,
                     UseMnemonic = false,
-                    Location = new Point(16, ry + 2)
+                    Location = new Point(16, ry + 3)
                 });
 
-                var cap = new KeycapBadge(rows[i][1]);
-                cap.Location = new Point(card.Width - cap.Width - 18, ry);
-                card.Controls.Add(cap);
+                if (rows[i][1] == "__PTT_COMBO__")
+                {
+                    _pttHotkeyCombo = new DarkComboBox
+                    {
+                        Location = new Point(card.Width - 182, ry - 1),
+                        Size = new Size(166, 25)
+                    };
+                    string curPtt = SecureConfig.NormalizePttHotkey(_settings.PttHotkey);
+                    int selIdx = 0;
+                    for (int h = 0; h < SecureConfig.SupportedPttHotkeys.Length; h++)
+                    {
+                        string preset = SecureConfig.SupportedPttHotkeys[h];
+                        _pttHotkeyCombo.AddItem(preset);
+                        if (string.Equals(preset, curPtt, StringComparison.OrdinalIgnoreCase))
+                        {
+                            selIdx = h;
+                        }
+                    }
+                    _pttHotkeyCombo.SetSelectedIndexSilent(selIdx);
+                    _toolTip.SetToolTip(_pttHotkeyCombo, "Choose your global Push-to-Talk hotkey (applies immediately on Save)");
+                    card.Controls.Add(_pttHotkeyCombo);
+                }
+                else
+                {
+                    var cap = new KeycapBadge(rows[i][1]);
+                    cap.Location = new Point(card.Width - cap.Width - 18, ry + 1);
+                    card.Controls.Add(cap);
+                }
 
                 if (i < rows.Length - 1)
                 {
                     card.Controls.Add(new Panel
                     {
-                        Location = new Point(14, ry + 32),
+                        Location = new Point(14, ry + 29),
                         Size = new Size(card.Width - 28, 1),
                         BackColor = FreefallTheme.Hairline
                     });
                 }
-                ry += 40;
+                ry += rowStep;
             }
             return p;
+        }
+
+        internal bool VerifyShortcutsTab(out string detail)
+        {
+            if (_shortcutsCard == null || _pttHotkeyCombo == null)
+            {
+                detail = "Shortcuts tab or Push-to-Talk hotkey dropdown missing";
+                return false;
+            }
+            if (_pttHotkeyCombo.Items.Count != SecureConfig.SupportedPttHotkeys.Length)
+            {
+                detail = "Push-to-Talk dropdown item count mismatch (" + _pttHotkeyCombo.Items.Count + ")";
+                return false;
+            }
+            if (_pttHotkeyCombo.Right > _shortcutsCard.Width || _shortcutsCard.Bottom > _tabPages[4].Height)
+            {
+                detail = "Shortcuts tab controls overflow card or tab bounds";
+                return false;
+            }
+            detail = "Shortcuts tab OK (" + _pttHotkeyCombo.Items.Count + " PTT presets, selected=" + (_pttHotkeyCombo.SelectedItem ?? "") + ")";
+            return true;
         }
 
         // --- Tab 5: Privacy ---
@@ -3802,10 +4046,10 @@ namespace FreefallWindows
                 Ok = true,
                 UpdateAvailable = true,
                 CurrentVersion = AppUpdater.CurrentVersion,
-                LatestVersion = "0.5.0",
-                ReleaseTitle = "v0.5.0",
+                LatestVersion = "0.6.0",
+                ReleaseTitle = "v0.6.0",
                 ReleaseNotes = "1-click GitHub auto-updater",
-                DownloadUrl = "https://github.com/JSamia36/Updraft/releases/download/v0.5.0/Updraft-Windows-Setup.zip",
+                DownloadUrl = "https://github.com/JSamia36/Updraft/releases/download/v0.6.0/Updraft-Windows-Setup.zip",
                 AssetName = "Updraft-Windows-Setup.zip",
                 AssetSizeBytes = 1500000
             };
@@ -3981,6 +4225,10 @@ namespace FreefallWindows
             _settings.CountdownSec = Math.Max(1, Math.Min(10, _countdownCombo.SelectedIndex + 1));
             _settings.PointerTolerance = _selectedTolerance;
             _settings.DriveConsent = _driveToggle.Checked;
+            if (_pttHotkeyCombo != null && !string.IsNullOrWhiteSpace(_pttHotkeyCombo.SelectedItem))
+            {
+                _settings.PttHotkey = SecureConfig.NormalizePttHotkey(_pttHotkeyCombo.SelectedItem);
+            }
             if (_autoCheckUpdatesToggle != null) _settings.AutoCheckUpdates = _autoCheckUpdatesToggle.Checked;
 
             SecureConfig.SaveSettings(_settings);
@@ -4424,6 +4672,8 @@ namespace FreefallWindows
         private readonly List<HistoryEntry> _entries;
         private readonly Icon _windowIcon;
         private readonly DarkTextField _searchBox;
+        private readonly FreefallButton _savedBoardsBtn;
+        private ContextMenuStrip _savedBoardsMenu;
         private readonly HistorySidebarList _listControl;
         private readonly Label _titleLabel;
         private readonly Label _metaLabel;
@@ -4440,6 +4690,7 @@ namespace FreefallWindows
 
         public event Action<string> ReplayRequested;
         public event Action HistoryCleared;
+        public event Action<SavedBoardSession> OpenBoardSessionRequested;
 
         public HistoryDialog(IList<HistoryEntry> entries, string initialEntryId = null, bool visibleToCapture = true)
         {
@@ -4483,14 +4734,40 @@ namespace FreefallWindows
             _searchBox.SetFieldFillColor(FreefallTheme.Surface);
             _searchBox.TextChanged += delegate { ApplyFilter(); };
 
+            int savedBoardCount = 0;
+            try
+            {
+                var boards = BoardHistoryStore.Load();
+                savedBoardCount = boards != null ? boards.Count : 0;
+            }
+            catch { }
+
+            _savedBoardsBtn = new FreefallButton
+            {
+                Text = savedBoardCount > 0
+                    ? ("Saved Boards (" + savedBoardCount.ToString(CultureInfo.InvariantCulture) + ") \u25BE")
+                    : "Saved Boards \u25BE",
+                Location = new Point(10, 46),
+                Size = new Size(228, 26),
+                CornerRadius = 8,
+                FillColor = savedBoardCount > 0 ? FreefallTheme.SkySoft : FreefallTheme.SurfaceElevated,
+                TextColor = savedBoardCount > 0 ? (FreefallTheme.IsLight ? FreefallTheme.SkyDark : FreefallTheme.Sky) : FreefallTheme.Ink2,
+                BorderColor = savedBoardCount > 0 ? Color.FromArgb(120, FreefallTheme.Sky) : FreefallTheme.Hairline,
+                BorderWidth = 1f,
+                Font = new Font("Segoe UI Semibold", 8.0f)
+            };
+            _savedBoardsBtn.Click += delegate { OpenSavedBoardsMenu(); };
+            _toolTip.SetToolTip(_savedBoardsBtn, "Browse and reopen saved Updraft Board visual lessons");
+
             _listControl = new HistorySidebarList
             {
-                Location = new Point(10, 48),
-                Size = new Size(228, bodyH - 58)
+                Location = new Point(10, 78),
+                Size = new Size(228, bodyH - 88)
             };
             _listControl.EntrySelected += entry => SelectEntry(entry);
 
             sidebar.Controls.Add(_searchBox);
+            sidebar.Controls.Add(_savedBoardsBtn);
             sidebar.Controls.Add(_listControl);
 
             var divider = new Panel
@@ -4882,8 +5159,64 @@ namespace FreefallWindows
             }
         }
 
+        private void OpenSavedBoardsMenu()
+        {
+            if (_savedBoardsMenu != null)
+            {
+                try { _savedBoardsMenu.Dispose(); } catch { }
+                _savedBoardsMenu = null;
+            }
+            _savedBoardsMenu = new ContextMenuStrip
+            {
+                Renderer = new DarkMenuRenderer(),
+                BackColor = FreefallTheme.SurfaceElevated,
+                ForeColor = FreefallTheme.Ink,
+                ShowImageMargin = false,
+                ShowCheckMargin = false,
+                Font = new Font("Segoe UI", 8.3f)
+            };
+            List<SavedBoardSession> sessions = BoardHistoryStore.Load();
+            if (sessions == null || sessions.Count == 0)
+            {
+                _savedBoardsMenu.Items.Add(new ToolStripMenuItem("No saved board lessons yet")
+                {
+                    Enabled = false,
+                    BackColor = FreefallTheme.SurfaceElevated,
+                    ForeColor = FreefallTheme.Ink3
+                });
+            }
+            else
+            {
+                int limit = Math.Min(15, sessions.Count);
+                for (int i = 0; i < limit; i++)
+                {
+                    SavedBoardSession sess = sessions[i];
+                    if (sess == null) continue;
+                    string lbl = WhiteboardForm.FormatSavedBoardLabel(sess).Replace("&", "&&");
+                    var mi = new ToolStripMenuItem(lbl)
+                    {
+                        BackColor = FreefallTheme.SurfaceElevated,
+                        ForeColor = FreefallTheme.Ink
+                    };
+                    mi.Click += delegate
+                    {
+                        var ev = OpenBoardSessionRequested;
+                        if (ev != null) ev(sess);
+                        Close();
+                    };
+                    _savedBoardsMenu.Items.Add(mi);
+                }
+            }
+            _savedBoardsMenu.Show(_savedBoardsBtn, new Point(0, _savedBoardsBtn.Height + 3));
+        }
+
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
+            if (_savedBoardsMenu != null)
+            {
+                try { _savedBoardsMenu.Dispose(); } catch { }
+                _savedBoardsMenu = null;
+            }
             _toolTip.Dispose();
             if (_windowIcon != null) _windowIcon.Dispose();
             base.OnFormClosing(e);
@@ -6528,6 +6861,71 @@ namespace FreefallWindows
             // DaVinci Resolve workflows
             list.Add(new PaletteCommandItem
             {
+                Id = "davinci.silence",
+                Title = "Cut out silence / dead air",
+                Subtitle = "Detect and trim silent pauses across the active DaVinci timeline",
+                Category = "DaVinci",
+                Prompt = "In DaVinci Resolve, detect and cut out silence and dead air from the active timeline clips cleanly",
+                TargetMode = "drive",
+                Keywords = "resolve davinci silence dead air trim jump cut audio timeline edit video",
+                Priority = resolvePri + 10
+            });
+            list.Add(new PaletteCommandItem
+            {
+                Id = "davinci.captions",
+                Title = "Add auto captions / subtitles",
+                Subtitle = "Generate synchronized subtitles from audio on the DaVinci timeline",
+                Category = "DaVinci",
+                Prompt = "In DaVinci Resolve, open the timeline audio transcription and create auto captions / subtitles on a subtitle track",
+                TargetMode = "drive",
+                Keywords = "resolve davinci captions subtitles transcribe text video",
+                Priority = resolvePri + 9
+            });
+            list.Add(new PaletteCommandItem
+            {
+                Id = "davinci.cinematic",
+                Title = "Cinematic color grade (Color page + serial node)",
+                Subtitle = "Switch to Color page, add a serial node, and apply a clean filmic contrast & color grade",
+                Category = "DaVinci",
+                Prompt = "Switch to the Color page in DaVinci Resolve (Shift+6), add a serial node (Alt+S), and apply a balanced cinematic color grade with clean contrast and warm highlights",
+                TargetMode = "drive",
+                Keywords = "resolve davinci color grade cinematic node lut contrast colorpage",
+                Priority = resolvePri + 8
+            });
+            list.Add(new PaletteCommandItem
+            {
+                Id = "davinci.audio",
+                Title = "Clean up audio & voice isolation",
+                Subtitle = "Switch to Fairlight / Inspector and enable Voice Isolation & loudness normalization",
+                Category = "DaVinci",
+                Prompt = "In DaVinci Resolve, clean up the dialogue audio track by enabling Voice Isolation and normalizing voice loudness",
+                TargetMode = "drive",
+                Keywords = "resolve davinci audio voice isolation fairlight denoise clean sound",
+                Priority = resolvePri + 7
+            });
+            list.Add(new PaletteCommandItem
+            {
+                Id = "davinci.youtube",
+                Title = "Export for YouTube 1080p/4K (Deliver page)",
+                Subtitle = "Switch to Deliver page and configure a YouTube 1080p/4K H.264/H.265 render preset",
+                Category = "DaVinci",
+                Prompt = "Switch to the Deliver page in DaVinci Resolve (Shift+8), select the YouTube 1080p or 4K preset, and prepare it for rendering",
+                TargetMode = "drive",
+                Keywords = "resolve davinci export youtube 1080p 4k deliver render mp4",
+                Priority = resolvePri + 6
+            });
+            list.Add(new PaletteCommandItem
+            {
+                Id = "davinci.watchrender",
+                Title = "Watch & Notify when DaVinci render finishes",
+                Subtitle = "Select the DaVinci render progress bar and get a spoken alert when it finishes",
+                Category = "DaVinci",
+                ActionKey = "tool:watch:DaVinci render",
+                Keywords = "resolve davinci watch notify render finish progress alert done",
+                Priority = resolvePri + 5
+            });
+            list.Add(new PaletteCommandItem
+            {
                 Id = "davinci.splitripple",
                 Title = "Split clip and ripple delete",
                 Subtitle = "Cut at playhead and ripple delete the unwanted segment",
@@ -6535,18 +6933,7 @@ namespace FreefallWindows
                 Prompt = "Split the clip at the playhead in DaVinci Resolve and ripple delete the selected segment",
                 TargetMode = "drive",
                 Keywords = "resolve blade cut ripple delete timeline edit video",
-                Priority = resolvePri + 6
-            });
-            list.Add(new PaletteCommandItem
-            {
-                Id = "davinci.colorpage",
-                Title = "Switch to Color page",
-                Subtitle = "Jump to DaVinci Resolve Color page (Shift+6)",
-                Category = "DaVinci",
-                Prompt = "Switch to the Color page in DaVinci Resolve",
-                TargetMode = "drive",
-                Keywords = "resolve color page grade timeline video",
-                Priority = resolvePri + 5
+                Priority = resolvePri + 4
             });
             list.Add(new PaletteCommandItem
             {
@@ -6557,7 +6944,7 @@ namespace FreefallWindows
                 Prompt = "split clip",
                 TargetMode = "drive",
                 Keywords = "resolve blade cut timeline edit video",
-                Priority = resolvePri + 4
+                Priority = resolvePri + 3
             });
             list.Add(new PaletteCommandItem
             {
@@ -6568,29 +6955,7 @@ namespace FreefallWindows
                 Prompt = "add cross dissolve",
                 TargetMode = "drive",
                 Keywords = "resolve transition fade timeline video",
-                Priority = resolvePri + 3
-            });
-            list.Add(new PaletteCommandItem
-            {
-                Id = "davinci.color",
-                Title = "Color Page + Auto-Balance",
-                Subtitle = "Switch to Color page, add serial node, auto-balance color",
-                Category = "DaVinci",
-                Prompt = "Switch to the Color page in DaVinci Resolve, add a serial node, and auto-balance color and contrast",
-                TargetMode = "drive",
-                Keywords = "resolve grade node lut contrast color",
                 Priority = resolvePri + 2
-            });
-            list.Add(new PaletteCommandItem
-            {
-                Id = "davinci.export",
-                Title = "Prepare H.264 Export",
-                Subtitle = "Open Deliver page and configure H.264 MP4 export preset",
-                Category = "DaVinci",
-                Prompt = "Switch to the Deliver page in DaVinci Resolve and prepare an H.264 MP4 export preset ready to render",
-                TargetMode = "drive",
-                Keywords = "resolve deliver render mp4 export video",
-                Priority = resolvePri + 1
             });
 
             // VS Code / Antigravity / Cursor workflows
@@ -6743,6 +7108,46 @@ namespace FreefallWindows
             });
 
             // Tools
+            list.Add(new PaletteCommandItem
+            {
+                Id = "tool.snip",
+                Title = "Snip Region to Ask (1:1 Crisp)",
+                Subtitle = "Drag any screen area for lossless 1:1 vision capture (Ctrl+Shift+S)",
+                Category = "App",
+                ActionKey = "tool:snip",
+                Keywords = "snip screenshot region crop zoom capture ask crisp 1:1",
+                Priority = 78
+            });
+            list.Add(new PaletteCommandItem
+            {
+                Id = "tool.watch",
+                Title = "Watch & Notify (Render / Build / Download)",
+                Subtitle = "Monitor a progress bar or terminal and alert you when it settles (0 LLM calls)",
+                Category = "App",
+                ActionKey = "tool:watch",
+                Keywords = "watch notify monitor render build download progress finish alert",
+                Priority = 72
+            });
+            list.Add(new PaletteCommandItem
+            {
+                Id = "tool.teach_routine",
+                Title = "Teach a Routine (Record Clicks & Keys)",
+                Subtitle = "Record a repeatable workflow and replay it in < 1 s with zero AI calls",
+                Category = "Macro",
+                ActionKey = "tool:teach_routine",
+                Keywords = "teach routine record macro workflow clicks keys automation",
+                Priority = 70
+            });
+            list.Add(new PaletteCommandItem
+            {
+                Id = "tool.routines",
+                Title = "Manage / Run Routines...",
+                Subtitle = "Browse, replay, record, or delete your saved desktop routines",
+                Category = "Macro",
+                ActionKey = "tool:routines",
+                Keywords = "manage run routines saved macros replay workflows",
+                Priority = 69
+            });
             bool hfOn = settings != null && settings.HandsFreeEnabled;
             list.Add(new PaletteCommandItem
             {
@@ -8476,6 +8881,643 @@ namespace FreefallWindows
                     }
                 }
             }
+        }
+    }
+
+    // =========================================================================
+    // 9. RoutineManagerDialog & SaveRoutineNameDialog — Teach-a-Routine UI
+    // =========================================================================
+    public sealed class RoutineManagerDialog : Form
+    {
+        private const int DialogWidth = 520;
+        private const int DialogHeight = 420;
+
+        private readonly bool _persistChanges;
+        private readonly List<SavedRoutine> _routines;
+        private readonly Icon _windowIcon;
+        private readonly Label _subtitleLabel;
+        private readonly RoutineListPanel _listPanel;
+        private readonly FreefallButton _recordNewBtn;
+        private readonly FreefallButton _runNowBtn;
+        private readonly FreefallButton _deleteBtn;
+        private readonly FreefallButton _closeBtn;
+
+        public event Action RecordNewRequested;
+        public event Action<SavedRoutine> RunRoutineRequested;
+
+        public int RoutineCount { get { return _routines.Count; } }
+
+        public RoutineManagerDialog(IList<SavedRoutine> overrideRoutines = null)
+        {
+            _persistChanges = (overrideRoutines == null);
+            _routines = overrideRoutines != null
+                ? new List<SavedRoutine>(overrideRoutines)
+                : RoutineStore.Load();
+
+            AutoScaleMode = AutoScaleMode.None;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            DoubleBuffered = true;
+            KeyPreview = true;
+            StartPosition = FormStartPosition.Manual;
+            Text = "Teach-a-Routine \u00B7 Saved Routines";
+            ClientSize = new Size(DialogWidth, DialogHeight);
+            BackColor = FreefallTheme.Surface;
+            ForeColor = FreefallTheme.Ink;
+            Font = new Font("Segoe UI", 9.0f);
+
+            _windowIcon = DropIconFactory.CreateIcon(false);
+            Icon = _windowIcon;
+
+            const int titleBarH = 36;
+            const int footerH = 52;
+            int bodyH = DialogHeight - titleBarH - footerH;
+
+            var titleBar = DialogChromeHelper.BuildFramelessTitleBar(
+                this,
+                "Teach-a-Routine \u00B7 Saved Routines",
+                DialogWidth,
+                delegate { Close(); }
+            );
+            Controls.Add(titleBar);
+
+            var body = new Panel
+            {
+                Location = new Point(0, titleBarH),
+                Size = new Size(DialogWidth, bodyH),
+                BackColor = FreefallTheme.Surface
+            };
+            Controls.Add(body);
+
+            _subtitleLabel = new Label
+            {
+                Text = "Replay recorded clicks & keys in < 1 s with zero AI calls (say \"run routine <name>\" or press Esc \u00D7 2 to stop).",
+                ForeColor = FreefallTheme.Ink2,
+                BackColor = FreefallTheme.Surface,
+                Font = new Font("Segoe UI", 8.1f),
+                AutoSize = false,
+                UseMnemonic = false,
+                Location = new Point(16, 10),
+                Size = new Size(DialogWidth - 32, 32)
+            };
+            body.Controls.Add(_subtitleLabel);
+
+            var listCard = new RoundedPanel
+            {
+                Location = new Point(14, 46),
+                Size = new Size(DialogWidth - 28, bodyH - 56),
+                CornerRadius = 10,
+                FillColor = FreefallTheme.SurfaceSunken,
+                BorderColor = FreefallTheme.Hairline
+            };
+            body.Controls.Add(listCard);
+
+            _listPanel = new RoutineListPanel
+            {
+                Location = new Point(4, 4),
+                Size = new Size(listCard.Width - 8, listCard.Height - 8),
+                BackColor = FreefallTheme.SurfaceSunken
+            };
+            _listPanel.SelectionChanged += delegate { UpdateActionButtons(); };
+            _listPanel.RoutineDoubleClicked += r => { TriggerRunRoutine(r); };
+            listCard.Controls.Add(_listPanel);
+
+            var footSep = new Panel
+            {
+                Location = new Point(0, DialogHeight - footerH),
+                Size = new Size(DialogWidth, 1),
+                BackColor = FreefallTheme.Hairline
+            };
+            Controls.Add(footSep);
+
+            var footBar = new Panel
+            {
+                Location = new Point(0, DialogHeight - footerH + 1),
+                Size = new Size(DialogWidth, footerH - 1),
+                BackColor = FreefallTheme.SurfaceSunken
+            };
+            footBar.MouseDown += (s, e) => DialogChromeHelper.BeginWindowDrag(this, e);
+            Controls.Add(footBar);
+
+            _recordNewBtn = new FreefallButton
+            {
+                Text = "Record New",
+                Icon = FreefallIconGlyph.Play,
+                IconSize = 10,
+                Location = new Point(14, 11),
+                Size = new Size(116, 30),
+                CornerRadius = 8,
+                FillColor = FreefallTheme.Canopy,
+                TextColor = Color.White,
+                Font = new Font("Segoe UI Semibold", 8.3f)
+            };
+            _recordNewBtn.Click += delegate
+            {
+                var ev = RecordNewRequested;
+                if (ev != null) ev();
+                Close();
+            };
+            footBar.Controls.Add(_recordNewBtn);
+
+            _runNowBtn = new FreefallButton
+            {
+                Text = "Run Now",
+                Icon = FreefallIconGlyph.Bolt,
+                IconSize = 11,
+                Location = new Point(138, 11),
+                Size = new Size(96, 30),
+                CornerRadius = 8,
+                FillColor = FreefallTheme.SurfaceElevated,
+                TextColor = FreefallTheme.Ink,
+                BorderColor = FreefallTheme.Hairline,
+                BorderWidth = 1f,
+                Font = new Font("Segoe UI Semibold", 8.3f),
+                Enabled = false
+            };
+            _runNowBtn.Click += delegate { TriggerRunRoutine(_listPanel.SelectedRoutine); };
+            footBar.Controls.Add(_runNowBtn);
+
+            _deleteBtn = new FreefallButton
+            {
+                Text = "Delete",
+                Icon = FreefallIconGlyph.Trash,
+                IconSize = 11,
+                Location = new Point(242, 11),
+                Size = new Size(86, 30),
+                CornerRadius = 8,
+                FillColor = FreefallTheme.CutawaySoft,
+                TextColor = FreefallTheme.Cutaway,
+                BorderColor = Color.FromArgb(110, FreefallTheme.Cutaway),
+                BorderWidth = 1f,
+                Font = new Font("Segoe UI Semibold", 8.3f),
+                Enabled = false
+            };
+            _deleteBtn.Click += delegate { DeleteSelectedRoutine(); };
+            footBar.Controls.Add(_deleteBtn);
+
+            _closeBtn = new FreefallButton
+            {
+                Text = "Close",
+                Location = new Point(DialogWidth - 14 - 80, 11),
+                Size = new Size(80, 30),
+                CornerRadius = 8,
+                FillColor = FreefallTheme.SurfaceElevated,
+                TextColor = FreefallTheme.Ink,
+                BorderColor = FreefallTheme.Hairline,
+                BorderWidth = 1f,
+                Font = new Font("Segoe UI Semibold", 8.3f)
+            };
+            _closeBtn.Click += delegate { Close(); };
+            footBar.Controls.Add(_closeBtn);
+
+            CancelButton = _closeBtn;
+
+            _listPanel.SetRoutines(_routines);
+            UpdateActionButtons();
+            PositionInWorkingArea();
+        }
+
+        private void TriggerRunRoutine(SavedRoutine routine)
+        {
+            if (routine == null) return;
+            var ev = RunRoutineRequested;
+            if (ev != null) ev(routine);
+            Close();
+        }
+
+        private void DeleteSelectedRoutine()
+        {
+            SavedRoutine sel = _listPanel.SelectedRoutine;
+            if (sel == null) return;
+            if (_persistChanges)
+            {
+                RoutineStore.Delete(sel.Id);
+            }
+            for (int i = _routines.Count - 1; i >= 0; i--)
+            {
+                if (_routines[i] != null && string.Equals(_routines[i].Id, sel.Id, StringComparison.OrdinalIgnoreCase))
+                {
+                    _routines.RemoveAt(i);
+                }
+            }
+            _listPanel.SetRoutines(_routines);
+            UpdateActionButtons();
+        }
+
+        private void UpdateActionButtons()
+        {
+            bool hasSel = _listPanel != null && _listPanel.SelectedRoutine != null;
+            if (_runNowBtn != null) _runNowBtn.Enabled = hasSel;
+            if (_deleteBtn != null) _deleteBtn.Enabled = hasSel;
+        }
+
+        private void PositionInWorkingArea()
+        {
+            Screen scr = Screen.FromPoint(Cursor.Position);
+            Rectangle work = scr != null ? scr.WorkingArea : Screen.PrimaryScreen.WorkingArea;
+            int x = work.Left + (work.Width - DialogWidth) / 2;
+            int y = work.Top + (work.Height - DialogHeight) / 2;
+            x = Math.Max(work.Left + 8, Math.Min(work.Right - DialogWidth - 8, x));
+            y = Math.Max(work.Top + 8, Math.Min(work.Bottom - DialogHeight - 8, y));
+            Location = new Point(x, y);
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Win32.SetCaptureVisibility(Handle, true);
+            FreefallGfx.ApplyFormBackdrop(this, FreefallTheme.AcrylicEnabled, FreefallTheme.Hairline, 0.97);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            if (!DialogChromeHelper.IsWin11OrNewer)
+            {
+                using (var pen = new Pen(FreefallTheme.Hairline, 1.2f))
+                {
+                    e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+                }
+            }
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == Keys.Escape)
+            {
+                Close();
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        internal bool VerifyLayout(out string detail)
+        {
+            if (FormBorderStyle != FormBorderStyle.None || ClientSize.Width != DialogWidth || ClientSize.Height != DialogHeight)
+            {
+                detail = "RoutineManagerDialog border or size invalid";
+                return false;
+            }
+            if (_recordNewBtn == null || _runNowBtn == null || _deleteBtn == null || _closeBtn == null)
+            {
+                detail = "RoutineManagerDialog action buttons missing";
+                return false;
+            }
+            if (_recordNewBtn.Right >= _runNowBtn.Left || _runNowBtn.Right >= _deleteBtn.Left || _deleteBtn.Right >= _closeBtn.Left)
+            {
+                detail = "RoutineManagerDialog footer buttons overlap";
+                return false;
+            }
+            detail = "RoutineManagerDialog OK (" + _routines.Count + " routines)";
+            return true;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _windowIcon != null)
+            {
+                try { _windowIcon.Dispose(); } catch { }
+            }
+            base.Dispose(disposing);
+        }
+
+        private sealed class RoutineListPanel : Control
+        {
+            private const int RowH = 48;
+            private List<SavedRoutine> _items = new List<SavedRoutine>();
+            private int _selectedIndex = -1;
+            private int _hoverIndex = -1;
+            private int _scrollOffset = 0;
+
+            public event Action SelectionChanged;
+            public event Action<SavedRoutine> RoutineDoubleClicked;
+
+            public SavedRoutine SelectedRoutine
+            {
+                get
+                {
+                    if (_selectedIndex >= 0 && _selectedIndex < _items.Count) return _items[_selectedIndex];
+                    return null;
+                }
+            }
+
+            public RoutineListPanel()
+            {
+                SetStyle(
+                    ControlStyles.AllPaintingInWmPaint |
+                    ControlStyles.UserPaint |
+                    ControlStyles.OptimizedDoubleBuffer |
+                    ControlStyles.ResizeRedraw,
+                    true);
+                Cursor = Cursors.Hand;
+            }
+
+            public void SetRoutines(List<SavedRoutine> items)
+            {
+                _items = items != null ? new List<SavedRoutine>(items) : new List<SavedRoutine>();
+                _selectedIndex = _items.Count > 0 ? 0 : -1;
+                _hoverIndex = -1;
+                _scrollOffset = 0;
+                Invalidate();
+                var ev = SelectionChanged;
+                if (ev != null) ev();
+            }
+
+            protected override void OnMouseWheel(MouseEventArgs e)
+            {
+                base.OnMouseWheel(e);
+                int maxScroll = Math.Max(0, _items.Count * RowH - Height);
+                _scrollOffset = Math.Max(0, Math.Min(maxScroll, _scrollOffset + (e.Delta > 0 ? -RowH : RowH)));
+                Invalidate();
+            }
+
+            protected override void OnMouseMove(MouseEventArgs e)
+            {
+                base.OnMouseMove(e);
+                int idx = (e.Y + _scrollOffset) / RowH;
+                if (idx < 0 || idx >= _items.Count) idx = -1;
+                if (idx != _hoverIndex)
+                {
+                    _hoverIndex = idx;
+                    Cursor = idx >= 0 ? Cursors.Hand : Cursors.Default;
+                    Invalidate();
+                }
+            }
+
+            protected override void OnMouseLeave(EventArgs e)
+            {
+                base.OnMouseLeave(e);
+                if (_hoverIndex != -1) { _hoverIndex = -1; Invalidate(); }
+            }
+
+            protected override void OnMouseDown(MouseEventArgs e)
+            {
+                base.OnMouseDown(e);
+                if (e.Button != MouseButtons.Left) return;
+                int idx = (e.Y + _scrollOffset) / RowH;
+                if (idx >= 0 && idx < _items.Count)
+                {
+                    _selectedIndex = idx;
+                    Invalidate();
+                    var ev = SelectionChanged;
+                    if (ev != null) ev();
+                }
+            }
+
+            protected override void OnMouseDoubleClick(MouseEventArgs e)
+            {
+                base.OnMouseDoubleClick(e);
+                if (e.Button != MouseButtons.Left) return;
+                int idx = (e.Y + _scrollOffset) / RowH;
+                if (idx >= 0 && idx < _items.Count)
+                {
+                    _selectedIndex = idx;
+                    var ev = RoutineDoubleClicked;
+                    if (ev != null) ev(_items[idx]);
+                }
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.Clear(FreefallTheme.SurfaceSunken);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+                if (_items.Count == 0)
+                {
+                    using (var f = new Font("Segoe UI", 8.8f))
+                    using (var br = new SolidBrush(FreefallTheme.Ink3))
+                    using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, HotkeyPrefix = HotkeyPrefix.None })
+                    {
+                        g.DrawString("No routines saved yet.\nClick \"Record New\" to teach Updraft a repeatable sequence.", f, br, new RectangleF(16f, 0f, Width - 32f, Height), sf);
+                    }
+                    return;
+                }
+
+                bool hasScroll = (_items.Count * RowH) > Height;
+                int contentRight = hasScroll ? (Width - 10) : (Width - 4);
+
+                using (var titleFont = new Font("Segoe UI Semibold", 8.9f))
+                using (var subFont = new Font("Segoe UI", 7.8f))
+                using (var badgeFont = new Font("Segoe UI Semibold", 7.2f))
+                using (var sf = new StringFormat(StringFormatFlags.NoWrap))
+                {
+                    sf.HotkeyPrefix = HotkeyPrefix.None;
+                    sf.Trimming = StringTrimming.EllipsisCharacter;
+
+                    for (int i = 0; i < _items.Count; i++)
+                    {
+                        SavedRoutine r = _items[i];
+                        if (r == null) continue;
+                        int ry = i * RowH - _scrollOffset;
+                        if (ry + RowH < 0 || ry > Height) continue;
+
+                        bool sel = (i == _selectedIndex);
+                        bool hov = (i == _hoverIndex);
+                        RectangleF rect = new RectangleF(3f, ry + 2f, contentRight - 4f, RowH - 4f);
+                        if (sel || hov)
+                        {
+                            Color bg = sel ? FreefallTheme.SurfaceElevated : Color.FromArgb(140, FreefallTheme.SurfaceElevated);
+                            using (var rp = FreefallGfx.RoundedRect(rect, 8f))
+                            {
+                                using (var br = new SolidBrush(bg)) g.FillPath(br, rp);
+                                if (sel)
+                                {
+                                    using (var pen = new Pen(FreefallTheme.Canopy, 1.1f)) g.DrawPath(pen, rp);
+                                }
+                            }
+                        }
+
+                        int stepCnt = r.Steps != null ? r.Steps.Count : 0;
+                        string stepBadge = stepCnt.ToString(CultureInfo.InvariantCulture) + (stepCnt == 1 ? " step" : " steps");
+                        float stepBadgeW = 58f;
+                        RectangleF stepR = new RectangleF(rect.Right - stepBadgeW - 10f, rect.Y + (rect.Height - 19f) * 0.5f, stepBadgeW, 19f);
+                        using (var bp = FreefallGfx.RoundedRect(stepR, 9.5f))
+                        using (var bbr = new SolidBrush(FreefallTheme.CanopySoft))
+                        {
+                            g.FillPath(bbr, bp);
+                        }
+                        using (var bf = new SolidBrush(FreefallTheme.IsLight ? FreefallTheme.CanopyDeep : FreefallTheme.CanopyHi))
+                        using (var bsf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, HotkeyPrefix = HotkeyPrefix.None })
+                        {
+                            g.DrawString(stepBadge, badgeFont, bf, stepR, bsf);
+                        }
+
+                        float textRight = stepR.Left - 8f;
+                        if (!string.IsNullOrWhiteSpace(r.AppHint))
+                        {
+                            string appLbl = r.AppHint.Trim();
+                            SizeF appSz = g.MeasureString(appLbl, badgeFont, 110, sf);
+                            float appW = Math.Max(44f, Math.Min(110f, appSz.Width + 12f));
+                            RectangleF appR = new RectangleF(textRight - appW, rect.Y + (rect.Height - 19f) * 0.5f, appW, 19f);
+                            using (var ap = FreefallGfx.RoundedRect(appR, 9.5f))
+                            using (var abr = new SolidBrush(FreefallTheme.SkySoft))
+                            {
+                                g.FillPath(abr, ap);
+                            }
+                            using (var af = new SolidBrush(FreefallTheme.IsLight ? FreefallTheme.SkyDark : FreefallTheme.Sky))
+                            using (var asf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, HotkeyPrefix = HotkeyPrefix.None })
+                            {
+                                g.DrawString(appLbl, badgeFont, af, appR, asf);
+                            }
+                            textRight = appR.Left - 8f;
+                        }
+
+                        float textW = Math.Max(60f, textRight - (rect.X + 12f));
+                        string name = string.IsNullOrWhiteSpace(r.Name) ? "Untitled Routine" : r.Name.Trim();
+                        using (var tbr = new SolidBrush(FreefallTheme.Ink))
+                        {
+                            g.DrawString(name, titleFont, tbr, new RectangleF(rect.X + 12f, rect.Y + 6f, textW, 18f), sf);
+                        }
+
+                        string sub = "Say \"run routine " + name + "\"";
+                        using (var sbr = new SolidBrush(FreefallTheme.Ink3))
+                        {
+                            g.DrawString(sub, subFont, sbr, new RectangleF(rect.X + 12f, rect.Y + 24f, textW, 15f), sf);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    public sealed class SaveRoutineNameDialog : Form
+    {
+        private readonly DarkTextField _nameField;
+        private readonly Icon _windowIcon;
+
+        public string RoutineName { get; private set; }
+
+        public SaveRoutineNameDialog(int stepCount, string appHint)
+        {
+            AutoScaleMode = AutoScaleMode.None;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            TopMost = true;
+            DoubleBuffered = true;
+            KeyPreview = true;
+            StartPosition = FormStartPosition.CenterScreen;
+            Text = "Save Routine";
+            ClientSize = new Size(388, 174);
+            BackColor = FreefallTheme.Surface;
+            ForeColor = FreefallTheme.Ink;
+            Font = new Font("Segoe UI", 9.0f);
+
+            _windowIcon = DropIconFactory.CreateIcon(false);
+            Icon = _windowIcon;
+
+            var titleBar = DialogChromeHelper.BuildFramelessTitleBar(this, "Save Recorded Routine", ClientSize.Width, delegate
+            {
+                DialogResult = DialogResult.Cancel;
+                Close();
+            });
+            Controls.Add(titleBar);
+
+            string appPart = string.IsNullOrWhiteSpace(appHint) ? "" : (" \u00B7 " + appHint.Trim());
+            Controls.Add(new Label
+            {
+                Text = "Recorded " + stepCount.ToString(CultureInfo.InvariantCulture) + (stepCount == 1 ? " step" : " steps") + appPart + ". Give this routine a voice-friendly name:",
+                ForeColor = FreefallTheme.Ink2,
+                BackColor = FreefallTheme.Surface,
+                Font = new Font("Segoe UI", 8.3f),
+                AutoSize = false,
+                UseMnemonic = false,
+                Location = new Point(16, 48),
+                Size = new Size(ClientSize.Width - 32, 30)
+            });
+
+            _nameField = new DarkTextField
+            {
+                Location = new Point(16, 84),
+                Size = new Size(ClientSize.Width - 32, 28),
+                PlaceholderText = "e.g. Export YouTube clip, Morning tabs...",
+                Font = new Font("Segoe UI", 8.8f)
+            };
+            Controls.Add(_nameField);
+
+            var saveBtn = new FreefallButton
+            {
+                Text = "Save Routine",
+                Location = new Point(ClientSize.Width - 16 - 108 - 8 - 76, 128),
+                Size = new Size(108, 30),
+                CornerRadius = 8,
+                FillColor = FreefallTheme.Canopy,
+                TextColor = Color.White,
+                Font = new Font("Segoe UI Semibold", 8.4f)
+            };
+            saveBtn.Click += delegate { Commit(); };
+            Controls.Add(saveBtn);
+
+            var cancelBtn = new FreefallButton
+            {
+                Text = "Discard",
+                Location = new Point(ClientSize.Width - 16 - 76, 128),
+                Size = new Size(76, 30),
+                CornerRadius = 8,
+                FillColor = FreefallTheme.SurfaceElevated,
+                TextColor = FreefallTheme.Ink2,
+                BorderColor = FreefallTheme.Hairline,
+                BorderWidth = 1f,
+                Font = new Font("Segoe UI Semibold", 8.3f)
+            };
+            cancelBtn.Click += delegate
+            {
+                DialogResult = DialogResult.Cancel;
+                Close();
+            };
+            Controls.Add(cancelBtn);
+
+            AcceptButton = saveBtn;
+            CancelButton = cancelBtn;
+
+            Shown += delegate
+            {
+                try
+                {
+                    Activate();
+                    _nameField.FocusInput();
+                }
+                catch { }
+            };
+        }
+
+        private void Commit()
+        {
+            string val = (_nameField.Text ?? "").Trim();
+            if (string.IsNullOrEmpty(val)) val = "My Routine";
+            RoutineName = val;
+            DialogResult = DialogResult.OK;
+            Close();
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Win32.SetCaptureVisibility(Handle, true);
+            FreefallGfx.ApplyFormBackdrop(this, FreefallTheme.AcrylicEnabled, FreefallTheme.Hairline, 0.97);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            if (!DialogChromeHelper.IsWin11OrNewer)
+            {
+                using (var pen = new Pen(FreefallTheme.Hairline, 1.2f))
+                {
+                    e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+                }
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _windowIcon != null)
+            {
+                try { _windowIcon.Dispose(); } catch { }
+            }
+            base.Dispose(disposing);
         }
     }
 }

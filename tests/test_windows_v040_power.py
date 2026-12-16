@@ -497,8 +497,8 @@ def test_unchanged_frame_self_correction_drive_background_changed_and_guide():
     ],
 )
 def test_workflow_presets_matching_and_context_injection(phrase, expected_id):
-    assert len(WORKFLOW_PRESETS) == 6
-    assert len(list_workflow_presets()) == 6
+    assert len(WORKFLOW_PRESETS) >= 6
+    assert len(list_workflow_presets()) >= 6
 
     preset = match_workflow_preset(phrase)
     assert preset is not None and preset.id == expected_id

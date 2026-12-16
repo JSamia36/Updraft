@@ -5,10 +5,13 @@ import re
 
 _DAVINCI_PROFILE = """Active app profile — DaVinci Resolve (Windows):
 - Pages: shift+2 Media, shift+3 Cut, shift+4 Edit, shift+5 Fusion, shift+6 Color, shift+7 Fairlight, shift+8 Deliver.
-- Edit timeline: space play/pause, j/k/l shuttle (reverse/stop/forward), i/o mark in/out, ctrl+b split clip at playhead, shift+backspace ripple delete, backspace lift delete, ctrl+t video transition (cross dissolve), shift+t audio transition, a selection tool, b blade tool, t trim tool, n toggle snapping, d enable/disable clip, m add marker, shift+z fit timeline, ctrl+= / ctrl+- zoom timeline, up/down prev/next cut, left/right 1-frame step, ctrl+r retime controls, ctrl+s save, ctrl+z undo, ctrl+shift+z redo.
+- Playback & nav: space play/pause, j/k/l shuttle (reverse/stop/forward), left/right 1-frame step, shift+left/shift+right 1-second jump, up/down prev/next cut, home/end timeline start/end, ctrl+/ loop playback, ctrl+f cinema viewer.
+- Edit timeline: ctrl+b split clip at playhead, shift+backspace ripple delete, backspace lift delete, ctrl+shift+[ trim start to playhead, ctrl+shift+] trim end to playhead, i/o mark in/out, alt+x clear in/out, a selection tool, b blade tool, t trim tool, w dynamic trim, n toggle snapping, d enable/disable clip, ctrl+alt+l link/unlink clips, shift+z fit timeline, ctrl+= / ctrl+- zoom timeline.
+- Transitions, speed & markers: ctrl+t cross dissolve (video transition), shift+t audio transition, m add marker, ctrl+r retime controls, shift+r freeze frame, ctrl+s save, ctrl+z undo, ctrl+shift+z redo.
 - Timeline mouse: middle-drag pans timeline, alt+scroll zooms at cursor.
-- Color page: alt+s add serial node, alt+p add parallel node, ctrl+d bypass active node, shift+d bypass all grades, ctrl+home reset node.
-- Deliver page workflow: press shift+8 -> pick export preset -> set filename/location -> click Add to Render Queue -> click Render All."""
+- Color page: alt+s add serial node, alt+p add parallel node, alt+a auto balance, ctrl+d bypass active node, shift+d bypass all grades, ctrl+home reset grade, ctrl+alt+g grab still, ctrl+alt+w split screen.
+- Pro workflows: Auto Captions (Timeline -> Create Subtitles from Audio), Voice Isolation + Normalize Audio Levels -14 LUFS (Fairlight shift+7 / Inspector Audio), Zoom Punch-In (Inspector Transform Zoom 1.0 -> 1.15 keyframes), B-Roll / PiP (V2 track + Inspector Zoom/Position), Auto Sync Audio (select video+audio -> Auto Sync Audio -> Based on Waveform).
+- Deliver page workflow: press shift+8 -> pick YouTube 1080p/4K H.264 MP4 preset -> set filename/location -> click Add to Render Queue -> click Render All."""
 
 _PREMIERE_PROFILE = """Active app profile — Adobe Premiere Pro (Windows):
 - Tools & edit: v selection tool, c razor tool, ctrl+k split clip at playhead, shift+delete ripple delete, backspace delete, space play/pause, j/k/l shuttle (reverse/stop/forward), i/o mark in/out, m add marker.

@@ -1153,6 +1153,30 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--key-env", action="append", metavar="VENDOR=ENV",
                     help="read VENDOR's key from env var ENV")
     st.set_defaults(func=cmd_stt_test)
+    tk = sub.add_parser(
+        "tts-install-kokoro",
+        help="install offline Kokoro ONNX neural voice (~88 MB int8 model) or query status",
+    )
+    tk.add_argument(
+        "--check",
+        action="store_true",
+        help="print JSON installation status without downloading or installing anything",
+    )
+    tk.add_argument(
+        "--force",
+        action="store_true",
+        help="re-download Kokoro model files even if already present",
+    )
+    tk.add_argument(
+        "--json",
+        action="store_true",
+        help="print final installation result as JSON",
+    )
+    tk.add_argument(
+        "--models-dir",
+        help="override Kokoro models directory (default: ~/.freefall/models/kokoro)",
+    )
+    tk.set_defaults(func=cmd_tts_install_kokoro)
     return p
 
 
@@ -1413,6 +1437,42 @@ def cmd_stt_test(args) -> int:
     except Exception as exc:
         msg = redact(str(exc)).strip() or type(exc).__name__
         print(json.dumps({"ok": False, "error": msg[:300]}, ensure_ascii=False), flush=True)
+        return 1
+
+
+def cmd_tts_install_kokoro(args) -> int:
+    """Install offline Kokoro ONNX neural voice or print JSON status with `--check`."""
+    import json
+    from .audio import local_neural_tts
+    from .redact import redact
+
+    models_dir = getattr(args, "models_dir", None)
+    if getattr(args, "check", False):
+        st = local_neural_tts.kokoro_status(models_dir=models_dir)
+        print(json.dumps(st, ensure_ascii=False), flush=True)
+        return 0
+
+    as_json = bool(getattr(args, "json", False))
+    progress_stream = sys.stderr if as_json else sys.stdout
+
+    def _on_progress(msg: str) -> None:
+        print(msg, file=progress_stream, flush=True)
+
+    try:
+        res = local_neural_tts.install_kokoro(
+            progress_cb=_on_progress,
+            models_dir=models_dir,
+            force=bool(getattr(args, "force", False)),
+        )
+        if as_json:
+            print(json.dumps(res, ensure_ascii=False), flush=True)
+        return 0 if res.get("ok") else 1
+    except Exception as exc:
+        msg = redact(str(exc)).strip() or type(exc).__name__
+        if as_json:
+            print(json.dumps({"ok": False, "error": msg[:300]}, ensure_ascii=False), flush=True)
+        else:
+            print(f"error: {msg[:300]}", file=sys.stderr, flush=True)
         return 1
 
 

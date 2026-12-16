@@ -29,10 +29,12 @@ namespace FreefallWindows
         private static readonly bool IsWin11OrNewer = Environment.OSVersion.Version.Major >= 10 && Environment.OSVersion.Version.Build >= 22000;
 
         private const int HOTKEY_ID_WHITEBOARD = 0x4642; // 'FB'
+        private const int HOTKEY_ID_SNIP = 0x4653; // 'FS'
         private const int WM_HOTKEY = 0x0312;
         private const uint MOD_CONTROL = 0x0002;
         private const uint MOD_SHIFT = 0x0004;
         private const uint VK_B = 0x42;
+        private const uint VK_S = 0x53;
 
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
@@ -58,6 +60,10 @@ namespace FreefallWindows
         private readonly SoundCues _sounds;
         private readonly PcmVoicePlayer _livePlayer;
         private readonly SafetyHooks _hooks;
+        private readonly ScreenWatcher _watcher;
+        private readonly RoutineRecorder _routineRecorder;
+        private readonly RoutineReplayer _routineReplayer;
+        private CancellationTokenSource _routineReplayCts;
         private List<VoiceMacro> _macros = new List<VoiceMacro>();
         private string _handsFreeMicDevice = "";
         private bool _runtimeStarted;
@@ -113,6 +119,15 @@ namespace FreefallWindows
         private readonly Label _updateBannerLabel;
         private readonly FreefallButton _updateNowBtn;
         private readonly FreefallButton _updateDismissBtn;
+        private readonly RoundedPanel _featureBanner;
+        private readonly Panel _featureBannerDot;
+        private readonly Label _featureBannerLabel;
+        private readonly FreefallButton _featureBannerActionBtn;
+        private bool _featureBannerShown;
+        private string _featureBannerKind = "";
+        private Color _featureBannerDotColor = FreefallTheme.Sky;
+        private int _pendingSnipWidth;
+        private int _pendingSnipHeight;
         private readonly RoundedPanel _askWrap;
         private readonly FreefallButton _micBtn;
         private readonly TextBox _promptBox;
@@ -180,6 +195,7 @@ namespace FreefallWindows
         private readonly FreefallButton _footerSettingsBtn;
         private readonly FreefallButton _footerLogBtn;
         private readonly FreefallButton _footerBoardBtn;
+        private readonly FreefallButton _footerSnipBtn;
         private readonly FreefallButton _footerUndoBtn;
         private readonly FreefallButton _footerQuitBtn;
         private readonly RoundedPanel _logWrap;
@@ -188,6 +204,8 @@ namespace FreefallWindows
         private readonly ToolStripMenuItem _trayModeMenuItem;
         private readonly ToolStripMenuItem _trayHandsFreeItem;
         private readonly ToolStripMenuItem _trayMiniHudItem;
+        private readonly ToolStripMenuItem _trayWatchItem;
+        private readonly ToolStripMenuItem _trayTeachRoutineItem;
         private readonly ToolStripMenuItem _trayCheckUpdatesItem;
         private UpdateCheckResult _availableUpdate;
         private bool _updateBannerShown;
@@ -219,6 +237,7 @@ namespace FreefallWindows
         private DateTime _miniHudMicDownUtc = DateTime.MinValue;
         private bool _miniHudToggleRecording;
         private bool _whiteboardHotkeyRegistered;
+        private bool _snipHotkeyRegistered;
         private volatile bool _whiteboardSessionActive;
         private volatile bool _clarifyTurnActive;
         private volatile bool _clarifyFromBoard;
@@ -303,6 +322,9 @@ namespace FreefallWindows
             _sounds = new SoundCues(_settings.SoundCuesEnabled);
             _livePlayer = new PcmVoicePlayer();
             _hooks = new SafetyHooks();
+            _watcher = new ScreenWatcher();
+            _routineRecorder = new RoutineRecorder(_hooks);
+            _routineReplayer = new RoutineReplayer(_executor, _capturer);
 
             ApplySettingsToRuntime();
 
@@ -549,6 +571,60 @@ namespace FreefallWindows
             _updateBanner.Controls.Add(_updateDismissBtn);
 
             // =================================================================
+            // 2c. Live Feature Status Banner (Snip Ready / Watch & Notify / Recording Routine)
+            // =================================================================
+            _featureBanner = new RoundedPanel
+            {
+                Location = new Point(Pad, 90),
+                Size = new Size(InnerWidth, 30),
+                CornerRadius = 8,
+                FillColor = FreefallTheme.SkySoft,
+                BorderColor = Color.FromArgb(130, FreefallTheme.Sky),
+                BorderWidth = 1f,
+                Visible = false
+            };
+            _featureBannerDot = new Panel
+            {
+                Location = new Point(10, 11),
+                Size = new Size(8, 8),
+                BackColor = FreefallTheme.SkySoft
+            };
+            _featureBannerDot.Paint += (s, e) =>
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var br = new SolidBrush(_featureBannerDotColor))
+                    e.Graphics.FillEllipse(br, 1f, 1f, 6f, 6f);
+            };
+            _featureBannerLabel = new Label
+            {
+                Text = "",
+                ForeColor = FreefallTheme.IsLight ? FreefallTheme.SkyDark : FreefallTheme.Sky,
+                BackColor = FreefallTheme.SkySoft,
+                Font = new Font("Segoe UI Semibold", 7.8f),
+                AutoSize = false,
+                AutoEllipsis = true,
+                UseMnemonic = false,
+                Location = new Point(22, 7),
+                Size = new Size(InnerWidth - 82, 16)
+            };
+            _featureBannerActionBtn = new FreefallButton
+            {
+                Text = "Stop",
+                Location = new Point(InnerWidth - 58, 4),
+                Size = new Size(52, 22),
+                CornerRadius = 6,
+                FillColor = FreefallTheme.SurfaceElevated,
+                TextColor = FreefallTheme.Ink,
+                BorderColor = FreefallTheme.Hairline,
+                BorderWidth = 0.9f,
+                Font = new Font("Segoe UI Semibold", 7.5f)
+            };
+            _featureBannerActionBtn.Click += delegate { OnFeatureBannerActionClicked(); };
+            _featureBanner.Controls.Add(_featureBannerDot);
+            _featureBanner.Controls.Add(_featureBannerLabel);
+            _featureBanner.Controls.Add(_featureBannerActionBtn);
+
+            // =================================================================
             // 3. Ask Field (40px tall) + Talk Hint (PopoverView.swift:93-134)
             // =================================================================
             _askWrap = new RoundedPanel
@@ -573,7 +649,8 @@ namespace FreefallWindows
                 Location = new Point(6, 6),
                 Size = new Size(28, 28)
             };
-            _toolTip.SetToolTip(_micBtn, "Hold to talk (or hold Ctrl+Space from any app)");
+            string initialPtt = SecureConfig.NormalizePttHotkey(_settings.PttHotkey);
+            _toolTip.SetToolTip(_micBtn, "Hold to talk (or hold " + initialPtt + " from any app)");
             _micBtn.MouseDown += delegate { StartPushToTalk(); };
             _micBtn.MouseUp += delegate { StopPushToTalk(); };
 
@@ -646,7 +723,7 @@ namespace FreefallWindows
                 UseMnemonic = false,
                 Location = new Point(0, 3)
             };
-            _talkKeycap = new KeycapBadge("Ctrl+Space") { Location = new Point(28, 1) };
+            _talkKeycap = new KeycapBadge(SecureConfig.NormalizePttHotkey(_settings.PttHotkey)) { Location = new Point(28, 1) };
             _toTalkLbl = new Label
             {
                 Text = "to talk from any app",
@@ -1024,7 +1101,7 @@ namespace FreefallWindows
                 IsLinkStyle = true,
                 TextAlignment = ContentAlignment.MiddleLeft,
                 Location = new Point(Pad, 7),
-                Size = new Size(48, 20),
+                Size = new Size(46, 20),
                 TextColor = FreefallTheme.Ink2,
                 Font = new Font("Segoe UI", 8.2f)
             };
@@ -1035,8 +1112,8 @@ namespace FreefallWindows
                 Text = "Settings",
                 IsLinkStyle = true,
                 TextAlignment = ContentAlignment.MiddleLeft,
-                Location = new Point(72, 7),
-                Size = new Size(54, 20),
+                Location = new Point(66, 7),
+                Size = new Size(50, 20),
                 TextColor = FreefallTheme.Ink2,
                 Font = new Font("Segoe UI", 8.2f)
             };
@@ -1047,8 +1124,8 @@ namespace FreefallWindows
                 Text = "Log",
                 IsLinkStyle = true,
                 TextAlignment = ContentAlignment.MiddleLeft,
-                Location = new Point(132, 7),
-                Size = new Size(30, 20),
+                Location = new Point(122, 7),
+                Size = new Size(26, 20),
                 TextColor = FreefallTheme.Ink2,
                 Font = new Font("Segoe UI", 8.2f)
             };
@@ -1057,8 +1134,8 @@ namespace FreefallWindows
             _footerBoardBtn = new FreefallButton
             {
                 Text = "Board",
-                Location = new Point(168, 7),
-                Size = new Size(52, 20),
+                Location = new Point(154, 7),
+                Size = new Size(50, 20),
                 CornerRadius = 10,
                 FillColor = FreefallTheme.SurfaceSunken,
                 TextColor = FreefallTheme.Ink2,
@@ -1069,11 +1146,26 @@ namespace FreefallWindows
             _footerBoardBtn.Click += delegate { ToggleWhiteboard(); };
             _toolTip.SetToolTip(_footerBoardBtn, "Open Updraft Blackboard (Ctrl+Shift+B)");
 
+            _footerSnipBtn = new FreefallButton
+            {
+                Text = "Snip",
+                Location = new Point(208, 7),
+                Size = new Size(46, 20),
+                CornerRadius = 10,
+                FillColor = FreefallTheme.SurfaceSunken,
+                TextColor = FreefallTheme.Ink2,
+                BorderColor = FreefallTheme.Hairline,
+                BorderWidth = 0.9f,
+                Font = new Font("Segoe UI Semibold", 7.6f)
+            };
+            _footerSnipBtn.Click += delegate { TriggerSnipToAsk(); };
+            _toolTip.SetToolTip(_footerSnipBtn, "Snip a screen region to ask (1:1 crisp · Ctrl+Shift+S)");
+
             _footerUndoBtn = new FreefallButton
             {
                 Text = "\u21B6 Undo",
-                Location = new Point(226, 7),
-                Size = new Size(64, 20),
+                Location = new Point(258, 7),
+                Size = new Size(62, 20),
                 CornerRadius = 10,
                 FillColor = FreefallTheme.CanopySoft,
                 TextColor = FreefallTheme.IsLight ? FreefallTheme.CanopyDeep : FreefallTheme.CanopyHi,
@@ -1090,8 +1182,8 @@ namespace FreefallWindows
                 Text = "Quit",
                 IsLinkStyle = true,
                 TextAlignment = ContentAlignment.MiddleRight,
-                Location = new Point(PopoverWidth - Pad - 38, 7),
-                Size = new Size(38, 20),
+                Location = new Point(PopoverWidth - Pad - 36, 7),
+                Size = new Size(36, 20),
                 TextColor = FreefallTheme.Ink2,
                 Font = new Font("Segoe UI", 8.2f)
             };
@@ -1101,6 +1193,7 @@ namespace FreefallWindows
             _footerBar.Controls.Add(_footerSettingsBtn);
             _footerBar.Controls.Add(_footerLogBtn);
             _footerBar.Controls.Add(_footerBoardBtn);
+            _footerBar.Controls.Add(_footerSnipBtn);
             _footerBar.Controls.Add(_footerUndoBtn);
             _footerBar.Controls.Add(_footerQuitBtn);
 
@@ -1135,6 +1228,7 @@ namespace FreefallWindows
             Controls.Add(_sendingLabel);
             Controls.Add(_modelStrip);
             Controls.Add(_updateBanner);
+            Controls.Add(_featureBanner);
             Controls.Add(_askWrap);
             Controls.Add(_waveformMeter);
             Controls.Add(_talkHintRow);
@@ -1215,6 +1309,34 @@ namespace FreefallWindows
 
             _trayMenu.Items.Add("Toggle Epic Pen Draw (Ctrl+Shift+D)", null, delegate { TogglePenDock(); });
             _trayMenu.Items.Add("Toggle Updraft Board (Ctrl+Shift+B)", null, delegate { ToggleWhiteboard(); });
+            _trayMenu.Items.Add("Snip Region to Ask (Ctrl+Shift+S)", null, delegate { TriggerSnipToAsk(); });
+            _trayWatchItem = new ToolStripMenuItem("Watch && Notify (Render / Build)...")
+            {
+                BackColor = FreefallTheme.SurfaceElevated,
+                ForeColor = FreefallTheme.Ink
+            };
+            _trayWatchItem.Click += delegate
+            {
+                if (_watcher != null && _watcher.IsWatching)
+                {
+                    _watcher.StopWatch();
+                    RefreshFeatureBanner();
+                }
+                else
+                {
+                    StartWatchAndNotifyFlow(null);
+                }
+            };
+            _trayMenu.Items.Add(_trayWatchItem);
+
+            _trayTeachRoutineItem = new ToolStripMenuItem("Teach a Routine (Record Clicks && Keys)")
+            {
+                BackColor = FreefallTheme.SurfaceElevated,
+                ForeColor = FreefallTheme.Ink
+            };
+            _trayTeachRoutineItem.Click += delegate { ToggleRoutineRecording(); };
+            _trayMenu.Items.Add(_trayTeachRoutineItem);
+            _trayMenu.Items.Add("Manage / Run Routines...", null, delegate { OpenRoutineManagerDialog(); });
             _trayMenu.Items.Add("Clear Screen Ink", null, delegate { ClearVisuals(); });
             _trayMenu.Items.Add("-");
             _trayMenu.Items.Add("History...", null, delegate { OpenHistory(null); });
@@ -1350,6 +1472,11 @@ namespace FreefallWindows
             _client.ModeRouted += OnModeRouted;
             _client.MacroMatched += (trig, prompt, mode) => SafeUi(() => AddStatusNote("\u26A1 Macro: " + trig));
             _client.SmartDisplaySelected += OnSmartDisplaySelected;
+
+            _watcher.WatchTriggered += OnScreenWatchTriggered;
+            _watcher.WatchStatusChanged += OnScreenWatchStatusChanged;
+            _routineRecorder.StepRecorded += OnRoutineStepRecorded;
+            _routineRecorder.RecordingStatusChanged += OnRoutineStatusChanged;
 
             _hooks.AgentBusyCheck = () => _client.IsBusy || _currentBrainLabel == "Working" || _currentBrainLabel == "Thinking";
             _hooks.MouseInjectionCheck = () => InputExecutor.IsMouseInjectingOrGrace(80);
@@ -1497,6 +1624,8 @@ namespace FreefallWindows
             _client.SetMode(_settings.Mode ?? "auto");
 
             _hooks.Tolerance = _settings.PointerTolerance ?? "standard";
+            _hooks.PttHotkey = SecureConfig.NormalizePttHotkey(_settings.PttHotkey);
+            UpdatePttHintUi();
 
             _voice.TtsEnabled = _settings.TtsEnabled;
             _voice.EngineMode = _settings.VoiceEngine ?? "neural";
@@ -1689,6 +1818,8 @@ namespace FreefallWindows
             _footerSettingsBtn.TextColor = FreefallTheme.Ink2;
             _footerLogBtn.TextColor = _logExpanded ? FreefallTheme.CanopyDark : FreefallTheme.Ink2;
             UpdateBoardButtonStyle();
+            UpdateSnipButtonStyle();
+            RefreshFeatureBanner();
             _footerUndoBtn.FillColor = FreefallTheme.CanopySoft;
             _footerUndoBtn.TextColor = FreefallTheme.IsLight ? FreefallTheme.CanopyDeep : FreefallTheme.CanopyHi;
             _footerUndoBtn.BorderColor = Color.FromArgb(110, FreefallTheme.Canopy);
@@ -1800,6 +1931,13 @@ namespace FreefallWindows
             {
                 _updateBanner.Location = new Point(Pad, y);
                 y += _updateBanner.Height + 8;
+            }
+
+            // Optional Live Feature Banner (Snip ready / Watch & Notify / Routine Recording)
+            if (_featureBannerShown)
+            {
+                _featureBanner.Location = new Point(Pad, y);
+                y += _featureBanner.Height + 7;
             }
 
             // 3. Ask field + optional waveform meter + talk hint
@@ -2272,6 +2410,11 @@ namespace FreefallWindows
                 _whiteboardHotkeyRegistered = RegisterHotKey(Handle, HOTKEY_ID_WHITEBOARD, MOD_CONTROL | MOD_SHIFT, VK_B);
             }
             catch { }
+            try
+            {
+                _snipHotkeyRegistered = RegisterHotKey(Handle, HOTKEY_ID_SNIP, MOD_CONTROL | MOD_SHIFT, VK_S);
+            }
+            catch { }
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -2286,6 +2429,11 @@ namespace FreefallWindows
                 ToggleWhiteboard();
                 return true;
             }
+            if (keyData == (Keys.Control | Keys.Shift | Keys.S))
+            {
+                TriggerSnipToAsk();
+                return true;
+            }
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
@@ -2294,6 +2442,11 @@ namespace FreefallWindows
             if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HOTKEY_ID_WHITEBOARD)
             {
                 ToggleWhiteboard();
+                return;
+            }
+            if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HOTKEY_ID_SNIP)
+            {
+                TriggerSnipToAsk();
                 return;
             }
             if (m.Msg == Win32.WM_ACTIVATE)
@@ -3673,6 +3826,32 @@ namespace FreefallWindows
                     ToggleWhiteboard();
                     return;
                 }
+                if (actionKey == "tool:snip")
+                {
+                    TriggerSnipToAsk();
+                    return;
+                }
+                if (actionKey == "tool:watch")
+                {
+                    StartWatchAndNotifyFlow(null);
+                    return;
+                }
+                if (actionKey.StartsWith("tool:watch:", StringComparison.Ordinal))
+                {
+                    string customLabel = (cmd.ActionKey ?? "").Length > 11 ? cmd.ActionKey.Substring(11).Trim() : null;
+                    StartWatchAndNotifyFlow(customLabel);
+                    return;
+                }
+                if (actionKey == "tool:teach_routine")
+                {
+                    ToggleRoutineRecording();
+                    return;
+                }
+                if (actionKey == "tool:routines")
+                {
+                    OpenRoutineManagerDialog();
+                    return;
+                }
                 if (actionKey == "tool:settings")
                 {
                     OpenSettings(0);
@@ -4426,7 +4605,7 @@ namespace FreefallWindows
             if (_settings.SttMode == "brain")
             {
                 int pickedDisplayId = 0;
-                if (_settings.AskMonitorBeforeCapture && !_capturer.IsPrivateMode)
+                if (!_capturer.HasPendingSnipFrame && _settings.AskMonitorBeforeCapture && !_capturer.IsPrivateMode)
                 {
                     if (!TryPickMonitorForRequest(cursor, out pickedDisplayId))
                     {
@@ -4454,6 +4633,7 @@ namespace FreefallWindows
                     }
                     await SyncWakeWordClientStateAsync(!fromFollowUp);
                     await _client.SendAudioAsync(pcm, cursor);
+                    SafeUi(RefreshFeatureBanner);
                 }
                 catch (Exception ex)
                 {
@@ -4523,6 +4703,16 @@ namespace FreefallWindows
         {
             if (string.IsNullOrWhiteSpace(text)) return;
 
+            if (!isBoardClarify && !isGuideClarify)
+            {
+                Task localTask;
+                if (TryHandleLocalV050Command(text, out localTask))
+                {
+                    if (localTask != null) await localTask;
+                    return;
+                }
+            }
+
             if (allowMacroExpand && !isBoardClarify && !isGuideClarify)
             {
                 var matched = MacroStore.Match(_macros, text, GetActiveAppName());
@@ -4547,7 +4737,7 @@ namespace FreefallWindows
             _pendingPromptAfterConsent = null;
 
             int pickedDisplayId = 0;
-            if (!isBoardClarify && !isGuideClarify && _settings.AskMonitorBeforeCapture && !_capturer.IsPrivateMode && !PromptExplicitlyNamesDisplay(text))
+            if (!isBoardClarify && !isGuideClarify && !_capturer.HasPendingSnipFrame && _settings.AskMonitorBeforeCapture && !_capturer.IsPrivateMode && !PromptExplicitlyNamesDisplay(text))
             {
                 if (!TryPickMonitorForRequest(cursorOverride, out pickedDisplayId))
                 {
@@ -4627,6 +4817,7 @@ namespace FreefallWindows
                     await _client.PushClientStateNowAsync(_explainCard.GetActiveStepContext(true));
                 }
                 await _client.SendTextAsync(text, cursorOverride);
+                RefreshFeatureBanner();
             }
             catch (Exception ex)
             {
@@ -4779,7 +4970,7 @@ namespace FreefallWindows
             if (_settings.SttMode == "brain")
             {
                 int pickedDisplayId = 0;
-                if (!wasBoardMic && !boardVisibleWithSteps && _settings.AskMonitorBeforeCapture && !_capturer.IsPrivateMode)
+                if (!wasBoardMic && !boardVisibleWithSteps && !_capturer.HasPendingSnipFrame && _settings.AskMonitorBeforeCapture && !_capturer.IsPrivateMode)
                 {
                     if (!TryPickMonitorForRequest(cursorAtRelease, out pickedDisplayId))
                     {
@@ -4822,6 +5013,7 @@ namespace FreefallWindows
                     }
                     await SyncWakeWordClientStateAsync(false);
                     await _client.SendAudioAsync(pcm, cursorAtRelease);
+                    SafeUi(RefreshFeatureBanner);
                 }
                 catch (Exception ex)
                 {
@@ -5062,6 +5254,7 @@ namespace FreefallWindows
         private async void TriggerEmergencyStop(string reason)
         {
             _hadActiveTurnInProgress = false;
+            CancelActiveRoutineReplay();
             ClearClarifyTurnState(disarmBoard: true);
             CancelFollowUpWindow(resetVisuals: false);
             _client.ResumeExecution();
@@ -5087,6 +5280,7 @@ namespace FreefallWindows
         private async void TriggerUserTakeover(string kind)
         {
             _hadActiveTurnInProgress = false;
+            CancelActiveRoutineReplay();
             ClearClarifyTurnState(disarmBoard: true);
             CancelFollowUpWindow(resetVisuals: false);
             _client.ResumeExecution();
@@ -5110,9 +5304,24 @@ namespace FreefallWindows
                     _hadActiveTurnInProgress = false;
                     ClearClarifyTurnState(disarmBoard: true);
                     CancelFollowUpWindow(resetVisuals: false);
-                    AddStatusNote("(No speech heard — hold Ctrl+Space while talking, or check Settings > Voice)");
+                    AddStatusNote("(No speech heard \u2014 hold " + _hooks.PttHotkey + " while talking, or check Settings > Voice)");
                     _overlay.Buddy.SetState(BuddyState.Idle, "");
                     UpdateBrainStatus("Ready");
+                    return;
+                }
+                if (IsLocalV050VoiceTrigger(text))
+                {
+                    AddStatusNote("Voice: " + text);
+                    _overlay.Buddy.ShowTranscript(text);
+                    var cancelTask = _client.SendNackAsync("local-command");
+                    if (cancelTask != null)
+                    {
+                        cancelTask.ContinueWith(t => { if (t.Exception != null) { } }, TaskContinuationOptions.OnlyOnFaulted);
+                    }
+                    _hadActiveTurnInProgress = false;
+                    UpdateBrainStatus("Ready");
+                    Task localTask;
+                    TryHandleLocalV050Command(text, out localTask);
                     return;
                 }
                 AddStatusNote("Voice: " + text);
@@ -5780,10 +5989,10 @@ namespace FreefallWindows
                 Ok = true,
                 UpdateAvailable = true,
                 CurrentVersion = AppUpdater.CurrentVersion,
-                LatestVersion = "0.5.0",
-                ReleaseTitle = "Updraft v0.5.0",
+                LatestVersion = "0.6.0",
+                ReleaseTitle = "Updraft v0.6.0",
                 ReleaseNotes = "1-click GitHub auto-updater",
-                DownloadUrl = "https://github.com/JSamia36/Updraft/releases/download/v0.5.0/Updraft-Windows-Setup.zip",
+                DownloadUrl = "https://github.com/JSamia36/Updraft/releases/download/v0.6.0/Updraft-Windows-Setup.zip",
                 AssetName = "Updraft-Windows-Setup.zip",
                 AssetSizeBytes = 1500000
             };
@@ -5922,12 +6131,17 @@ namespace FreefallWindows
         private void OpenHistory(string selectEntryId)
         {
             string replayPrompt = null;
+            SavedBoardSession openBoardSession = null;
             using (var dlg = new HistoryDialog(_history, selectEntryId, true))
             {
                 dlg.ReplayRequested += title =>
                 {
                     replayPrompt = title;
                     dlg.Close();
+                };
+                dlg.OpenBoardSessionRequested += sess =>
+                {
+                    openBoardSession = sess;
                 };
                 dlg.HistoryCleared += delegate
                 {
@@ -5938,10 +6152,577 @@ namespace FreefallWindows
                 };
                 dlg.ShowDialog(this);
             }
+            if (openBoardSession != null && _whiteboard != null && !_whiteboard.IsDisposed)
+            {
+                _whiteboard.LoadSavedSession(openBoardSession);
+                UpdateBoardButtonStyle();
+                AddStatusNote("Loaded Board: " + (openBoardSession.Title ?? "Saved Session"));
+                return;
+            }
             if (!string.IsNullOrWhiteSpace(replayPrompt))
             {
                 RunDryRunPrompt(replayPrompt);
             }
+        }
+
+        // =====================================================================
+        // v0.5.0 Engines: Snip-to-Ask, Watch & Notify, Teach-a-Routine & PTT Hint
+        // =====================================================================
+
+        private void UpdatePttHintUi()
+        {
+            string ptt = (_hooks != null && !string.IsNullOrWhiteSpace(_hooks.PttHotkey))
+                ? _hooks.PttHotkey
+                : SecureConfig.NormalizePttHotkey(_settings.PttHotkey);
+            if (_talkKeycap != null && !_talkKeycap.IsDisposed)
+            {
+                _talkKeycap.Text = ptt;
+                if (_toTalkLbl != null && !_toTalkLbl.IsDisposed)
+                {
+                    _toTalkLbl.Location = new Point(_talkKeycap.Right + 5, 3);
+                }
+            }
+            if (_micBtn != null && !_micBtn.IsDisposed)
+            {
+                _toolTip.SetToolTip(_micBtn, "Hold to talk (or hold " + ptt + " from any app)");
+            }
+            if (_handsFreeRow != null && !_handsFreeRow.IsDisposed)
+            {
+                string hfTip = "Hands-Free Voice (Ctrl+Shift+M) \u2014 speak naturally without holding " + ptt;
+                _toolTip.SetToolTip(_handsFreeRow, hfTip);
+                if (_handsFreeDotPanel != null) _toolTip.SetToolTip(_handsFreeDotPanel, hfTip);
+                if (_handsFreeTitleLabel != null) _toolTip.SetToolTip(_handsFreeTitleLabel, hfTip);
+                if (_handsFreeSubLabel != null) _toolTip.SetToolTip(_handsFreeSubLabel, hfTip);
+                if (_handsFreeSwitch != null) _toolTip.SetToolTip(_handsFreeSwitch, hfTip);
+            }
+            RefreshFeatureBanner();
+        }
+
+        private void UpdateSnipButtonStyle()
+        {
+            if (_footerSnipBtn == null || _footerSnipBtn.IsDisposed) return;
+            bool hasSnip = _capturer != null && _capturer.HasPendingSnipFrame;
+            if (hasSnip)
+            {
+                Color accent = FreefallTheme.Sky;
+                _footerSnipBtn.FillColor = Color.FromArgb(FreefallTheme.IsLight ? 28 : 42, accent);
+                _footerSnipBtn.TextColor = FreefallTheme.IsLight ? FreefallTheme.SkyDark : accent;
+                _footerSnipBtn.BorderColor = Color.FromArgb(145, accent);
+            }
+            else
+            {
+                _footerSnipBtn.FillColor = FreefallTheme.SurfaceSunken;
+                _footerSnipBtn.TextColor = FreefallTheme.Ink2;
+                _footerSnipBtn.BorderColor = FreefallTheme.Hairline;
+            }
+        }
+
+        private void RefreshFeatureBanner()
+        {
+            if (_featureBanner == null || _featureBanner.IsDisposed) return;
+
+            bool recording = _routineRecorder != null && _routineRecorder.IsRecording;
+            bool watching = _watcher != null && _watcher.IsWatching;
+            bool hasSnip = _capturer != null && _capturer.HasPendingSnipFrame;
+
+            if (recording)
+            {
+                _featureBannerKind = "routine";
+                int cnt = _routineRecorder.StepCount;
+                Color bg = FreefallTheme.CanopySoft;
+                Color fg = FreefallTheme.IsLight ? FreefallTheme.CanopyDeep : FreefallTheme.CanopyHi;
+                _featureBannerDotColor = FreefallTheme.Canopy;
+                _featureBanner.FillColor = bg;
+                _featureBanner.BorderColor = Color.FromArgb(135, FreefallTheme.Canopy);
+                _featureBannerDot.BackColor = bg;
+                _featureBannerLabel.BackColor = bg;
+                _featureBannerLabel.ForeColor = fg;
+                _featureBannerLabel.Text = "Recording routine (" + cnt.ToString(CultureInfo.InvariantCulture) + (cnt == 1 ? " step" : " steps") + ") \u2014 click Stop to save";
+                _featureBannerActionBtn.Text = "Stop";
+                _featureBannerActionBtn.FillColor = FreefallTheme.Canopy;
+                _featureBannerActionBtn.TextColor = Color.White;
+                _featureBannerActionBtn.BorderColor = FreefallTheme.Canopy;
+                _featureBannerShown = true;
+                _featureBanner.Visible = true;
+            }
+            else if (watching)
+            {
+                _featureBannerKind = "watch";
+                string lbl = string.IsNullOrWhiteSpace(_watcher.WatchLabel) ? "region" : _watcher.WatchLabel;
+                Color bg = FreefallTheme.SkySoft;
+                Color fg = FreefallTheme.IsLight ? FreefallTheme.SkyDark : FreefallTheme.Sky;
+                _featureBannerDotColor = FreefallTheme.Sky;
+                _featureBanner.FillColor = bg;
+                _featureBanner.BorderColor = Color.FromArgb(135, FreefallTheme.Sky);
+                _featureBannerDot.BackColor = bg;
+                _featureBannerLabel.BackColor = bg;
+                _featureBannerLabel.ForeColor = fg;
+                _featureBannerLabel.Text = "Watching: " + lbl + " \u00B7 click Stop to cancel";
+                _featureBannerActionBtn.Text = "Stop";
+                _featureBannerActionBtn.FillColor = FreefallTheme.SurfaceElevated;
+                _featureBannerActionBtn.TextColor = FreefallTheme.Ink;
+                _featureBannerActionBtn.BorderColor = FreefallTheme.Hairline;
+                _featureBannerShown = true;
+                _featureBanner.Visible = true;
+            }
+            else if (hasSnip)
+            {
+                _featureBannerKind = "snip";
+                string ptt = _hooks != null ? _hooks.PttHotkey : SecureConfig.NormalizePttHotkey(_settings.PttHotkey);
+                Color bg = FreefallTheme.SkySoft;
+                Color fg = FreefallTheme.IsLight ? FreefallTheme.SkyDark : FreefallTheme.Sky;
+                _featureBannerDotColor = FreefallTheme.Sky;
+                _featureBanner.FillColor = bg;
+                _featureBanner.BorderColor = Color.FromArgb(135, FreefallTheme.Sky);
+                _featureBannerDot.BackColor = bg;
+                _featureBannerLabel.BackColor = bg;
+                _featureBannerLabel.ForeColor = fg;
+                _featureBannerLabel.Text = string.Format(
+                    CultureInfo.InvariantCulture,
+                    "Snip ready ({0}\u00D7{1} px) \u2014 type or hold {2} to ask!",
+                    _pendingSnipWidth,
+                    _pendingSnipHeight,
+                    ptt);
+                _featureBannerActionBtn.Text = "Clear";
+                _featureBannerActionBtn.FillColor = FreefallTheme.SurfaceElevated;
+                _featureBannerActionBtn.TextColor = FreefallTheme.Ink;
+                _featureBannerActionBtn.BorderColor = FreefallTheme.Hairline;
+                _featureBannerShown = true;
+                _featureBanner.Visible = true;
+                if (_promptBox != null && _promptBox.IsHandleCreated)
+                {
+                    Win32.SetCueBanner(_promptBox.Handle, "Ask about your snipped region...");
+                }
+            }
+            else
+            {
+                bool wasShown = _featureBannerShown;
+                _featureBannerKind = "";
+                _featureBannerShown = false;
+                _featureBanner.Visible = false;
+                if (_promptBox != null && _promptBox.IsHandleCreated)
+                {
+                    Win32.SetCueBanner(_promptBox.Handle, "Ask Updraft to do something");
+                }
+                if (wasShown)
+                {
+                    Relayout(positionOnScreen: false);
+                }
+            }
+
+            if (_trayWatchItem != null)
+            {
+                _trayWatchItem.Text = watching ? ("Stop Watching (" + (_watcher.WatchLabel ?? "region") + ")") : "Watch && Notify (Render / Build)...";
+            }
+            if (_trayTeachRoutineItem != null)
+            {
+                _trayTeachRoutineItem.Text = recording ? "Stop && Save Routine Recording" : "Teach a Routine (Record Clicks && Keys)";
+            }
+
+            UpdateSnipButtonStyle();
+            _featureBannerDot.Invalidate();
+            if (_featureBannerShown)
+            {
+                Relayout(positionOnScreen: false);
+            }
+        }
+
+        private void OnFeatureBannerActionClicked()
+        {
+            if (_featureBannerKind == "routine")
+            {
+                StopAndSaveRoutineRecording();
+            }
+            else if (_featureBannerKind == "watch")
+            {
+                if (_watcher != null) _watcher.StopWatch();
+                AddStatusNote("Stopped Watch & Notify");
+                RefreshFeatureBanner();
+            }
+            else if (_featureBannerKind == "snip")
+            {
+                _capturer.ClearOneShotSnipFrame();
+                _pendingSnipWidth = 0;
+                _pendingSnipHeight = 0;
+                RefreshFeatureBanner();
+            }
+        }
+
+        private void TriggerSnipToAsk()
+        {
+            if (IsDisposed || _cleanedUp) return;
+            bool wasVisible = Visible && WindowState != FormWindowState.Minimized;
+            if (wasVisible)
+            {
+                Hide();
+                Application.DoEvents();
+                System.Threading.Thread.Sleep(60);
+            }
+
+            Rectangle? region = null;
+            try
+            {
+                region = SnipOverlayForm.CaptureRegionDialog("Drag to Snip & Ask (1:1 crisp capture) \u00B7 Esc to cancel");
+            }
+            catch (Exception ex)
+            {
+                AppendLog("[snip error] " + ex.Message);
+            }
+
+            if (region.HasValue)
+            {
+                CapturedFrame frame = _capturer.CaptureRegionNative(region.Value);
+                if (frame != null)
+                {
+                    _capturer.SetOneShotSnipFrame(frame);
+                    _pendingSnipWidth = frame.Width;
+                    _pendingSnipHeight = frame.Height;
+                    _sounds.PlayStep();
+                    ShowAndActivatePopover();
+                    RefreshFeatureBanner();
+                    AddStatusNote(string.Format(CultureInfo.InvariantCulture, "Snip ready ({0}\u00D7{1} px)", frame.Width, frame.Height));
+                    try { _promptBox.Focus(); } catch { }
+                    return;
+                }
+            }
+
+            if (wasVisible)
+            {
+                ShowAndActivatePopover();
+            }
+        }
+
+        private void StartWatchAndNotifyFlow(string suggestedLabel)
+        {
+            if (IsDisposed || _cleanedUp) return;
+            bool wasVisible = Visible && WindowState != FormWindowState.Minimized;
+            if (wasVisible)
+            {
+                Hide();
+                Application.DoEvents();
+                System.Threading.Thread.Sleep(60);
+            }
+
+            Rectangle? region = null;
+            try
+            {
+                region = SnipOverlayForm.CaptureRegionDialog("Drag over progress bar or build output to Watch & Notify \u00B7 Esc to cancel");
+            }
+            catch (Exception ex)
+            {
+                AppendLog("[watch snip error] " + ex.Message);
+            }
+
+            if (region.HasValue)
+            {
+                string label = (suggestedLabel ?? "").Trim();
+                if (string.IsNullOrEmpty(label))
+                {
+                    string activeApp = (GetActiveAppName() ?? "").ToLowerInvariant();
+                    if (activeApp.IndexOf("resolve", StringComparison.Ordinal) >= 0) label = "DaVinci render";
+                    else if (activeApp.IndexOf("code", StringComparison.Ordinal) >= 0 || activeApp.IndexOf("terminal", StringComparison.Ordinal) >= 0 || activeApp.IndexOf("powershell", StringComparison.Ordinal) >= 0) label = "build output";
+                    else label = "screen activity";
+                }
+                try
+                {
+                    _watcher.StartWatch(region.Value, label, WatchMode.UntilSettled);
+                    _sounds.PlayStep();
+                    AddStatusNote("Watching: " + label);
+                    RefreshFeatureBanner();
+                }
+                catch (Exception ex)
+                {
+                    AppendLog("[watch start error] " + ex.Message);
+                }
+            }
+
+            if (wasVisible)
+            {
+                ShowAndActivatePopover();
+            }
+        }
+
+        private void OnScreenWatchStatusChanged(string status)
+        {
+            if (string.IsNullOrWhiteSpace(status)) return;
+            SafeUi(() =>
+            {
+                if (_watcher != null && _watcher.IsWatching && _featureBannerKind == "watch" && _featureBannerLabel != null && !_featureBannerLabel.IsDisposed)
+                {
+                    _featureBannerLabel.Text = status + " \u00B7 click Stop";
+                }
+            });
+        }
+
+        private void OnScreenWatchTriggered(string label, string reason)
+        {
+            SafeUi(() =>
+            {
+                string cleanLabel = string.IsNullOrWhiteSpace(label) ? "watched task" : label.Trim();
+                RefreshFeatureBanner();
+                _sounds.PlayDone();
+                _voice.Speak("Your " + cleanLabel + " just finished!", true);
+                string cardMsg = "Watch Complete: " + cleanLabel;
+                if (!string.IsNullOrWhiteSpace(reason))
+                {
+                    cardMsg += "\n\n" + reason.Trim();
+                }
+                _explainCard.ShowAnswer(cardMsg, Location, false);
+                AddStatusNote("Watch Complete: " + cleanLabel);
+            });
+        }
+
+        private void ToggleRoutineRecording()
+        {
+            if (_routineRecorder == null) return;
+            if (_routineRecorder.IsRecording)
+            {
+                StopAndSaveRoutineRecording();
+            }
+            else
+            {
+                string appHint = GetActiveAppName();
+                _routineRecorder.StartRecording(appHint);
+                _sounds.PlayListenStart();
+                AddStatusNote("Recording routine — perform your clicks & keys, then click Stop");
+                RefreshFeatureBanner();
+            }
+        }
+
+        private void StopAndSaveRoutineRecording()
+        {
+            if (_routineRecorder == null || !_routineRecorder.IsRecording) return;
+            int stepCount = _routineRecorder.StepCount;
+            string appHint = _routineRecorder.AppHint;
+            SavedRoutine recorded = _routineRecorder.StopRecording("New Routine");
+            _sounds.PlayListenStop();
+            RefreshFeatureBanner();
+
+            if (recorded == null || recorded.Steps == null || recorded.Steps.Count == 0)
+            {
+                AddStatusNote("Routine recording stopped (0 steps recorded)");
+                return;
+            }
+
+            using (var nameDlg = new SaveRoutineNameDialog(recorded.Steps.Count, appHint))
+            {
+                if (nameDlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(nameDlg.RoutineName))
+                {
+                    recorded.Name = nameDlg.RoutineName.Trim();
+                    RoutineStore.AddOrUpdate(recorded);
+                    AddStatusNote("Saved routine \"" + recorded.Name + "\" (" + stepCount + " steps)");
+                    _voice.Speak("Saved routine " + recorded.Name + ".", true);
+                }
+                else
+                {
+                    AddStatusNote("Discarded routine recording");
+                }
+            }
+        }
+
+        private void OnRoutineStepRecorded(RoutineStep step, int totalSteps)
+        {
+            SafeUi(RefreshFeatureBanner);
+        }
+
+        private void OnRoutineStatusChanged(string status)
+        {
+            SafeUi(RefreshFeatureBanner);
+        }
+
+        private void OpenRoutineManagerDialog()
+        {
+            if (IsDisposed || _cleanedUp) return;
+            bool startRecord = false;
+            SavedRoutine runRoutine = null;
+            using (var dlg = new RoutineManagerDialog())
+            {
+                dlg.RecordNewRequested += delegate { startRecord = true; };
+                dlg.RunRoutineRequested += r => { runRoutine = r; };
+                dlg.ShowDialog(this);
+            }
+            if (startRecord)
+            {
+                ToggleRoutineRecording();
+            }
+            else if (runRoutine != null)
+            {
+                var ignored = ReplayRoutineAsync(runRoutine);
+            }
+        }
+
+        private void CancelActiveRoutineReplay()
+        {
+            CancellationTokenSource cts = Interlocked.Exchange(ref _routineReplayCts, null);
+            if (cts != null)
+            {
+                try { cts.Cancel(); } catch { }
+                try { cts.Dispose(); } catch { }
+            }
+        }
+
+        private async Task ReplayRoutineAsync(SavedRoutine routine)
+        {
+            if (routine == null || IsDisposed || _cleanedUp) return;
+            if (!_settings.DriveConsent)
+            {
+                bool ok = await PromptEnableAutoDriveConsentAsync();
+                if (!ok) return;
+            }
+
+            CancelActiveRoutineReplay();
+            var cts = new CancellationTokenSource();
+            _routineReplayCts = cts;
+
+            AddStatusNote("Running routine: " + routine.Name + " (" + (routine.Steps != null ? routine.Steps.Count : 0) + " steps)");
+            _overlay.Buddy.SetState(BuddyState.Working, "Routine");
+            UpdateBrainStatus("Working");
+
+            try
+            {
+                if (Win32.IsForegroundOwnProcess(OwnPid))
+                {
+                    Win32.FocusExternalWindow(OwnPid, Win32.LastExternalHwnd);
+                    await Task.Delay(80, cts.Token);
+                }
+                RoutineReplayResult res = await _routineReplayer.ReplayAsync(routine, cts.Token, _settings.DriveConsent);
+                if (res != null && res.Ok)
+                {
+                    _sounds.PlayDone();
+                    AddStatusNote("Routine done: " + routine.Name + " (" + res.StepsExecuted + "/" + res.TotalSteps + ")");
+                    _overlay.Buddy.SetState(BuddyState.Done, "Done");
+                }
+                else if (res != null && res.Cancelled)
+                {
+                    AddStatusNote("Routine cancelled: " + routine.Name);
+                    _overlay.Buddy.SetState(BuddyState.Paused, "Stopped");
+                }
+                else
+                {
+                    _sounds.PlayError();
+                    string err = (res != null && !string.IsNullOrWhiteSpace(res.Error)) ? res.Error : "Routine replay failed";
+                    AddStatusNote("Routine error: " + err);
+                    _overlay.Buddy.SetState(BuddyState.Error, "Error");
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                AddStatusNote("Routine cancelled: " + routine.Name);
+                _overlay.Buddy.SetState(BuddyState.Paused, "Stopped");
+            }
+            finally
+            {
+                if (ReferenceEquals(_routineReplayCts, cts))
+                {
+                    _routineReplayCts = null;
+                }
+                try { cts.Dispose(); } catch { }
+                UpdateBrainStatus("Ready");
+            }
+        }
+
+        private static bool TryExtractRoutineQuery(string text, out string routineQuery)
+        {
+            routineQuery = "";
+            string s = (text ?? "").Trim().TrimEnd('.', '!', '?');
+            if (s.Length < 11) return false;
+            string low = s.ToLowerInvariant();
+            string[] prefixes = new[]
+            {
+                "run routine ",
+                "replay routine ",
+                "play routine ",
+                "execute routine ",
+                "run my routine ",
+                "run the routine "
+            };
+            for (int i = 0; i < prefixes.Length; i++)
+            {
+                if (low.StartsWith(prefixes[i], StringComparison.Ordinal))
+                {
+                    routineQuery = s.Substring(prefixes[i].Length).Trim().Trim('"', '\'');
+                    return !string.IsNullOrEmpty(routineQuery);
+                }
+            }
+            return false;
+        }
+
+        private bool TryExtractWatchRequest(string text, out string watchLabel)
+        {
+            watchLabel = "";
+            string low = (text ?? "").Trim().ToLowerInvariant().TrimEnd('.', '!', '?');
+            if (string.IsNullOrEmpty(low)) return false;
+
+            bool matches =
+                low.IndexOf("watch this render", StringComparison.Ordinal) >= 0 ||
+                low.IndexOf("watch the render", StringComparison.Ordinal) >= 0 ||
+                low.IndexOf("watch this build", StringComparison.Ordinal) >= 0 ||
+                low.IndexOf("watch the build", StringComparison.Ordinal) >= 0 ||
+                low.IndexOf("watch this download", StringComparison.Ordinal) >= 0 ||
+                low.IndexOf("watch this export", StringComparison.Ordinal) >= 0 ||
+                low.IndexOf("watch & notify", StringComparison.Ordinal) >= 0 ||
+                low.IndexOf("watch and notify", StringComparison.Ordinal) >= 0 ||
+                ((low.IndexOf("tell me when", StringComparison.Ordinal) >= 0 ||
+                  low.IndexOf("notify me when", StringComparison.Ordinal) >= 0 ||
+                  low.IndexOf("let me know when", StringComparison.Ordinal) >= 0) &&
+                 (low.IndexOf("finish", StringComparison.Ordinal) >= 0 ||
+                  low.IndexOf("done", StringComparison.Ordinal) >= 0 ||
+                  low.IndexOf("complete", StringComparison.Ordinal) >= 0));
+
+            if (!matches) return false;
+
+            if (low.IndexOf("davinci", StringComparison.Ordinal) >= 0 || low.IndexOf("resolve", StringComparison.Ordinal) >= 0)
+                watchLabel = "DaVinci render";
+            else if (low.IndexOf("render", StringComparison.Ordinal) >= 0)
+                watchLabel = (GetActiveAppName() ?? "").IndexOf("resolve", StringComparison.OrdinalIgnoreCase) >= 0 ? "DaVinci render" : "render";
+            else if (low.IndexOf("build", StringComparison.Ordinal) >= 0 || low.IndexOf("compile", StringComparison.Ordinal) >= 0)
+                watchLabel = "build";
+            else if (low.IndexOf("download", StringComparison.Ordinal) >= 0)
+                watchLabel = "download";
+            else if (low.IndexOf("export", StringComparison.Ordinal) >= 0)
+                watchLabel = "export";
+            else
+                watchLabel = "watched task";
+            return true;
+        }
+
+        private bool IsLocalV050VoiceTrigger(string text)
+        {
+            string q;
+            if (TryExtractRoutineQuery(text, out q)) return true;
+            string lbl;
+            if (TryExtractWatchRequest(text, out lbl)) return true;
+            return false;
+        }
+
+        private bool TryHandleLocalV050Command(string text, out Task runningTask)
+        {
+            runningTask = null;
+            string routineQuery;
+            if (TryExtractRoutineQuery(text, out routineQuery))
+            {
+                SavedRoutine found = RoutineStore.FindByName(routineQuery);
+                if (found != null)
+                {
+                    runningTask = ReplayRoutineAsync(found);
+                }
+                else
+                {
+                    string msg = "No saved routine matched \"" + routineQuery + "\". Open Ctrl+K \u2192 Manage / Run Routines to view or record one.";
+                    AddStatusNote(msg);
+                    _voice.Speak("I couldn't find a saved routine named " + routineQuery + ".", true);
+                }
+                return true;
+            }
+
+            string watchLabel;
+            if (TryExtractWatchRequest(text, out watchLabel))
+            {
+                StartWatchAndNotifyFlow(watchLabel);
+                return true;
+            }
+
+            return false;
         }
 
         private void ShowOnboardingModal()
@@ -6145,6 +6926,9 @@ namespace FreefallWindows
             try { if (_activeMic != null) { _activeMic.Dispose(); _activeMic = null; } } catch { }
             try { _handsFree.Dispose(); } catch { }
             try { _livePlayer.Dispose(); } catch { }
+            try { CancelActiveRoutineReplay(); } catch { }
+            try { if (_watcher != null) _watcher.Dispose(); } catch { }
+            try { if (_routineRecorder != null) _routineRecorder.Dispose(); } catch { }
             try { _hooks.Dispose(); } catch { }
             try { _sounds.Dispose(); } catch { }
             try { _voice.Dispose(); } catch { }
@@ -6154,6 +6938,7 @@ namespace FreefallWindows
             try { if (_modelMenu != null) { _modelMenu.Dispose(); _modelMenu = null; } } catch { }
             try { if (_monitorMenu != null) { _monitorMenu.Dispose(); _monitorMenu = null; } } catch { }
             try { if (_whiteboardHotkeyRegistered && IsHandleCreated) UnregisterHotKey(Handle, HOTKEY_ID_WHITEBOARD); } catch { }
+            try { if (_snipHotkeyRegistered && IsHandleCreated) UnregisterHotKey(Handle, HOTKEY_ID_SNIP); } catch { }
             try { if (_penDock != null && !_penDock.IsDisposed) _penDock.Close(); } catch { }
             try { if (_explainCard != null && !_explainCard.IsDisposed) _explainCard.Close(); } catch { }
             try { if (_whiteboard != null && !_whiteboard.IsDisposed) _whiteboard.Close(); } catch { }

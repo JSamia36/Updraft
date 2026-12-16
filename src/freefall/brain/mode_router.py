@@ -67,7 +67,7 @@ _DRY_RUN_STRONG = re.compile(
 _PREVIEW_WORD = re.compile(r"\bpreview\b", re.I)
 _PREVIEW_UI_QUESTION = re.compile(
     r"^(?:what(?:'s|\s+is|\s+does|\s+are)|where(?:'s|\s+is|\s+are)|why\b|explain\b|describe\b"
-    r"|point\s+(?:to|at)\b|highlight\b|circle\b)",
+    r"|point\s+(?:to|at)\b|highlight\b|circle\b|fullscreen\s+preview\b)",
     re.I,
 )
 
@@ -144,15 +144,20 @@ _FIND_BUGS_GUIDE = re.compile(
 
 # 3. Clear imperative action verbs and phrases (sorted longest-first for multi-word matches).
 _ACTION_VERBS = (
-    r"double[\s-]?click|right[\s-]?click|color\s+grade|switch\s+to|fill\s+out|fill\s+in|"
-    r"auto[\s-]?fit|turn\s+(?:on|off|up|down)|go\s+to|ripple\s+delete|"
+    r"double[\s-]?click|right[\s-]?click|cinematic\s+(?:color\s+)?grade|color\s+grade|"
+    r"picture[\s-]+in[\s-]+picture|voice\s+isolation|clear\s+in\s+and\s+out|"
+    r"switch\s+to|fill\s+out|fill\s+in|auto[\s-]?fit|auto[\s-]?sync|turn\s+(?:on|off|up|down)|"
+    r"go\s+to|ripple\s+delete|lift\s+delete|warm\s+up|clean\s+up|punch\s+in|"
+    r"freeze\s+frame|grab\s+still|fast\s+forward|step\s+(?:forward|back)|"
+    r"jump\s+(?:forward|back)|skip\s+(?:forward|back)|mark\s+(?:in|out)|"
     r"click|type|press|open|launch|close|switch|navigate|scroll|zoom|drag|move|"
     r"play|pause|split|cut|trim|ripple|delete|remove|erase|add|insert|create|make|build|"
     r"put|populate|enter|draft|compose|generate|duplicate|calculate|bold|italicize|underline|"
     r"edit|modify|fix|change|update|refactor|rename|replace|save|undo|redo|copy|paste|"
     r"export|render|apply|set|toggle|enable|disable|mute|unmute|volume|"
     r"search|find|run|start|stop|adjust|increase|decrease|boost|lower|"
-    r"select|submit|send|write"
+    r"select|submit|send|write|sync(?:hronize|hronise)?|normalize|isolate|"
+    r"bypass|reset|link|unlink|loop|rewind|reverse|retime"
 )
 
 _IMPERATIVE_ACTION = re.compile(rf"^(?:{_ACTION_VERBS})\b", re.I)

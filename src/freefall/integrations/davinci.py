@@ -190,11 +190,181 @@ def davinci_status() -> dict[str, Any]:
     }
 
 
+def _parse_fps(raw: Any) -> float | None:
+    if raw is None:
+        return None
+    try:
+        val = float(raw)
+        return val if val > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _resolve_resolution(tl: Any, proj: Any) -> str | None:
+    w = _safe_call(tl, "GetSetting", "timelineResolutionWidth") if tl is not None else None
+    h = _safe_call(tl, "GetSetting", "timelineResolutionHeight") if tl is not None else None
+    if not w and proj is not None:
+        w = _safe_call(proj, "GetSetting", "timelineResolutionWidth")
+    if not h and proj is not None:
+        h = _safe_call(proj, "GetSetting", "timelineResolutionHeight")
+    if w and h:
+        try:
+            wi, hi = int(float(w)), int(float(h))
+            if wi > 0 and hi > 0:
+                return f"{wi}x{hi}"
+        except (TypeError, ValueError):
+            return f"{w}x{h}"
+    return None
+
+
+def get_project_summary() -> dict[str, Any]:
+    """Return rich DaVinci Resolve project/timeline summary, or graceful unavailable payload.
+
+    Includes: available, reason, page, project, timeline, fps, resolution,
+    video_tracks, audio_tracks, track_count, and timecode.
+    """
+    resolve, reason = _connect()
+    if resolve is None:
+        return {
+            "available": False,
+            "reason": reason,
+            "note": FALLBACK_NOTE,
+            "page": None,
+            "project": None,
+            "timeline": None,
+            "fps": None,
+            "resolution": None,
+            "video_tracks": None,
+            "audio_tracks": None,
+            "track_count": None,
+            "timecode": None,
+        }
+
+    page = _safe_call(resolve, "GetCurrentPage")
+    pm = _safe_call(resolve, "GetProjectManager")
+    proj = _safe_call(pm, "GetCurrentProject") if pm is not None else None
+    project_name = _safe_call(proj, "GetName") if proj is not None else None
+    tl = _safe_call(proj, "GetCurrentTimeline") if proj is not None else None
+    timeline_name = _safe_call(tl, "GetName") if tl is not None else None
+    timecode = _safe_call(tl, "GetCurrentTimecode") if tl is not None else None
+    video_tracks = _safe_call(tl, "GetTrackCount", "video") if tl is not None else None
+    audio_tracks = _safe_call(tl, "GetTrackCount", "audio") if tl is not None else None
+    fps_raw = _safe_call(tl, "GetSetting", "timelineFrameRate") if tl is not None else None
+    if fps_raw is None and proj is not None:
+        fps_raw = _safe_call(proj, "GetSetting", "timelineFrameRate")
+    fps = _parse_fps(fps_raw)
+    resolution = _resolve_resolution(tl, proj)
+    track_count: int | None = None
+    if isinstance(video_tracks, int) or isinstance(audio_tracks, int):
+        track_count = int(video_tracks or 0) + int(audio_tracks or 0)
+
+    return {
+        "available": True,
+        "reason": reason,
+        "page": page,
+        "project": project_name,
+        "timeline": timeline_name,
+        "fps": fps,
+        "resolution": resolution,
+        "video_tracks": video_tracks,
+        "audio_tracks": audio_tracks,
+        "track_count": track_count,
+        "timecode": timecode,
+    }
+
+
+def add_marker(
+    color: str = "Blue",
+    name: str = "Marker",
+    note: str = "",
+    *,
+    frame: int | None = None,
+    duration: int = 1,
+) -> dict[str, Any]:
+    """Add a timeline marker at the current playhead (or `frame`) via Resolve Scripting API."""
+    kwargs: dict[str, Any] = {
+        "color": color,
+        "name": name,
+        "note": note,
+        "duration": duration,
+    }
+    if frame is not None:
+        kwargs["frame"] = frame
+    return davinci_action("add_marker", **kwargs)
+
+
+def list_davinci_workflows() -> list[dict[str, Any]]:
+    """Return the curated catalog of multi-step DaVinci Resolve editing workflows."""
+    from ..brain.workflow_presets import WORKFLOW_PRESETS
+
+    out: list[dict[str, Any]] = []
+    for preset in WORKFLOW_PRESETS:
+        if any(a in ("davinci", "resolve") for a in preset.apps):
+            out.append(
+                {
+                    "id": preset.id,
+                    "trigger": preset.trigger,
+                    "title": preset.title,
+                    "apps": list(preset.apps),
+                    "hint": preset.hint,
+                }
+            )
+    return out
+
+
+def list_davinci_shortcuts() -> dict[str, str]:
+    """Return a clean voice-phrase -> key-chord lookup map for DaVinci Resolve."""
+    from .. import instant
+
+    mod = "ctrl" if sys.platform == "win32" else "cmd"
+    shortcuts: dict[str, str] = {}
+    for page_name, keys in instant._DAVINCI_PAGE_KEYS.items():
+        shortcuts[f"{page_name} page"] = "+".join(keys)
+    for phrase, keys in instant._DAVINCI_COMMANDS.items():
+        mapped = [
+            mod if k == "MOD" else ("alt" if k == "option" else k)
+            for k in keys
+        ]
+        shortcuts[phrase] = "+".join(mapped)
+    shortcuts["save project"] = f"{mod}+s"
+    return shortcuts
+
+
+def davinci_context_hint(*, include_live_status: bool = True) -> str:
+    """Return a compact planner context hint combining live Resolve status (if connected) and workflows."""
+    parts: list[str] = []
+    if include_live_status:
+        summary = get_project_summary()
+        if summary.get("available"):
+            meta: list[str] = []
+            if summary.get("project"):
+                meta.append(f"project={summary['project']!r}")
+            if summary.get("timeline"):
+                meta.append(f"timeline={summary['timeline']!r}")
+            if summary.get("page"):
+                meta.append(f"page={summary['page']}")
+            if summary.get("resolution"):
+                meta.append(str(summary["resolution"]))
+            if summary.get("fps"):
+                meta.append(f"{summary['fps']:g}fps")
+            if summary.get("track_count") is not None:
+                meta.append(f"tracks={summary['track_count']} (V{summary.get('video_tracks') or 0}/A{summary.get('audio_tracks') or 0})")
+            if summary.get("timecode"):
+                meta.append(f"tc={summary['timecode']}")
+            if meta:
+                parts.append("DaVinci Resolve Live API: " + ", ".join(meta) + ".")
+    triggers = [wf["trigger"] for wf in list_davinci_workflows()]
+    if triggers:
+        parts.append("DaVinci workflows available: " + ", ".join(triggers) + ".")
+    return " ".join(parts)
+
+
 def davinci_action(action: str, **kwargs: Any) -> dict[str, Any]:
     """Execute a safe DaVinci Resolve scripting action with graceful degradation.
 
     Supported actions:
       - `status`
+      - `project_summary` (alias `summary`)
       - `open_page` (`page` in media/cut/edit/fusion/color/fairlight/deliver)
       - `add_marker` (`name`, `note`, `color`, optional `frame`, `duration`)
       - `list_timelines`
@@ -203,6 +373,8 @@ def davinci_action(action: str, **kwargs: Any) -> dict[str, Any]:
     act = (action or "").strip().lower()
     if act == "status":
         return davinci_status()
+    if act in {"project_summary", "summary"}:
+        return get_project_summary()
     if act not in {"open_page", "add_marker", "list_timelines", "create_timeline"}:
         return {
             "available": False,

@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
 
 namespace FreefallWindows
 {
@@ -184,18 +187,36 @@ namespace FreefallWindows
         }
     }
 
+    public sealed class PttHotkeySpec
+    {
+        public string CanonicalName = "Ctrl+Space";
+        public int TriggerVk = Win32.VK_SPACE;
+        public bool RequireCtrl = true;
+        public bool RequireShift;
+        public bool RequireAlt;
+    }
+
     /// <summary>
     /// Global listen-only Win32 low-level keyboard and mouse hooks.
-    /// - Hold Ctrl+Space anywhere on Windows -> Push-to-Talk start/stop
-    /// - Ctrl+Shift+Space anywhere on Windows -> Toggle Freefall popover
+    /// - Hold configured Push-to-Talk preset anywhere on Windows (default Ctrl+Space) -> Push-to-Talk start/stop
+    /// - Ctrl+Shift+Space anywhere on Windows -> Toggle Freefall popover (unless remapped as PTT)
     /// - Ctrl+Shift+M anywhere on Windows -> Toggle Hands-Free continuous voice mode
     /// - Double-tap Esc within 1 second anywhere -> Emergency Stop
     /// - Ctrl+Shift+D -> Toggle Epic Pen draw mode
+    /// - Optional Teach-a-Routine click/key recording (skips own window and injected events)
     /// - Real user mouse/keyboard input (ignoring OUR_TAG, filtered by InputArbiter) -> User takeover signal
     /// </summary>
     public sealed class SafetyHooks : IDisposable
     {
         private const int VK_M = 0x4D;
+        private const int VK_MENU = 0x12;
+        private const int VK_RMENU = 0xA5;
+        private const int VK_LWIN = 0x5B;
+        private const int VK_RWIN = 0x5C;
+        private const int VK_F9 = 0x78;
+        private const int VK_F10 = 0x79;
+
+        private static readonly int OwnPid = Process.GetCurrentProcess().Id;
 
         private readonly Win32.LowLevelProc _kbProc;
         private readonly Win32.LowLevelProc _mouseProc;
@@ -204,14 +225,48 @@ namespace FreefallWindows
 
         private readonly Stopwatch _clock = Stopwatch.StartNew();
         private readonly InputArbiter _arbiter = new InputArbiter();
+        private readonly object _pttLock = new object();
+        private string _pttHotkey = "Ctrl+Space";
+        private PttHotkeySpec _pttSpec = ParsePttPreset("Ctrl+Space");
         private bool _pttActive = false;
         private bool _togglePopoverHeld = false;
         private bool _toggleHandsFreeHeld = false;
+        private volatile bool _recordingEnabled = false;
+
+        private readonly object _recQueueLock = new object();
+        private readonly Queue<Action> _recQueue = new Queue<Action>();
+        private bool _recDraining = false;
 
         /// <summary>
         /// Pointer takeover sensitivity: "sensitive" | "standard" | "assistive".
         /// </summary>
         public string Tolerance = "standard";
+
+        /// <summary>
+        /// Active Push-to-Talk hotkey preset ("Ctrl+Space", "Alt+Space", "Ctrl+Shift+Space",
+        /// "Ctrl+Alt+Space", "F9", or "F10"). Defaults safely to "Ctrl+Space".
+        /// </summary>
+        public string PttHotkey
+        {
+            get
+            {
+                lock (_pttLock) { return _pttHotkey; }
+            }
+            set
+            {
+                PttHotkeySpec parsed = ParsePttPreset(value);
+                lock (_pttLock)
+                {
+                    _pttSpec = parsed;
+                    _pttHotkey = parsed.CanonicalName;
+                }
+            }
+        }
+
+        public bool IsRecordingEnabled
+        {
+            get { return _recordingEnabled; }
+        }
 
         /// <summary>
         /// When true, suppresses RealUserInput takeover signals (while keeping Esc / Escx2 ALWAYS active).
@@ -242,11 +297,326 @@ namespace FreefallWindows
         public event Action PushToTalkPressed;
         public event Action PushToTalkReleased;
         public event Action<string> RealUserInput;
+        public event Action<int, int, string> RecordedClick;
+        public event Action<string> RecordedKeyCombo;
 
         public SafetyHooks()
         {
             _kbProc = KeyboardCallback;
             _mouseProc = MouseCallback;
+        }
+
+        public void SetRecordingEnabled(bool enabled)
+        {
+            _recordingEnabled = enabled;
+            if (!enabled)
+            {
+                lock (_recQueueLock)
+                {
+                    _recQueue.Clear();
+                }
+            }
+        }
+
+        public static bool TryParsePttPreset(string preset, out PttHotkeySpec spec)
+        {
+            spec = null;
+            if (string.IsNullOrWhiteSpace(preset)) return false;
+            string norm = preset.Trim().Replace(" ", "").ToLowerInvariant();
+            switch (norm)
+            {
+                case "ctrl+space":
+                case "control+space":
+                    spec = new PttHotkeySpec
+                    {
+                        CanonicalName = "Ctrl+Space",
+                        TriggerVk = Win32.VK_SPACE,
+                        RequireCtrl = true,
+                        RequireShift = false,
+                        RequireAlt = false
+                    };
+                    return true;
+                case "alt+space":
+                case "option+space":
+                    spec = new PttHotkeySpec
+                    {
+                        CanonicalName = "Alt+Space",
+                        TriggerVk = Win32.VK_SPACE,
+                        RequireCtrl = false,
+                        RequireShift = false,
+                        RequireAlt = true
+                    };
+                    return true;
+                case "ctrl+shift+space":
+                case "control+shift+space":
+                    spec = new PttHotkeySpec
+                    {
+                        CanonicalName = "Ctrl+Shift+Space",
+                        TriggerVk = Win32.VK_SPACE,
+                        RequireCtrl = true,
+                        RequireShift = true,
+                        RequireAlt = false
+                    };
+                    return true;
+                case "ctrl+alt+space":
+                case "control+alt+space":
+                    spec = new PttHotkeySpec
+                    {
+                        CanonicalName = "Ctrl+Alt+Space",
+                        TriggerVk = Win32.VK_SPACE,
+                        RequireCtrl = true,
+                        RequireShift = false,
+                        RequireAlt = true
+                    };
+                    return true;
+                case "f9":
+                    spec = new PttHotkeySpec
+                    {
+                        CanonicalName = "F9",
+                        TriggerVk = VK_F9,
+                        RequireCtrl = false,
+                        RequireShift = false,
+                        RequireAlt = false
+                    };
+                    return true;
+                case "f10":
+                    spec = new PttHotkeySpec
+                    {
+                        CanonicalName = "F10",
+                        TriggerVk = VK_F10,
+                        RequireCtrl = false,
+                        RequireShift = false,
+                        RequireAlt = false
+                    };
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        public static PttHotkeySpec ParsePttPreset(string preset)
+        {
+            PttHotkeySpec parsed;
+            if (TryParsePttPreset(preset, out parsed) && parsed != null)
+            {
+                return parsed;
+            }
+            return new PttHotkeySpec
+            {
+                CanonicalName = "Ctrl+Space",
+                TriggerVk = Win32.VK_SPACE,
+                RequireCtrl = true,
+                RequireShift = false,
+                RequireAlt = false
+            };
+        }
+
+        public static bool SelfTestHotkeys(out string error)
+        {
+            error = null;
+            try
+            {
+                string[] presets = SecureConfig.SupportedPttHotkeys;
+                for (int i = 0; i < presets.Length; i++)
+                {
+                    PttHotkeySpec spec;
+                    if (!TryParsePttPreset(presets[i], out spec) || spec == null)
+                    {
+                        error = "Failed to parse supported preset: " + presets[i];
+                        return false;
+                    }
+                    if (!string.Equals(spec.CanonicalName, presets[i], StringComparison.Ordinal))
+                    {
+                        error = "Canonical name mismatch for " + presets[i] + ": got " + spec.CanonicalName;
+                        return false;
+                    }
+                }
+
+                PttHotkeySpec altSpace = ParsePttPreset("  alt + space ");
+                if (altSpace.CanonicalName != "Alt+Space" || !altSpace.RequireAlt || altSpace.RequireCtrl || altSpace.TriggerVk != Win32.VK_SPACE)
+                {
+                    error = "Whitespace/case parsing failed for Alt+Space";
+                    return false;
+                }
+
+                PttHotkeySpec f9 = ParsePttPreset("f9");
+                if (f9.CanonicalName != "F9" || f9.TriggerVk != VK_F9 || f9.RequireCtrl || f9.RequireShift || f9.RequireAlt)
+                {
+                    error = "F9 parsing failed";
+                    return false;
+                }
+
+                PttHotkeySpec ctrlAlt = ParsePttPreset("Ctrl+Alt+Space");
+                if (!ctrlAlt.RequireCtrl || !ctrlAlt.RequireAlt || ctrlAlt.RequireShift || ctrlAlt.TriggerVk != Win32.VK_SPACE)
+                {
+                    error = "Ctrl+Alt+Space parsing failed";
+                    return false;
+                }
+
+                PttHotkeySpec invalidOut;
+                if (TryParsePttPreset("Ctrl+Banana", out invalidOut))
+                {
+                    error = "TryParsePttPreset accepted invalid preset";
+                    return false;
+                }
+
+                PttHotkeySpec fallback = ParsePttPreset("Ctrl+Banana");
+                if (fallback.CanonicalName != "Ctrl+Space" || !fallback.RequireCtrl || fallback.TriggerVk != Win32.VK_SPACE)
+                {
+                    error = "Fallback for invalid preset did not default to Ctrl+Space";
+                    return false;
+                }
+
+                using (var hooks = new SafetyHooks())
+                {
+                    if (hooks.PttHotkey != "Ctrl+Space")
+                    {
+                        error = "Default SafetyHooks.PttHotkey was not Ctrl+Space";
+                        return false;
+                    }
+                    hooks.PttHotkey = "f10";
+                    if (hooks.PttHotkey != "F10")
+                    {
+                        error = "SafetyHooks.PttHotkey did not normalize f10 -> F10";
+                        return false;
+                    }
+                    hooks.PttHotkey = "invalid-preset";
+                    if (hooks.PttHotkey != "Ctrl+Space")
+                    {
+                        error = "SafetyHooks.PttHotkey did not fall back to Ctrl+Space on invalid preset";
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        private static bool IsCtrlVk(int vk)
+        {
+            return vk == Win32.VK_LCONTROL || vk == Win32.VK_RCONTROL || vk == Win32.VK_CONTROL;
+        }
+
+        private static bool IsShiftVk(int vk)
+        {
+            return vk == Win32.VK_LSHIFT || vk == Win32.VK_RSHIFT || vk == Win32.VK_SHIFT;
+        }
+
+        private static bool IsAltVk(int vk)
+        {
+            return vk == Win32.VK_LMENU || vk == VK_RMENU || vk == VK_MENU;
+        }
+
+        private static bool IsModifierVk(int vk)
+        {
+            return IsCtrlVk(vk) || IsShiftVk(vk) || IsAltVk(vk) || vk == VK_LWIN || vk == VK_RWIN;
+        }
+
+        private static bool IsPttReleaseVk(int vk, PttHotkeySpec spec)
+        {
+            if (vk == spec.TriggerVk) return true;
+            if (spec.RequireCtrl && IsCtrlVk(vk)) return true;
+            if (spec.RequireShift && IsShiftVk(vk)) return true;
+            if (spec.RequireAlt && IsAltVk(vk)) return true;
+            return false;
+        }
+
+        private static string FormatRecordedKeyCombo(int vk, bool ctrl, bool shift, bool alt, bool win)
+        {
+            if (IsModifierVk(vk) || vk == Win32.VK_ESCAPE) return null;
+            string keyToken = VkToRecordedName(vk);
+            if (string.IsNullOrEmpty(keyToken)) return null;
+
+            var sb = new StringBuilder();
+            if (ctrl) sb.Append("ctrl+");
+            if (alt) sb.Append("alt+");
+            if (shift) sb.Append("shift+");
+            if (win) sb.Append("win+");
+            sb.Append(keyToken);
+            return sb.ToString();
+        }
+
+        private static string VkToRecordedName(int vk)
+        {
+            if (vk >= 0x41 && vk <= 0x5A) return ((char)('a' + (vk - 0x41))).ToString();
+            if (vk >= 0x30 && vk <= 0x39) return ((char)('0' + (vk - 0x30))).ToString();
+            if (vk >= 0x70 && vk <= 0x87) return "f" + (vk - 0x6F);
+
+            switch (vk)
+            {
+                case 0x0D: return "enter";
+                case 0x09: return "tab";
+                case 0x20: return "space";
+                case 0x08: return "backspace";
+                case 0x2E: return "del";
+                case 0x2D: return "ins";
+                case 0x24: return "home";
+                case 0x23: return "end";
+                case 0x21: return "pageup";
+                case 0x22: return "pagedown";
+                case 0x25: return "left";
+                case 0x26: return "up";
+                case 0x27: return "right";
+                case 0x28: return "down";
+                case 0xBA: return ";";
+                case 0xBB: return "=";
+                case 0xBC: return ",";
+                case 0xBD: return "-";
+                case 0xBE: return ".";
+                case 0xBF: return "/";
+                case 0xC0: return "`";
+                case 0xDB: return "[";
+                case 0xDC: return "\\";
+                case 0xDD: return "]";
+                case 0xDE: return "'";
+                default: return null;
+            }
+        }
+
+        private void EnqueueRecordingAction(Action action)
+        {
+            if (action == null || !_recordingEnabled) return;
+            bool startDrain = false;
+            lock (_recQueueLock)
+            {
+                if (_recQueue.Count >= 128) return;
+                _recQueue.Enqueue(action);
+                if (!_recDraining)
+                {
+                    _recDraining = true;
+                    startDrain = true;
+                }
+            }
+            if (startDrain)
+            {
+                ThreadPool.QueueUserWorkItem(DrainRecordingQueue);
+            }
+        }
+
+        private void DrainRecordingQueue(object state)
+        {
+            while (true)
+            {
+                Action next = null;
+                lock (_recQueueLock)
+                {
+                    if (_recQueue.Count == 0)
+                    {
+                        _recDraining = false;
+                        return;
+                    }
+                    next = _recQueue.Dequeue();
+                }
+                if (next != null)
+                {
+                    try { next(); } catch { }
+                }
+            }
         }
 
         public void Start()
@@ -324,6 +694,17 @@ namespace FreefallWindows
 
                         bool ctrlDown = Win32.IsKeyDown(Win32.VK_LCONTROL) || Win32.IsKeyDown(Win32.VK_RCONTROL) || Win32.IsKeyDown(Win32.VK_CONTROL);
                         bool shiftDown = Win32.IsKeyDown(Win32.VK_LSHIFT) || Win32.IsKeyDown(Win32.VK_RSHIFT) || Win32.IsKeyDown(Win32.VK_SHIFT);
+                        bool altDown = Win32.IsKeyDown(Win32.VK_LMENU) || Win32.IsKeyDown(VK_RMENU) || Win32.IsKeyDown(VK_MENU);
+                        bool winDown = Win32.IsKeyDown(VK_LWIN) || Win32.IsKeyDown(VK_RWIN);
+
+                        PttHotkeySpec pttSpec;
+                        lock (_pttLock) { pttSpec = _pttSpec; }
+                        bool pttIsCtrlShiftSpace = string.Equals(pttSpec.CanonicalName, "Ctrl+Shift+Space", StringComparison.Ordinal);
+                        bool pttMatchesDown = down &&
+                            vk == pttSpec.TriggerVk &&
+                            (ctrlDown == pttSpec.RequireCtrl) &&
+                            (shiftDown == pttSpec.RequireShift) &&
+                            (altDown == pttSpec.RequireAlt);
 
                         if (down && vk == Win32.VK_D && ctrlDown && shiftDown)
                         {
@@ -340,27 +721,11 @@ namespace FreefallWindows
                             }
                         }
                         else if (up && _toggleHandsFreeHeld &&
-                                 (vk == VK_M || vk == Win32.VK_LCONTROL || vk == Win32.VK_RCONTROL || vk == Win32.VK_CONTROL ||
-                                  vk == Win32.VK_LSHIFT || vk == Win32.VK_RSHIFT || vk == Win32.VK_SHIFT))
+                                 (vk == VK_M || IsCtrlVk(vk) || IsShiftVk(vk)))
                         {
                             _toggleHandsFreeHeld = false;
                         }
-                        else if (down && vk == Win32.VK_SPACE && ctrlDown && shiftDown)
-                        {
-                            if (!_togglePopoverHeld)
-                            {
-                                _togglePopoverHeld = true;
-                                var tev = TogglePopover;
-                                if (tev != null) tev();
-                            }
-                        }
-                        else if (up && _togglePopoverHeld &&
-                                 (vk == Win32.VK_SPACE || vk == Win32.VK_LCONTROL || vk == Win32.VK_RCONTROL || vk == Win32.VK_CONTROL ||
-                                  vk == Win32.VK_LSHIFT || vk == Win32.VK_RSHIFT || vk == Win32.VK_SHIFT))
-                        {
-                            _togglePopoverHeld = false;
-                        }
-                        else if (down && vk == Win32.VK_SPACE && ctrlDown && !shiftDown)
+                        else if (pttMatchesDown)
                         {
                             if (!_pttActive)
                             {
@@ -369,14 +734,41 @@ namespace FreefallWindows
                                 if (ev != null) ev();
                             }
                         }
-                        else if (up && _pttActive && (vk == Win32.VK_SPACE || vk == Win32.VK_LCONTROL || vk == Win32.VK_RCONTROL || vk == Win32.VK_CONTROL))
+                        else if (up && _pttActive && IsPttReleaseVk(vk, pttSpec))
                         {
                             _pttActive = false;
                             var ev = PushToTalkReleased;
                             if (ev != null) ev();
                         }
+                        else if (!pttIsCtrlShiftSpace && down && vk == Win32.VK_SPACE && ctrlDown && shiftDown)
+                        {
+                            if (!_togglePopoverHeld)
+                            {
+                                _togglePopoverHeld = true;
+                                var tev = TogglePopover;
+                                if (tev != null) tev();
+                            }
+                        }
+                        else if (!pttIsCtrlShiftSpace && up && _togglePopoverHeld &&
+                                 (vk == Win32.VK_SPACE || IsCtrlVk(vk) || IsShiftVk(vk)))
+                        {
+                            _togglePopoverHeld = false;
+                        }
                         else if (down)
                         {
+                            if (_recordingEnabled && !Win32.IsForegroundOwnProcess(OwnPid))
+                            {
+                                string combo = FormatRecordedKeyCombo(vk, ctrlDown, shiftDown, altDown, winDown);
+                                if (!string.IsNullOrEmpty(combo))
+                                {
+                                    string capturedCombo = combo;
+                                    EnqueueRecordingAction(delegate
+                                    {
+                                        var rev = RecordedKeyCombo;
+                                        if (rev != null) rev(capturedCombo);
+                                    });
+                                }
+                            }
                             if (_arbiter.ObserveImmediateInput(now, IsBusyForTakeover()) == ArbiterDecision.Interrupt)
                             {
                                 var ev = RealUserInput;
@@ -424,6 +816,23 @@ namespace FreefallWindows
                             }
                             else
                             {
+                                if (_recordingEnabled &&
+                                    (msg == Win32.WM_LBUTTONDOWN || msg == Win32.WM_RBUTTONDOWN || msg == Win32.WM_MBUTTONDOWN))
+                                {
+                                    int rx = info.pt.X;
+                                    int ry = info.pt.Y;
+                                    if (Win32.WindowProcessIdAtPoint(new Point(rx, ry)) != OwnPid)
+                                    {
+                                        string btn = msg == Win32.WM_RBUTTONDOWN ? "right"
+                                            : msg == Win32.WM_MBUTTONDOWN ? "middle"
+                                            : "left";
+                                        EnqueueRecordingAction(delegate
+                                        {
+                                            var cev = RecordedClick;
+                                            if (cev != null) cev(rx, ry, btn);
+                                        });
+                                    }
+                                }
                                 if (_arbiter.ObserveImmediateInput(now, busy) == ArbiterDecision.Interrupt)
                                 {
                                     string kind = (msg == Win32.WM_MOUSEWHEEL || msg == Win32.WM_MOUSEHWHEEL) ? "scroll" : "mouse_down";

@@ -123,6 +123,146 @@ WORKFLOW_PRESETS: tuple[WorkflowPreset, ...] = (
             re.I,
         ),
     ),
+    # ------------------------------------------------------------------ DaVinci Resolve Pro Multi-Step Workflows (v0.5.0)
+    WorkflowPreset(
+        id="davinci_cut_silence",
+        trigger="cut out silence",
+        title="Cut Out Silence / Remove Dead Air",
+        apps=("davinci", "resolve"),
+        hint=(
+            "Workflow preset (DaVinci Cut Out Silence): "
+            "1) Switch to Edit page (press shift+4) and fit timeline (press shift+z) or zoom into the audio waveform (press ctrl+=). "
+            "2) Position the playhead at the start and end of each flat/silent audio gap and split with ctrl+b (or switch to Blade tool with b, then back to Selection tool with a). "
+            "3) Select the silent segment and press shift+backspace (Ripple Delete) so the remaining clips close smoothly with no gap. "
+            "4) Confirm the edit visually in the updated timeline screenshot, then emit say and done."
+        ),
+        pattern=re.compile(
+            r"\b(?:cut\s+out|remove|delete|trim(?:\s+out)?|strip)\s+(?:the\s+|all\s+)?(?:silence|dead\s+air|pauses?|quiet\s+(?:parts?|gaps?))\b"
+            r"|\b(?:remove\s+dead\s+air|cut\s+out\s+silence)\b",
+            re.I,
+        ),
+    ),
+    WorkflowPreset(
+        id="davinci_auto_captions",
+        trigger="add auto captions",
+        title="Add Auto Captions / Generate Subtitles",
+        apps=("davinci", "resolve"),
+        hint=(
+            "Workflow preset (DaVinci Auto Captions): "
+            "1) Switch to Edit page (press shift+4) with the target timeline open. "
+            "2) Open the top menu bar Timeline -> Create Subtitles from Audio... (prefer element #N or click Timeline menu). "
+            "3) Verify language, max characters per line, and caption preset in the dialog, then click Create. "
+            "4) Confirm the new Subtitle track (ST1) appears above the video tracks, then emit say and done."
+        ),
+        pattern=re.compile(
+            r"\b(?:add|create|generate|make|turn\s+on)\s+(?:auto[\s-]?)?(?:captions?|subtitles?)\b"
+            r"|\b(?:auto[\s-]?captions?|subtitles?\s+from\s+audio)\b",
+            re.I,
+        ),
+    ),
+    WorkflowPreset(
+        id="davinci_cinematic_grade",
+        trigger="cinematic color grade",
+        title="Cinematic Color Grade / Warm Up Colors",
+        apps=("davinci", "resolve"),
+        hint=(
+            "Workflow preset (DaVinci Cinematic Color Grade): "
+            "1) Switch to Color page (press shift+6) and add a new serial node (press alt+s) so adjustments stay non-destructive. "
+            "2) In Primaries Color Wheels / HDR, subtly balance Lift (deepen shadows slightly), Gamma (midtones), and Gain (highlights), then warm Temp and nudge Contrast & Saturation for a natural cinematic look. "
+            "3) Check the viewer and scopes in the updated screenshot (toggle bypass with ctrl+d if comparing), then emit say and done."
+        ),
+        pattern=re.compile(
+            r"\b(?:cinematic\s+(?:color\s+)?grade|warm\s+up\s+(?:the\s+)?(?:colors?|footage|clip|video|look)|"
+            r"make\s+(?:the\s+)?(?:colors?|footage|clip)\s+(?:warmer|cinematic)|warm\s+color\s+grade)\b",
+            re.I,
+        ),
+    ),
+    WorkflowPreset(
+        id="davinci_clean_audio",
+        trigger="clean up audio",
+        title="Clean Up Audio / Voice Isolation & -14 LUFS",
+        apps=("davinci", "resolve"),
+        hint=(
+            "Workflow preset (DaVinci Clean Up Audio): "
+            "1) Switch to Fairlight (press shift+7) or open Inspector -> Audio on the Edit page with the dialogue clip selected. "
+            "2) Enable Voice Isolation (toggle ON and set an appropriate isolation amount to remove background noise). "
+            "3) Right-click the dialogue clip(s) -> Normalize Audio Levels -> set Target Level to -14 LUFS (ITU-R BS.1770-4 / True Peak) -> Normalize. "
+            "4) Verify levels and waveform visually, then emit say and done."
+        ),
+        pattern=re.compile(
+            r"\b(?:clean\s*up|fix|enhance|denoise|de[\s-]?noise|polish)\s+(?:the\s+|my\s+)?(?:audio|voice|dialogue|mic|sound)\b"
+            r"|\b(?:voice\s+isolation|isolate\s+(?:the\s+)?voice|normalize\s+(?:the\s+)?audio)\b",
+            re.I,
+        ),
+    ),
+    WorkflowPreset(
+        id="davinci_export_youtube",
+        trigger="export for youtube",
+        title="Export for YouTube / Render MP4",
+        apps=("davinci", "resolve"),
+        hint=(
+            "Workflow preset (DaVinci Export for YouTube): "
+            "1) Switch to Deliver page (press shift+8). "
+            "2) Select the YouTube 1080p or YouTube 2160p (4K) H.264 / MP4 export preset in Render Settings, confirm filename and output location. "
+            "3) Click Add to Render Queue, verify the job appears in the Render Queue panel on the right, then click Render All. "
+            "4) Confirm rendering started in the updated screenshot, then emit say and done."
+        ),
+        pattern=re.compile(
+            r"\b(?:export|render)\s+(?:this\s+|the\s+)?(?:video|timeline|project|clip)?\s*(?:for|to)\s+(?:youtube|mp4|h\.?264)\b"
+            r"|\b(?:export\s+for\s+youtube|render\s+mp4|youtube\s+(?:export|render))\b",
+            re.I,
+        ),
+    ),
+    WorkflowPreset(
+        id="davinci_zoom_punch_in",
+        trigger="zoom punch in",
+        title="Add Zoom Punch-In Keyframes",
+        apps=("davinci", "resolve"),
+        hint=(
+            "Workflow preset (DaVinci Zoom Punch-In): "
+            "1) On Edit page (press shift+4), select the clip at the playhead and open Inspector -> Video -> Transform. "
+            "2) Click the Zoom keyframe diamond at 1.000, step forward a few frames (or split the punch-in segment with ctrl+b), and set Zoom X/Y to 1.150 (adjusting Position Y slightly to keep eyes framed). "
+            "3) Verify the tighter framing in the viewer, then emit say and done."
+        ),
+        pattern=re.compile(
+            r"\b(?:add\s+(?:a\s+)?)?(?:zoom\s+punch[\s-]?in|punch[\s-]?in\s+zoom|punch\s+in(?:\s+on\s+(?:this|the)\s+clip)?)\b",
+            re.I,
+        ),
+    ),
+    WorkflowPreset(
+        id="davinci_add_broll",
+        trigger="add b-roll",
+        title="Add B-Roll / Picture-in-Picture on V2",
+        apps=("davinci", "resolve"),
+        hint=(
+            "Workflow preset (DaVinci Add B-Roll / Picture-in-Picture): "
+            "1) On Edit page (press shift+4), place or drag the B-roll clip onto track V2 directly above the main V1 dialogue track (leaving V1 audio untouched). "
+            "2) Select the V2 clip, open Inspector -> Video -> Transform, and adjust Zoom (e.g. 0.35-0.45 for PiP or 1.0 for full cutaway) and Position X/Y (plus Cropping if needed). "
+            "3) Verify the composite layout in the viewer, then emit say and done."
+        ),
+        pattern=re.compile(
+            r"\b(?:add|insert|overlay|place|put)\s+(?:a\s+|some\s+|the\s+)?b[\s-]?roll\b"
+            r"|\b(?:add\s+(?:a\s+)?)?(?:picture[\s-]+in[\s-]+picture|pip\s+overlay)\b",
+            re.I,
+        ),
+    ),
+    WorkflowPreset(
+        id="davinci_sync_audio",
+        trigger="sync audio",
+        title="Auto Sync Audio by Waveform",
+        apps=("davinci", "resolve"),
+        hint=(
+            "Workflow preset (DaVinci Auto Sync Audio): "
+            "1) In Media Pool (shift+2) or on the Edit timeline (shift+4), select both the camera video clip and the external audio clip together (Ctrl+click or marquee select). "
+            "2) Right-click the selection -> Auto Sync Audio -> Based on Waveform (or Based on Waveform and Append Tracks to keep scratch audio). "
+            "3) Verify the synced clip/waveforms align cleanly, then emit say and done."
+        ),
+        pattern=re.compile(
+            r"\b(?:auto[\s-]?)?sync(?:hronize|hronise)?\s+(?:the\s+|my\s+)?(?:audio|sound|mic|clips?)\b"
+            r"|\bsync\s+audio\b",
+            re.I,
+        ),
+    ),
 )
 
 _SPACE_RE = re.compile(r"\s+")
