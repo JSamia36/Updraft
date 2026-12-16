@@ -35,7 +35,7 @@ namespace FreefallWindows
         public string LiveProvider = "";
         public List<string> DisclosureRecipients = new List<string>();
         public bool DisclosureAccepted = false;
-        public bool LetModelSeeFreefall = false;
+        public bool LetModelSeeFreefall = true;
         public bool FollowCursor = true;
         public string Speed = "normal"; // "careful" | "normal" | "fast"
         public int CountdownSec = 5;

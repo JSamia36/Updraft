@@ -103,9 +103,16 @@ namespace FreefallWindows
 
         public VoiceEngine()
         {
-            _tts = new SpeechSynthesizer();
-            _tts.SpeakStarted += OnLocalSpeakStarted;
-            _tts.SpeakCompleted += OnLocalSpeakCompleted;
+            try
+            {
+                _tts = new SpeechSynthesizer();
+                _tts.SpeakStarted += OnLocalSpeakStarted;
+                _tts.SpeakCompleted += OnLocalSpeakCompleted;
+            }
+            catch
+            {
+                _tts = null;
+            }
             _cloudPlayer.PlayingChanged += OnCloudPlayingChanged;
             _elevenLabs.PlayingChanged += OnElevenLabsPlayingChanged;
             _elevenLabs.ErrorOccurred += OnElevenLabsError;
@@ -185,6 +192,7 @@ namespace FreefallWindows
         {
             lock (_ttsLock)
             {
+                if (_tts == null) return;
                 try { _tts.Rate = Math.Max(-10, Math.Min(10, _voiceRate)); } catch { }
                 bool isCloud = string.Equals(EngineMode, "openai", StringComparison.OrdinalIgnoreCase) ||
                                string.Equals(EngineMode, "elevenlabs", StringComparison.OrdinalIgnoreCase);
@@ -232,7 +240,7 @@ namespace FreefallWindows
                         CancelOpenAiOnly();
                         lock (_ttsLock)
                         {
-                            try { _tts.SpeakAsyncCancelAll(); } catch { }
+                            if (_tts != null) { try { _tts.SpeakAsyncCancelAll(); } catch { } }
                         }
                     }
                     _elevenLabs.Speak(
@@ -290,6 +298,7 @@ namespace FreefallWindows
         {
             lock (_ttsLock)
             {
+                if (_tts == null) return;
                 try
                 {
                     _tts.Rate = Math.Max(-10, Math.Min(10, _voiceRate));
@@ -328,7 +337,7 @@ namespace FreefallWindows
             {
                 lock (_ttsLock)
                 {
-                    try { _tts.SpeakAsyncCancelAll(); } catch { }
+                    if (_tts != null) { try { _tts.SpeakAsyncCancelAll(); } catch { } }
                 }
             }
             if (startWorker)
@@ -482,7 +491,7 @@ namespace FreefallWindows
             CancelOpenAiOnly();
             lock (_ttsLock)
             {
-                try { _tts.SpeakAsyncCancelAll(); } catch { }
+                if (_tts != null) { try { _tts.SpeakAsyncCancelAll(); } catch { } }
             }
             bool changed = false;
             lock (_speakingLock)
@@ -726,14 +735,20 @@ namespace FreefallWindows
         public void Dispose()
         {
             StopSpeaking();
-            try { _tts.SpeakStarted -= OnLocalSpeakStarted; } catch { }
-            try { _tts.SpeakCompleted -= OnLocalSpeakCompleted; } catch { }
+            if (_tts != null)
+            {
+                try { _tts.SpeakStarted -= OnLocalSpeakStarted; } catch { }
+                try { _tts.SpeakCompleted -= OnLocalSpeakCompleted; } catch { }
+            }
             try { _cloudPlayer.PlayingChanged -= OnCloudPlayingChanged; } catch { }
             try { _elevenLabs.PlayingChanged -= OnElevenLabsPlayingChanged; } catch { }
             try { _elevenLabs.ErrorOccurred -= OnElevenLabsError; } catch { }
             _elevenLabs.Dispose();
             _cloudPlayer.Dispose();
-            _tts.Dispose();
+            if (_tts != null)
+            {
+                try { _tts.Dispose(); } catch { }
+            }
         }
     }
 

@@ -20,6 +20,9 @@ namespace FreefallWindows
         [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool PostMessageW(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
 
+        [DllImport("user32.dll")]
+        private static extern bool AllowSetForegroundWindow(int dwProcessId);
+
         public static readonly int ActivateMessageId = RegisterWindowMessageW("FreefallWindowsActivate");
 
         [STAThread]
@@ -42,6 +45,7 @@ namespace FreefallWindows
             {
                 if (!createdNew)
                 {
+                    try { AllowSetForegroundWindow(-1); } catch { }
                     if (ActivateMessageId != 0)
                     {
                         try { PostMessageW(HWND_BROADCAST, ActivateMessageId, IntPtr.Zero, IntPtr.Zero); } catch { }
@@ -53,6 +57,7 @@ namespace FreefallWindows
                 {
                     var bootSettings = SecureConfig.LoadSettings();
                     FreefallTheme.AcrylicEnabled = bootSettings.AcrylicBackdrop;
+                    FreefallTheme.VisibleToCapture = bootSettings.LetModelSeeFreefall;
                     FreefallTheme.ApplyTheme(bootSettings.ThemeMode);
                     Application.Run(new MainForm());
                     GC.KeepAlive(mutex);
@@ -1064,11 +1069,38 @@ namespace FreefallWindows
                             wb.Hide();
                         }
 
+                        // Verify remote-visibility safeguard, visible-by-default setting, and safe VoiceEngine init
+                        bool remoteDetected = Win32.IsRemoteDesktopOrScreenCastActive();
+                        string prevVisEnv = Environment.GetEnvironmentVariable("UPDRAFT_VISIBLE");
+                        try
+                        {
+                            Environment.SetEnvironmentVariable("UPDRAFT_VISIBLE", "1");
+                            if (!Win32.IsRemoteDesktopOrScreenCastActive())
+                            {
+                                Console.Error.WriteLine("FAIL: Win32.IsRemoteDesktopOrScreenCastActive() did not honor UPDRAFT_VISIBLE=1");
+                                return 89;
+                            }
+                        }
+                        finally
+                        {
+                            Environment.SetEnvironmentVariable("UPDRAFT_VISIBLE", prevVisEnv);
+                        }
+                        var visDefaults = new AppSettings();
+                        if (!visDefaults.LetModelSeeFreefall)
+                        {
+                            Console.Error.WriteLine("FAIL: AppSettings default LetModelSeeFreefall should be true (remoteDetected=" + remoteDetected + ")");
+                            return 90;
+                        }
+                        using (var safeVoice = new VoiceEngine())
+                        {
+                            safeVoice.StopSpeaking();
+                        }
+
                         Console.WriteLine(
                             "SELF-TEST OK: displays=" + displays.Count +
                             ", frame=" + frame.Width + "x" + frame.Height + " (" + frame.JpegBytes.Length + " B)" +
                             ", target=" + autoTarget +
-                            ", multimon-ui=ok, dpapi=ok, layered-alpha=ok, drop-flight=ok, epic-pen=ok, bubble-dismiss=ok, target-preview=ok, pause-resume=ok, follow-up=ok, voice-tab-dark-light=ok, action-effects=ok, handsfree-vad=ok, macros=ok, vk-pro=ok, typing-plan=ok, virt-coords=ok, auto-mode=ok, guide-steps=ok, icons=ok, ico=ok, sound-cues=ok, disclosure=ok, history=ok, slider=ok, darkfield=ok, waveform=ok, command-palette=ok, mini-hud=ok, wake-word=ok, cli-status=ok, single-instance=ok, dialogs=ok, mainform=380px, theme-light-dark=ok, acrylic=ok, app-launcher=ok, elevenlabs-tts=ok, taskbar-clearance=ok, overlay-nonfullscreen=ok, whiteboard=ok, done-answer=ok, guide-gate=enforced"
+                            ", multimon-ui=ok, dpapi=ok, layered-alpha=ok, drop-flight=ok, epic-pen=ok, bubble-dismiss=ok, target-preview=ok, pause-resume=ok, follow-up=ok, voice-tab-dark-light=ok, action-effects=ok, handsfree-vad=ok, macros=ok, vk-pro=ok, typing-plan=ok, virt-coords=ok, auto-mode=ok, guide-steps=ok, icons=ok, ico=ok, sound-cues=ok, disclosure=ok, history=ok, slider=ok, darkfield=ok, waveform=ok, command-palette=ok, mini-hud=ok, wake-word=ok, cli-status=ok, single-instance=ok, dialogs=ok, mainform=380px, theme-light-dark=ok, acrylic=ok, app-launcher=ok, elevenlabs-tts=ok, taskbar-clearance=ok, overlay-nonfullscreen=ok, whiteboard=ok, done-answer=ok, remote-visibility=ok, guide-gate=enforced"
                         );
                     }
                 }

@@ -265,6 +265,7 @@ namespace FreefallWindows
 
             _settings = overrideSettings ?? SecureConfig.LoadSettings();
             FreefallTheme.AcrylicEnabled = _settings.AcrylicBackdrop;
+            FreefallTheme.VisibleToCapture = _settings.LetModelSeeFreefall;
             FreefallTheme.ApplyTheme(_settings.ThemeMode);
             _keys = SecureConfig.LoadKeys();
             _history = HistoryStore.Load();
@@ -1340,10 +1341,19 @@ namespace FreefallWindows
 
         private void ApplySettingsToRuntime()
         {
+            FreefallTheme.VisibleToCapture = _settings.LetModelSeeFreefall;
             _overlay.Buddy.ShowBuddy = _settings.ShowBuddy;
             _overlay.Buddy.FollowPointer = _settings.FollowCursor;
             _overlay.ShareUserInkWithAi = _settings.ShareUserInk;
             _overlay.SetVisibleToCapture(_settings.LetModelSeeFreefall);
+            if (_penDock != null && !_penDock.IsDisposed)
+            {
+                _penDock.SetVisibleToCapture(_settings.LetModelSeeFreefall);
+            }
+            if (_explainCard != null && !_explainCard.IsDisposed)
+            {
+                _explainCard.SetVisibleToCapture(_settings.LetModelSeeFreefall);
+            }
             _overlay.SetPrivateBoundaryLabel(
                 string.Equals(_settings.CaptureMode, "app", StringComparison.OrdinalIgnoreCase)
                     ? _settings.PrivateApp
@@ -1352,7 +1362,7 @@ namespace FreefallWindows
 
             _capturer.ConfigureCapture(_settings.CaptureMode, _settings.PrivateApp);
             _executor.Speed = _settings.Speed ?? "normal";
-            _executor.AllowOwnWindowClick = _settings.LetModelSeeFreefall;
+            _executor.AllowOwnWindowClick = false;
 
             _client.CaptureDisplayId = _settings.CaptureDisplayId;
             _client.DriveConsent = _settings.DriveConsent;
@@ -2036,11 +2046,71 @@ namespace FreefallWindows
             {
                 WindowState = FormWindowState.Normal;
             }
+            try
+            {
+                Screen scr = Screen.FromControl(this);
+                Rectangle work = scr != null
+                    ? scr.WorkingArea
+                    : (Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 720));
+                int maxX = Math.Max(work.Left + 8, work.Right - Width - 8);
+                int maxY = Math.Max(work.Top + 8, work.Bottom - Height - 8);
+                int cx = Math.Max(work.Left + 8, Math.Min(maxX, Left));
+                int cy = Math.Max(work.Top + 8, Math.Min(maxY, Top));
+                if (cx != Left || cy != Top)
+                {
+                    Location = new Point(cx, cy);
+                }
+            }
+            catch { }
             Show();
             BringToFront();
             Activate();
+            try
+            {
+                if (IsHandleCreated)
+                {
+                    if (Win32.IsIconic(Handle)) Win32.ShowWindow(Handle, Win32.SW_RESTORE);
+                    Win32.BringWindowToTop(Handle);
+                    Win32.SetForegroundWindow(Handle);
+                }
+            }
+            catch { }
+
+            bool activatedOwnedModal = false;
+            try
+            {
+                Form[] owned = OwnedForms;
+                if (owned != null)
+                {
+                    for (int i = 0; i < owned.Length; i++)
+                    {
+                        Form child = owned[i];
+                        if (child != null && !child.IsDisposed && child.Visible)
+                        {
+                            if (child.WindowState == FormWindowState.Minimized)
+                            {
+                                child.WindowState = FormWindowState.Normal;
+                            }
+                            child.BringToFront();
+                            child.Activate();
+                            if (child.IsHandleCreated)
+                            {
+                                if (Win32.IsIconic(child.Handle)) Win32.ShowWindow(child.Handle, Win32.SW_RESTORE);
+                                Win32.BringWindowToTop(child.Handle);
+                                Win32.SetForegroundWindow(child.Handle);
+                            }
+                            activatedOwnedModal = true;
+                        }
+                    }
+                }
+            }
+            catch { }
+
             RefreshClearInkVisibility();
-            try { _promptBox.Focus(); } catch { }
+            if (!activatedOwnedModal)
+            {
+                try { _promptBox.Focus(); } catch { }
+            }
         }
 
         private void TogglePopoverVisibility()
@@ -2785,7 +2855,7 @@ namespace FreefallWindows
                 ? _settings.CaptureDisplayId
                 : _capturer.ActiveCapturedDisplayId;
 
-            using (var picker = new MonitorPickerDialog(displays, activeId, anchor, _settings.LetModelSeeFreefall))
+            using (var picker = new MonitorPickerDialog(displays, activeId, anchor, true))
             {
                 DialogResult dr = formVisible ? picker.ShowDialog(this) : picker.ShowDialog();
                 if (dr != DialogResult.OK || picker.Cancelled)
@@ -3234,7 +3304,7 @@ namespace FreefallWindows
                 Keywords = "updraft whiteboard blackboard chalkboard khan academy tutor diagram math draw",
                 Priority = 74
             });
-            using (var dlg = new CommandPaletteDialog(paletteItems, appName, anchor, _settings.LetModelSeeFreefall))
+            using (var dlg = new CommandPaletteDialog(paletteItems, appName, anchor, true))
             {
                 if (dlg.ShowDialog(this) == DialogResult.OK)
                 {
@@ -5044,7 +5114,7 @@ namespace FreefallWindows
             {
                 _overlay.Buddy.SetState(BuddyState.Waiting, "Waiting for you");
                 Point tip = new Point((int)_overlay.Buddy.Tip.X, (int)_overlay.Buddy.Tip.Y);
-                var dlg = new ConfirmDialog(req, _settings.CountdownSec, tip, _settings.LetModelSeeFreefall);
+                var dlg = new ConfirmDialog(req, _settings.CountdownSec, tip, true);
                 dlg.Decided += async approved =>
                 {
                     double waitedMs = Math.Max(0.0, dlg.ElapsedWaitSeconds * 1000.0);
@@ -5124,7 +5194,7 @@ namespace FreefallWindows
         private void OpenHistory(string selectEntryId)
         {
             string replayPrompt = null;
-            using (var dlg = new HistoryDialog(_history, selectEntryId, _settings.LetModelSeeFreefall))
+            using (var dlg = new HistoryDialog(_history, selectEntryId, true))
             {
                 dlg.ReplayRequested += title =>
                 {

@@ -155,6 +155,39 @@ namespace FreefallWindows
         public const int SM_CXVIRTUALSCREEN = 78;
         public const int SM_CYVIRTUALSCREEN = 79;
         public const int SM_CMONITORS = 80;
+        public const int SM_REMOTESESSION = 0x1000;
+        public const int SM_REMOTECONTROL = 0x2001;
+
+        private const uint TH32CS_SNAPPROCESS = 0x00000002;
+        private static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
+
+        private static readonly HashSet<string> RemoteDesktopProcessNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "SRServer",
+            "SRFeature",
+            "SplashtopStreamer",
+            "parsecd",
+            "AnyDesk",
+            "TeamViewer",
+            "TeamViewer_Service",
+            "rustdesk",
+            "remoting_host",
+            "tvnserver",
+            "winvnc",
+            "vncserver",
+            "sunshine",
+            "ScreenConnect.WindowsClient",
+            "LogMeIn",
+            "nxnode",
+            "g2mcomm",
+            "MeshAgent"
+        };
+
+        private static readonly object _remoteDetectLock = new object();
+        private static readonly Stopwatch _remoteDetectClock = Stopwatch.StartNew();
+        private static long _remoteDetectCheckedMs = -10000;
+        private static bool _remoteDetectCachedValue = false;
+        private const long RemoteDetectCacheMs = 3000;
 
         private static readonly object _displayCacheLock = new object();
         private static List<DisplayInfo> _cachedDisplays;
@@ -306,6 +339,22 @@ namespace FreefallWindows
             public uint dwHighDateTime;
         }
 
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct PROCESSENTRY32
+        {
+            public uint dwSize;
+            public uint cntUsage;
+            public uint th32ProcessID;
+            public IntPtr th32DefaultHeapID;
+            public uint th32ModuleID;
+            public uint cntThreads;
+            public uint th32ParentProcessID;
+            public int pcPriClassBase;
+            public uint dwFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+            public string szExeFile;
+        }
+
         [DllImport("user32.dll")]
         public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
 
@@ -412,6 +461,15 @@ namespace FreefallWindows
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool CloseHandle(IntPtr hObject);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool Process32FirstW(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool Process32NextW(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
@@ -661,10 +719,109 @@ namespace FreefallWindows
             catch { }
         }
 
+        private static bool IsTruthyEnvVar(string name)
+        {
+            try
+            {
+                string v = Environment.GetEnvironmentVariable(name);
+                if (string.IsNullOrWhiteSpace(v)) return false;
+                v = v.Trim();
+                return v == "1" ||
+                       string.Equals(v, "true", StringComparison.OrdinalIgnoreCase) ||
+                       string.Equals(v, "yes", StringComparison.OrdinalIgnoreCase) ||
+                       string.Equals(v, "on", StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool HasActiveRemoteDesktopProcess()
+        {
+            IntPtr snap = IntPtr.Zero;
+            try
+            {
+                snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+                if (snap == IntPtr.Zero || snap == INVALID_HANDLE_VALUE) return false;
+                var entry = new PROCESSENTRY32();
+                entry.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32));
+                if (!Process32FirstW(snap, ref entry)) return false;
+                do
+                {
+                    string exe = entry.szExeFile;
+                    if (!string.IsNullOrEmpty(exe))
+                    {
+                        string name = exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                            ? exe.Substring(0, exe.Length - 4)
+                            : exe;
+                        if (RemoteDesktopProcessNames.Contains(name))
+                        {
+                            return true;
+                        }
+                    }
+                } while (Process32NextW(snap, ref entry));
+            }
+            catch { }
+            finally
+            {
+                if (snap != IntPtr.Zero && snap != INVALID_HANDLE_VALUE)
+                {
+                    try { CloseHandle(snap); } catch { }
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Returns true when a remote desktop / screen-casting session or streamer is active
+        /// (RDP, Splashtop, Parsec, AnyDesk, TeamViewer, RustDesk, VNC, ScreenConnect, etc.),
+        /// or when UPDRAFT_VISIBLE=1 / FREEFALL_VISIBLE=1 is set. Cached for ~3 seconds.
+        /// </summary>
+        public static bool IsRemoteDesktopOrScreenCastActive()
+        {
+            if (IsTruthyEnvVar("UPDRAFT_VISIBLE") || IsTruthyEnvVar("FREEFALL_VISIBLE"))
+            {
+                return true;
+            }
+
+            long nowMs = _remoteDetectClock.ElapsedMilliseconds;
+            lock (_remoteDetectLock)
+            {
+                if (_remoteDetectCheckedMs >= 0 && (nowMs - _remoteDetectCheckedMs) < RemoteDetectCacheMs)
+                {
+                    return _remoteDetectCachedValue;
+                }
+            }
+
+            bool active = false;
+            try
+            {
+                if (GetSystemMetrics(SM_REMOTESESSION) != 0 || GetSystemMetrics(SM_REMOTECONTROL) != 0)
+                {
+                    active = true;
+                }
+            }
+            catch { }
+
+            if (!active)
+            {
+                active = HasActiveRemoteDesktopProcess();
+            }
+
+            lock (_remoteDetectLock)
+            {
+                _remoteDetectCachedValue = active;
+                _remoteDetectCheckedMs = nowMs;
+            }
+            return active;
+        }
+
         public static void SetCaptureVisibility(IntPtr hwnd, bool visibleToCapture)
         {
             if (hwnd == IntPtr.Zero) return;
-            try { SetWindowDisplayAffinity(hwnd, visibleToCapture ? WDA_NONE : WDA_EXCLUDEFROMCAPTURE); } catch { }
+            bool effectiveVisible = visibleToCapture || IsRemoteDesktopOrScreenCastActive();
+            try { SetWindowDisplayAffinity(hwnd, effectiveVisible ? WDA_NONE : WDA_EXCLUDEFROMCAPTURE); } catch { }
         }
 
         public static void ExcludeFromCapture(IntPtr hwnd)

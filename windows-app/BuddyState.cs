@@ -15,6 +15,7 @@ namespace FreefallWindows
         public static bool IsLight { get; private set; }
         public static string ActiveMode { get; private set; }
         public static bool AcrylicEnabled = true;
+        public static bool VisibleToCapture = true;
         public static int ThemeRevision { get; private set; }
 
         public static event Action ThemeChanged;

@@ -98,7 +98,6 @@ namespace FreefallWindows
         private readonly Stopwatch _waitWatch = Stopwatch.StartNew();
         private readonly FreefallButton _cancelBtn;
         private readonly FreefallButton _okBtn;
-        private readonly bool _visibleToCapture;
         private double _remaining;
         private bool _hovering;
         private bool _decided;
@@ -111,13 +110,12 @@ namespace FreefallWindows
         }
 
         public ConfirmDialog(ConfirmPromptEvent req)
-            : this(req, 5, null, false)
+            : this(req, 5, null, true)
         {
         }
 
-        public ConfirmDialog(ConfirmPromptEvent req, int maxCountdownSec, Point? anchorTip, bool visibleToCapture = false)
+        public ConfirmDialog(ConfirmPromptEvent req, int maxCountdownSec, Point? anchorTip, bool visibleToCapture = true)
         {
-            _visibleToCapture = visibleToCapture;
             int cap = Math.Max(1, Math.Min(10, maxCountdownSec));
             double reqSec = (req != null && req.CountdownSec > 0.1) ? req.CountdownSec : cap;
             _totalSec = Math.Max(1.0, Math.Min(cap, reqSec));
@@ -224,7 +222,7 @@ namespace FreefallWindows
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            Win32.SetCaptureVisibility(Handle, _visibleToCapture);
+            Win32.SetCaptureVisibility(Handle, true);
             FreefallGfx.ApplyFormBackdrop(this, FreefallTheme.AcrylicEnabled, FreefallTheme.Hold, 0.96);
             ApplyCapsuleRegion();
         }
@@ -703,7 +701,7 @@ namespace FreefallWindows
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            Win32.SetCaptureVisibility(Handle, _settings.LetModelSeeFreefall);
+            Win32.SetCaptureVisibility(Handle, true);
             FreefallGfx.ApplyFormBackdrop(this, _settings.AcrylicBackdrop, FreefallTheme.Hairline, 0.97);
         }
 
@@ -838,7 +836,7 @@ namespace FreefallWindows
             y += 178;
 
             AddSectionLabel(p, "DROP COMPANION & OVERLAY", ref y);
-            var card2 = new RoundedPanel { Location = new Point(0, y), Size = new Size(cardW, 178), CornerRadius = 10 };
+            var card2 = new RoundedPanel { Location = new Point(0, y), Size = new Size(cardW, 192), CornerRadius = 10 };
             p.Controls.Add(card2);
 
             int cy = 6;
@@ -846,8 +844,18 @@ namespace FreefallWindows
             _followCursorToggle = AddToggleRow(card2, "Follow my cursor when idle", "Drop smoothly glides beside your pointer when Updraft is idle.", _settings.FollowCursor, ref cy, null, 33);
             _showMiniHudToggle = AddToggleRow(card2, "Show floating Mini-HUD pill when minimized", "Compact always-on-top status & mic pill while Updraft is hidden in the tray.", _settings.ShowMiniHud, ref cy, null, 33);
             _shareInkToggle = AddToggleRow(card2, "Let AI see my Epic Pen drawings & highlights", "Composites your screen highlighter marks into frames sent when you ask.", _settings.ShareUserInk, ref cy, null, 33);
-            _letModelSeeToggle = AddToggleRow(card2, "Let the model see Updraft UI", "Off hides the Drop, popover, and dialogs from screen capture.", _settings.LetModelSeeFreefall, ref cy, null, 33);
-            y += 184;
+            Label visSubLabel;
+            _letModelSeeToggle = AddToggleRow(
+                card2,
+                "Keep Updraft visible in screen sharing & remote desktop",
+                "Recommended ON (prevents black taskbar previews & invisible windows on Splashtop/RDP/Zoom/Teams). Off hides from local capture.",
+                _settings.LetModelSeeFreefall,
+                ref cy,
+                null,
+                46,
+                out visSubLabel);
+            if (visSubLabel != null) visSubLabel.Height = 30;
+            y += 198;
 
             AddSectionLabel(p, "WINDOWS INTEGRATION", ref y);
             var card3 = new RoundedPanel { Location = new Point(0, y), Size = new Size(cardW, 78), CornerRadius = 10 };
@@ -3811,7 +3819,7 @@ namespace FreefallWindows
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            Win32.SetCaptureVisibility(Handle, _settings.LetModelSeeFreefall);
+            Win32.SetCaptureVisibility(Handle, true);
             FreefallGfx.ApplyFormBackdrop(this, _settings.AcrylicBackdrop, FreefallTheme.Hairline, 0.97);
         }
 
@@ -3900,7 +3908,6 @@ namespace FreefallWindows
         }
 
         private readonly List<HistoryEntry> _entries;
-        private readonly bool _visibleToCapture;
         private readonly Icon _windowIcon;
         private readonly DarkTextField _searchBox;
         private readonly HistorySidebarList _listControl;
@@ -3920,10 +3927,9 @@ namespace FreefallWindows
         public event Action<string> ReplayRequested;
         public event Action HistoryCleared;
 
-        public HistoryDialog(IList<HistoryEntry> entries, string initialEntryId = null, bool visibleToCapture = false)
+        public HistoryDialog(IList<HistoryEntry> entries, string initialEntryId = null, bool visibleToCapture = true)
         {
             _entries = entries != null ? new List<HistoryEntry>(entries) : new List<HistoryEntry>();
-            _visibleToCapture = visibleToCapture;
 
             AutoScaleMode = AutoScaleMode.Dpi;
             Text = "Updraft History";
@@ -4152,7 +4158,7 @@ namespace FreefallWindows
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            Win32.SetCaptureVisibility(Handle, _visibleToCapture);
+            Win32.SetCaptureVisibility(Handle, true);
             FreefallGfx.ApplyFormBackdrop(this, FreefallTheme.AcrylicEnabled, FreefallTheme.Hairline, 0.97);
         }
 
@@ -5368,7 +5374,7 @@ namespace FreefallWindows
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            Win32.SetCaptureVisibility(Handle, _settings.LetModelSeeFreefall);
+            Win32.SetCaptureVisibility(Handle, true);
             FreefallGfx.ApplyFormBackdrop(this, _settings.AcrylicBackdrop, FreefallTheme.Hairline, 0.97);
         }
 
@@ -5573,7 +5579,6 @@ namespace FreefallWindows
         private readonly List<PaletteCommandItem> _allItems;
         private readonly List<PaletteCommandItem> _filtered = new List<PaletteCommandItem>();
         private readonly string _activeAppName;
-        private readonly bool _visibleToCapture;
 
         private readonly DarkTextField _searchField;
         private readonly PaletteListPanel _listPanel;
@@ -5589,7 +5594,7 @@ namespace FreefallWindows
             IList<VoiceMacro> macros,
             AppSettings settings,
             Point? anchorScreenPoint = null,
-            bool visibleToCapture = false)
+            bool visibleToCapture = true)
             : this(BuildDefaultItems(activeAppName, openApps, macros, settings), activeAppName, anchorScreenPoint, visibleToCapture)
         {
         }
@@ -5598,11 +5603,10 @@ namespace FreefallWindows
             IList<PaletteCommandItem> items,
             string activeAppName = "",
             Point? anchorScreenPoint = null,
-            bool visibleToCapture = false)
+            bool visibleToCapture = true)
         {
             _allItems = items != null ? new List<PaletteCommandItem>(items) : new List<PaletteCommandItem>();
             _activeAppName = (activeAppName ?? "").Trim();
-            _visibleToCapture = visibleToCapture;
 
             AutoScaleMode = AutoScaleMode.None;
             FormBorderStyle = FormBorderStyle.None;
@@ -5737,7 +5741,7 @@ namespace FreefallWindows
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            Win32.SetCaptureVisibility(Handle, _visibleToCapture);
+            Win32.SetCaptureVisibility(Handle, true);
             FreefallGfx.ApplyFormBackdrop(this, FreefallTheme.AcrylicEnabled, FreefallTheme.Hairline, 0.97);
         }
 
@@ -6500,7 +6504,6 @@ namespace FreefallWindows
         private readonly List<DisplayAppSummary> _displays;
         private readonly List<MonitorOptionButton> _optionButtons = new List<MonitorOptionButton>();
         private readonly int _activeDisplayId;
-        private readonly bool _visibleToCapture;
         private int _focusedIdx;
 
         public int SelectedDisplayId { get; private set; }
@@ -6511,13 +6514,12 @@ namespace FreefallWindows
             IList<DisplayAppSummary> displays = null,
             int activeDisplayId = 0,
             Point? anchorScreenPoint = null,
-            bool visibleToCapture = false)
+            bool visibleToCapture = true)
         {
             _displays = (displays != null && displays.Count > 0)
                 ? new List<DisplayAppSummary>(displays)
                 : Win32.ListDisplaysWithApps();
             _activeDisplayId = activeDisplayId;
-            _visibleToCapture = visibleToCapture;
             Cancelled = true;
             SelectedDisplayId = 0;
 
@@ -6728,7 +6730,7 @@ namespace FreefallWindows
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            Win32.SetCaptureVisibility(Handle, _visibleToCapture);
+            Win32.SetCaptureVisibility(Handle, true);
             FreefallGfx.ApplyFormBackdrop(this, FreefallTheme.AcrylicEnabled, FreefallTheme.Hairline, 0.97);
         }
 

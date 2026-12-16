@@ -20,9 +20,6 @@ namespace FreefallWindows
         private const int DWMWA_BORDER_COLOR = 34;
         private const int DWMWCP_ROUND = 2;
 
-        private const uint WDA_NONE = 0x00000000;
-        private const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
-
         internal const uint DIB_RGB_COLORS = 0;
         internal const uint BI_RGB = 0;
 
@@ -69,9 +66,6 @@ namespace FreefallWindows
 
         [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
         private static extern int SetWindowTheme(IntPtr hwnd, string pszSubAppName, string pszSubIdList);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
 
         [DllImport("gdi32.dll", SetLastError = true)]
         internal static extern IntPtr CreateDIBSection(
@@ -145,12 +139,7 @@ namespace FreefallWindows
 
         public static void SetCaptureVisibility(IntPtr hwnd, bool visibleToCapture)
         {
-            if (hwnd == IntPtr.Zero) return;
-            try
-            {
-                SetWindowDisplayAffinity(hwnd, visibleToCapture ? WDA_NONE : WDA_EXCLUDEFROMCAPTURE);
-            }
-            catch { }
+            Win32.SetCaptureVisibility(hwnd, visibleToCapture);
         }
     }
 
@@ -642,7 +631,7 @@ namespace FreefallWindows
         private int _workCacheTick = 0;
 
         private bool _clickThrough = true;
-        private bool _visibleToCapture = false;
+        private bool _visibleToCapture = true;
         private string _lastRenderSig = "";
         private bool _wasEmpty = true;
 
@@ -653,7 +642,7 @@ namespace FreefallWindows
         public DisplayInfo DisplayInfo { get { return _display; } }
         internal Rectangle WindowBounds { get { return _winBounds; } }
 
-        public MonitorOverlayWindow(DisplayInfo display, OverlayForm owner, bool visibleToCapture = false)
+        public MonitorOverlayWindow(DisplayInfo display, OverlayForm owner, bool visibleToCapture = true)
         {
             _display = display;
             _owner = owner;
@@ -3692,7 +3681,7 @@ namespace FreefallWindows
         private ScreenMark _draftMark;
         private Point _dragStart;
         private long _marksRev = 1;
-        private bool _visibleToCapture = false;
+        private bool _visibleToCapture = true;
         private List<Rectangle> _clipRects;
         private string _privateBoundaryLabel = "";
         private double _strokeHudUntil = -1.0;
@@ -4464,7 +4453,7 @@ namespace FreefallWindows
 
     /// <summary>
     /// Compact floating Epic Pen drawing dock (toggleable via Draw button or Ctrl+Shift+D).
-    /// Excluded from capture via WDA_EXCLUDEFROMCAPTURE.
+    /// Respects FreefallTheme.VisibleToCapture (and stays visible during remote desktop / screen sharing).
     /// Dynamically sized so every tool, circular swatch, Undo, Clear, and Close button fits cleanly.
     /// </summary>
     public sealed class EpicPenDock : Form
@@ -4614,7 +4603,7 @@ namespace FreefallWindows
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            OverlayNative.SetCaptureVisibility(Handle, false);
+            OverlayNative.SetCaptureVisibility(Handle, FreefallTheme.VisibleToCapture);
             _dwmRounded = FreefallGfx.IsWin11OrNewer;
             if (!_dwmRounded)
             {
@@ -4627,6 +4616,14 @@ namespace FreefallWindows
             }
             FreefallGfx.ApplyFormBackdrop(this, FreefallTheme.AcrylicEnabled, FreefallTheme.CanopyDark, 0.95);
             ClampToWorkingArea();
+        }
+
+        public void SetVisibleToCapture(bool visible)
+        {
+            if (IsHandleCreated && !IsDisposed)
+            {
+                OverlayNative.SetCaptureVisibility(Handle, visible);
+            }
         }
 
         private void StyleCloseButton()
@@ -5141,7 +5138,7 @@ namespace FreefallWindows
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            OverlayNative.SetCaptureVisibility(Handle, false);
+            OverlayNative.SetCaptureVisibility(Handle, FreefallTheme.VisibleToCapture);
             Color border = _hasNextStep ? FreefallTheme.CanopyDark : FreefallTheme.Landed;
             _dwmRounded = FreefallGfx.IsWin11OrNewer;
             if (!_dwmRounded)
@@ -5159,6 +5156,14 @@ namespace FreefallWindows
                 OverlayNative.ApplyScrollbarTheme(_bodyBox.Handle);
             }
             ClampToWorkingArea();
+        }
+
+        public void SetVisibleToCapture(bool visible)
+        {
+            if (IsHandleCreated && !IsDisposed)
+            {
+                OverlayNative.SetCaptureVisibility(Handle, visible);
+            }
         }
 
         private void StyleCardCloseButton()
@@ -5464,7 +5469,7 @@ namespace FreefallWindows
         public string StatusText { get { return _statusText; } }
         public bool IsListening { get { return _isListening; } }
 
-        public MiniHudForm(bool visibleToCapture = false)
+        public MiniHudForm(bool visibleToCapture = true)
         {
             _visibleToCapture = visibleToCapture;
 
