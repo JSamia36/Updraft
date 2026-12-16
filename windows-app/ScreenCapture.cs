@@ -148,7 +148,9 @@ namespace FreefallWindows
 
         private static readonly string[] ExcelKeywords = new[]
         {
-            "excel", "spreadsheet", "spreadsheets", "workbook", "formula", "formulas", "cell", "cells"
+            "excel", "spreadsheet", "spreadsheets", "sheet", "sheets", "worksheet", "worksheets",
+            "workbook", "formula", "formulas", "cell", "cells", "column", "columns", "row", "rows",
+            "chart", "pivot"
         };
 
         private static readonly string[] WordKeywords = new[]
@@ -377,7 +379,7 @@ namespace FreefallWindows
                     _pinnedUntilTimestamp = 0;
                     return;
                 }
-                double clampedSec = Math.Min(30.0, seconds);
+                double clampedSec = Math.Min(60.0, seconds);
                 _hasPinnedDisplay = true;
                 _pinnedDisplayId = displayId;
                 _pinnedUntilTimestamp = Stopwatch.GetTimestamp() + (long)(clampedSec * Stopwatch.Frequency);
@@ -712,6 +714,19 @@ namespace FreefallWindows
                             reason = "cursor on Monitor " + d.Id;
                             return d.Id;
                         }
+                    }
+                }
+            }
+
+            int activePinnedId;
+            if (TryGetActivePinnedDisplayId(out activePinnedId) && activePinnedId > 0)
+            {
+                for (int i = 0; i < displays.Count; i++)
+                {
+                    if (displays[i].Id == activePinnedId)
+                    {
+                        reason = "recent active display Monitor " + activePinnedId;
+                        return activePinnedId;
                     }
                 }
             }

@@ -616,7 +616,11 @@ namespace FreefallWindows
                 int target = (n == 0) ? -1 : n;
                 if (_capturer != null)
                 {
-                    _capturer.PinDisplayForNextFrames(target, 20.0);
+                    _capturer.PinDisplayForNextFrames(target, 45.0);
+                    if (target > 0)
+                    {
+                        _capturer.LastExternalDisplayId = target;
+                    }
                 }
                 var swEv = DisplaySwitched;
                 if (swEv != null)

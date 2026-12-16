@@ -1123,7 +1123,10 @@ namespace FreefallWindows
                     var e = entries[i];
                     e.State = state ?? e.State;
                     if (!string.IsNullOrEmpty(title)) e.Title = title;
-                    if (notes != null) e.Notes = new List<string>(notes);
+                    if (notes != null && (notes.Count > 0 || e.Notes == null || e.Notes.Count == 0))
+                    {
+                        e.Notes = new List<string>(notes);
+                    }
                     if ((e.State == "done" || e.State == "stopped") && !e.EndedUtc.HasValue)
                     {
                         e.EndedUtc = now;

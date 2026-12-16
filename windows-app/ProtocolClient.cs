@@ -111,6 +111,7 @@ namespace FreefallWindows
         private double _lastFrameSentSec = -100.0;
         private bool _switchOverrideActive = false;
         private int _switchOverrideBaseDisplayId = 0;
+        private long _lastDriveInputTicks = 0;
 
         private readonly object _cmdLock = new object();
         private readonly Queue<QueuedCommand> _cmdQueue = new Queue<QueuedCommand>();
@@ -164,6 +165,45 @@ namespace FreefallWindows
                     return _inFlightCmd != null || _cmdQueue.Count > 0 || _executor.HasHeldInput;
                 }
             }
+        }
+
+        public bool IsExecutingDriveInput
+        {
+            get
+            {
+                if (_executor != null && _executor.HasHeldInput) return true;
+                lock (_cmdLock)
+                {
+                    if (_inFlightCmd != null && IsDriveInputVerb(ExtractCommandVerb(_inFlightCmd.Line)))
+                    {
+                        return true;
+                    }
+                    foreach (var q in _cmdQueue)
+                    {
+                        if (q != null && IsDriveInputVerb(ExtractCommandVerb(q.Line)))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                long lastTicks = System.Threading.Interlocked.Read(ref _lastDriveInputTicks);
+                if (lastTicks > 0)
+                {
+                    double elapsedSec = (double)(Stopwatch.GetTimestamp() - lastTicks) / Stopwatch.Frequency;
+                    if (elapsedSec >= 0.0 && elapsedSec <= 1.2) return true;
+                }
+                return false;
+            }
+        }
+
+        private static bool IsDriveInputVerb(string verb)
+        {
+            if (string.IsNullOrEmpty(verb)) return false;
+            return verb == "click" || verb == "double" || verb == "right_click" ||
+                   verb == "move" || verb == "drag" || verb == "down" || verb == "up" ||
+                   verb == "scroll" || verb == "type" || verb == "press" ||
+                   verb == "key_down" || verb == "key_up" || verb == "paste" ||
+                   verb == "open" || verb == "focus";
         }
 
         // Backwards-compatible events
@@ -1619,7 +1659,21 @@ namespace FreefallWindows
                 }
 
                 EmitLog("[cmd] (" + cmd.Mode + ") " + cmd.Line);
+                string cmdVerb = ExtractCommandVerb(cmd.Line);
+                string effMode = string.IsNullOrEmpty(cmd.Mode) ? CurrentMode : cmd.Mode;
+                bool isDriveOrBg =
+                    string.Equals(effMode, "drive", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(effMode, "background", StringComparison.OrdinalIgnoreCase);
+                bool isDriveInput = isDriveOrBg && IsDriveInputVerb(cmdVerb);
+                if (isDriveInput)
+                {
+                    System.Threading.Interlocked.Exchange(ref _lastDriveInputTicks, Stopwatch.GetTimestamp());
+                }
                 ExecOutcome outcome = await ExecuteQueuedCommandAsync(cmd, ct);
+                if (isDriveInput)
+                {
+                    System.Threading.Interlocked.Exchange(ref _lastDriveInputTicks, Stopwatch.GetTimestamp());
+                }
 
                 bool stillValid;
                 lock (_cmdLock)
@@ -1629,6 +1683,20 @@ namespace FreefallWindows
                 }
 
                 if (!stillValid) continue;
+
+                // Push the switched monitor's fresh frame and UIA state BEFORE acking
+                // computer.command.results so Turn 2 immediately sees the new display with zero race.
+                if (cmdVerb == "switch_display" && outcome.Ok && IsConnected)
+                {
+                    try
+                    {
+                        _switchOverrideBaseDisplayId = CaptureDisplayId;
+                        _switchOverrideActive = true;
+                        await SendFrameOnceAsync(true);
+                        await SendClientStateAsync(null, true);
+                    }
+                    catch { }
+                }
 
                 var r = new Dictionary<string, object>
                 {
@@ -1670,12 +1738,7 @@ namespace FreefallWindows
                     });
                 }
 
-                string effMode = string.IsNullOrEmpty(cmd.Mode) ? CurrentMode : cmd.Mode;
                 string effVia = outcome.Via ?? "noop";
-                string cmdVerb = ExtractCommandVerb(cmd.Line);
-                bool isDriveOrBg =
-                    string.Equals(effMode, "drive", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(effMode, "background", StringComparison.OrdinalIgnoreCase);
                 bool isImmediateFrameVerb =
                     cmdVerb == "open" || cmdVerb == "paste" ||
                     cmdVerb == "click" || cmdVerb == "double" ||
@@ -1689,18 +1752,7 @@ namespace FreefallWindows
                      (!string.Equals(effVia, "noop", StringComparison.OrdinalIgnoreCase) &&
                       !string.Equals(effVia, "none", StringComparison.OrdinalIgnoreCase)));
 
-                if (cmdVerb == "switch_display" && outcome.Ok && IsConnected)
-                {
-                    try
-                    {
-                        _switchOverrideBaseDisplayId = CaptureDisplayId;
-                        _switchOverrideActive = true;
-                        await SendFrameOnceAsync(true);
-                        await SendClientStateAsync();
-                    }
-                    catch { }
-                }
-                else if (isDriveOrBg && isMutatingAction && IsConnected)
+                if (cmdVerb != "switch_display" && isDriveOrBg && isMutatingAction && IsConnected)
                 {
                     try
                     {

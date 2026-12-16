@@ -675,7 +675,7 @@ class Session:
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
                     self.resolve(d["confirm_id"], d["approved"] is True)
             case "computer.input.nack":
-                await self.stop()
+                await self.stop(reason=d.get("scope"))
                 if d.get("scope") == "escape":
                     await self.live_stop()  # Esc twice ends the live session too
             case "live.start":
@@ -1240,7 +1240,7 @@ class Session:
         finally:
             await self.label("Listening")
 
-    async def stop(self, notify=True):
+    async def stop(self, notify=True, reason=None):
         self.stopping = True
         self.audio.clear()
         if self.live is not None:
@@ -1251,6 +1251,8 @@ class Session:
                 job.cancel()
                 await asyncio.gather(job, return_exceptions=True)
         if self.current:
+            if isinstance(reason, str) and reason.strip():
+                self.tasks.note(f"Stopped ({reason.strip()[:48]})", self.current)
             self.stopped.add(self.current)
             self.tasks.done(self.current)
             self.current = None

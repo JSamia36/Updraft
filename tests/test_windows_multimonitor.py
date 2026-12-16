@@ -689,3 +689,129 @@ def test_session_end_to_end_auto_mode_guide_switch_display(monkeypatch):
         assert "Switched capture to Monitor 2" in planner.calls[1]["messages"][1].content
 
     asyncio.run(run())
+
+
+def test_drive_mode_switch_display_stays_thinking_and_resets_label_on_turn_2(monkeypatch):
+    """Regression: switch_display must not arm Working/takeover, and Turn 2+ must reset label to Thinking."""
+    async def run():
+        ws = _FakeWS()
+        cfg = Config(provider="fake:demo", decider="local", confirmations=False, app_response_timeout_s=0.5)
+        s = Session(cfg, ws=ws)
+        await s.create(
+            {
+                "modes": ["dry-run", "guide", "background", "drive"],
+                "mode": "drive",
+                "drive_consent": True,
+                "auto_mode": False,
+                "displays": [
+                    {"id": 5, "origin": [-1920, 0], "size": [1920, 1080], "scale": 1.0},
+                    {"id": 6, "origin": [0, 0], "size": [1920, 1080], "scale": 1.0},
+                ],
+            }
+        )
+        mon5_jpeg = _make_jpeg("navy", (640, 360))
+        mon6_jpeg = _make_jpeg("darkgreen", (640, 360))
+        mon6_after = _make_jpeg("olive", (640, 360))
+        s.media(HEADER.pack(1, 0.1, 1) + mon5_jpeg)
+
+        planner = _RecordingProvider(
+            script=[
+                "switch_display 6\n",
+                'click 200 180\n',
+                'say "Formatted the spreadsheet."\ndone "Formatted spreadsheet"\n',
+            ]
+        )
+        monkeypatch.setattr("freefall.server.session.get_provider", lambda spec, c: planner)
+        monkeypatch.setattr("freefall.server.session.scripted", lambda spec: False)
+
+        # Record the session status label at the start of every planner turn.
+        labels_at_turn_start: list[str] = []
+        orig_stream = planner.stream
+
+        async def tracking_stream(messages, images=(), max_tokens=200):
+            labels_at_turn_start.append(s.status)
+            async for chunk in orig_stream(messages, images=images, max_tokens=max_tokens):
+                yield chunk
+
+        planner.stream = tracking_stream
+
+        async def client_driver():
+            handled = 0
+            seq = 1
+            for _ in range(300):
+                await asyncio.sleep(0.01)
+                cmd_msgs = [m for m in ws.sent if m["type"] == "computer.commands"]
+                while handled < len(cmd_msgs):
+                    item = cmd_msgs[handled]["data"]["cmds"][0]
+                    handled += 1
+                    if item["line"] == "switch_display 6":
+                        # Mirror the client pushing the fresh Monitor 6 frame BEFORE acking.
+                        seq += 1
+                        s.media(HEADER.pack(1, 1.0, seq) + mon6_jpeg)
+                        s.resolve(item["cmd_id"], {"cmd_id": item["cmd_id"], "ok": True})
+                    elif item["line"].startswith("click "):
+                        s.resolve(item["cmd_id"], {"cmd_id": item["cmd_id"], "ok": True})
+                        seq += 1
+                        s.media(HEADER.pack(1, 2.0, seq) + mon6_after)
+                    else:
+                        s.resolve(item["cmd_id"], {"cmd_id": item["cmd_id"], "ok": True})
+                if s.job is not None and s.job.done():
+                    return
+
+        driver = asyncio.create_task(client_driver())
+        await s.start("Can we improve the design more?")
+        await asyncio.wait_for(s.job, 5.0)
+        await asyncio.wait_for(driver, 2.0)
+
+        # Every single planner turn (Turn 1, Turn 2 after switch_display, Turn 3 after click)
+        # must start in "Thinking", never stuck in "Working"!
+        assert labels_at_turn_start == ["Thinking", "Thinking", "Thinking"]
+        assert len(planner.calls) == 3
+        assert planner.recorded_images[1][0].jpeg == mon6_jpeg
+
+        # Verify label transitions: Thinking -> Working (on click) -> Thinking (Turn 3) -> Listening.
+        labels = [m["data"]["label"] for m in ws.sent if m["type"] == "computer.label.updated"]
+        assert labels[1:] == ["Thinking", "Working", "Thinking", "Listening"]
+
+    asyncio.run(run())
+
+
+def test_nack_records_stop_reason_note(monkeypatch):
+    """computer.input.nack must record the stop scope in task notes so stops are never silent."""
+    async def run():
+        ws = _FakeWS()
+        cfg = Config(provider="fake:demo", decider="local", confirmations=False)
+        s = Session(cfg, ws=ws)
+        await s.create(
+            {
+                "modes": ["dry-run", "guide", "drive"],
+                "mode": "drive",
+                "drive_consent": True,
+                "displays": [{"id": 1, "origin": [0, 0], "size": [1920, 1080], "scale": 1.0}],
+            }
+        )
+        s.media(HEADER.pack(1, 0.1, 1) + _make_jpeg("navy", (320, 180)))
+
+        class _SlowProvider:
+            name = "slow:test"
+            coordinate_space = "pixels"
+            timing = None
+
+            async def stream(self, messages, images=(), max_tokens=200):
+                await asyncio.sleep(5.0)
+                yield 'done "never"\n'
+
+        monkeypatch.setattr("freefall.server.session.get_provider", lambda spec, c: _SlowProvider())
+        monkeypatch.setattr("freefall.server.session.scripted", lambda spec: False)
+
+        await s.start("improve the design more")
+        await asyncio.sleep(0.05)
+        await s.receive(json.dumps({"type": "computer.input.nack", "data": {"scope": "user-input"}}))
+
+        task_events = [m for m in ws.sent if m["type"] == "task.updated"]
+        assert task_events
+        last = task_events[-1]["data"]
+        assert last["state"] == "stopped"
+        assert "Stopped (user-input)" in last["notes"]
+
+    asyncio.run(run())

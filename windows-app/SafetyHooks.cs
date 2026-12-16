@@ -756,7 +756,8 @@ namespace FreefallWindows
                         }
                         else if (down)
                         {
-                            if (_recordingEnabled && !Win32.IsForegroundOwnProcess(OwnPid))
+                            bool ownForeground = Win32.IsForegroundOwnProcess(OwnPid);
+                            if (_recordingEnabled && !ownForeground)
                             {
                                 string combo = FormatRecordedKeyCombo(vk, ctrlDown, shiftDown, altDown, winDown);
                                 if (!string.IsNullOrEmpty(combo))
@@ -769,7 +770,7 @@ namespace FreefallWindows
                                     });
                                 }
                             }
-                            if (_arbiter.ObserveImmediateInput(now, IsBusyForTakeover()) == ArbiterDecision.Interrupt)
+                            if (!ownForeground && _arbiter.ObserveImmediateInput(now, IsBusyForTakeover()) == ArbiterDecision.Interrupt)
                             {
                                 var ev = RealUserInput;
                                 if (ev != null) ev("key_down");
@@ -805,10 +806,15 @@ namespace FreefallWindows
                             double now = _clock.Elapsed.TotalSeconds;
                             _arbiter.Tolerance = InputArbiter.ParseTolerance(Tolerance);
                             bool busy = IsBusyForTakeover();
+                            bool overOwnWindow = Win32.WindowProcessIdAtPoint(new Point(info.pt.X, info.pt.Y)) == OwnPid;
 
                             if (msg == Win32.WM_MOUSEMOVE)
                             {
-                                if (_arbiter.ObserveMouseMove(now, info.pt.X, info.pt.Y, busy) == ArbiterDecision.Interrupt)
+                                if (overOwnWindow)
+                                {
+                                    _arbiter.ClearMoves();
+                                }
+                                else if (_arbiter.ObserveMouseMove(now, info.pt.X, info.pt.Y, busy) == ArbiterDecision.Interrupt)
                                 {
                                     var ev = RealUserInput;
                                     if (ev != null) ev("mouse_move");
@@ -817,23 +823,21 @@ namespace FreefallWindows
                             else
                             {
                                 if (_recordingEnabled &&
+                                    !overOwnWindow &&
                                     (msg == Win32.WM_LBUTTONDOWN || msg == Win32.WM_RBUTTONDOWN || msg == Win32.WM_MBUTTONDOWN))
                                 {
                                     int rx = info.pt.X;
                                     int ry = info.pt.Y;
-                                    if (Win32.WindowProcessIdAtPoint(new Point(rx, ry)) != OwnPid)
+                                    string btn = msg == Win32.WM_RBUTTONDOWN ? "right"
+                                        : msg == Win32.WM_MBUTTONDOWN ? "middle"
+                                        : "left";
+                                    EnqueueRecordingAction(delegate
                                     {
-                                        string btn = msg == Win32.WM_RBUTTONDOWN ? "right"
-                                            : msg == Win32.WM_MBUTTONDOWN ? "middle"
-                                            : "left";
-                                        EnqueueRecordingAction(delegate
-                                        {
-                                            var cev = RecordedClick;
-                                            if (cev != null) cev(rx, ry, btn);
-                                        });
-                                    }
+                                        var cev = RecordedClick;
+                                        if (cev != null) cev(rx, ry, btn);
+                                    });
                                 }
-                                if (_arbiter.ObserveImmediateInput(now, busy) == ArbiterDecision.Interrupt)
+                                if (!overOwnWindow && _arbiter.ObserveImmediateInput(now, busy) == ArbiterDecision.Interrupt)
                                 {
                                     string kind = (msg == Win32.WM_MOUSEWHEEL || msg == Win32.WM_MOUSEHWHEEL) ? "scroll" : "mouse_down";
                                     var ev = RealUserInput;

@@ -199,7 +199,8 @@ class WireSink(Executor):
                 return ExecResult(cmd, error="no element table")
             # The client resolves #N in this table and re-reads the element.
             item["element"] = dict(table=cmd.args["table"], n=cmd.args["el"])
-        await s.label("Working")
+        if cmd.verb not in ("switch_display", "say", "note", "task", "done", "inspect"):
+            await s.label("Working")
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:
             return ExecResult(
@@ -241,11 +242,6 @@ class SessionBrain(Brain):
         # Stay in "Thinking" until WireSink actually dispatches the first Drive command
         # so incidental mouse movement during Turn 2 planning never aborts the task.
         await s.label("Thinking")
-
-    async def _turn(self, turn: int):
-        if turn >= 2:
-            await self.executor.s.label("Thinking")
-        return await super()._turn(turn)
 
     async def _dispatch(self, cmd, timing, frame, assessment=None):
         if cmd.verb in ("point", "escalate_drive") or self.refuses(cmd):
@@ -302,6 +298,8 @@ class SessionBrain(Brain):
                 t.extra["reported"] = (t.app_response_t, t.feedback_t)
 
     async def _turn(self, turn):
+        if turn >= 2:
+            await self.executor.s.label("Thinking")
         result = await super()._turn(turn)
         await self.report_updates()
         return result

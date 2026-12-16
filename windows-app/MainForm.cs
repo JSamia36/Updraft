@@ -1478,7 +1478,7 @@ namespace FreefallWindows
             _routineRecorder.StepRecorded += OnRoutineStepRecorded;
             _routineRecorder.RecordingStatusChanged += OnRoutineStatusChanged;
 
-            _hooks.AgentBusyCheck = () => _client.IsBusy || _currentBrainLabel == "Working" || _currentBrainLabel == "Thinking";
+            _hooks.AgentBusyCheck = () => _client.IsExecutingDriveInput || (_currentBrainLabel == "Working" && _client.IsBusy);
             _hooks.MouseInjectionCheck = () => InputExecutor.IsMouseInjectingOrGrace(80);
             _hooks.KeyInjectionCheck = () => InputExecutor.IsKeyInjectingOrGrace(80);
             _hooks.EmergencyStop += delegate { SafeUi(() => TriggerEmergencyStop("escape")); };
@@ -1491,12 +1491,20 @@ namespace FreefallWindows
             _hooks.RealUserInput += kind =>
             {
                 string eff = EffectiveTurnMode;
-                // Only pause Drive/Dry-run takeover while actively executing commands ("Working"),
-                // NOT while the model is still "Thinking" right after the user spoke/typed or escalated
-                // (so an incidental mouse nudge after hitting Enter / releasing PTT never aborts the task).
-                // Double-Esc remains an instant kill-switch at any time, including during Thinking.
-                if ((eff == "drive" || eff == "dry-run") &&
-                    _currentBrainLabel == "Working")
+                if (eff != "drive" && eff != "dry-run") return;
+                bool isMouseMove = string.Equals(kind, "mouse_move", StringComparison.OrdinalIgnoreCase);
+                bool activeDriveInput = _client.IsExecutingDriveInput;
+                // Mouse movement only pauses while Updraft is actively executing Drive input (or within 1.2s grace);
+                // deliberate clicks/scrolls/keys pause whenever Updraft is Working or executing Drive input.
+                // Never pause during "Thinking" between turns (double-Esc remains an instant kill-switch anytime).
+                if (isMouseMove)
+                {
+                    if (activeDriveInput)
+                    {
+                        SafeUi(() => TriggerUserTakeover(kind));
+                    }
+                }
+                else if (activeDriveInput || _currentBrainLabel == "Working")
                 {
                     SafeUi(() => TriggerUserTakeover(kind));
                 }
@@ -5290,7 +5298,15 @@ namespace FreefallWindows
             _client.ResumeExecution();
             UpdateNowPauseButtonStyle();
             _executor.ReleaseAllHeld();
+            string reasonNote = "Paused: user took over (" + (kind ?? "input") + ")";
+            if (_activeTask != null)
+            {
+                if (_activeTask.Notes == null) _activeTask.Notes = new List<string>();
+                _activeTask.Notes.Add(reasonNote);
+                HistoryStore.Save(_history);
+            }
             _overlay.Buddy.SetState(BuddyState.Paused, "Paused");
+            _overlay.Buddy.ShowSay("Paused — you took over.");
             AddStatusNote("Paused (user " + kind + ")");
             UpdateBrainStatus("Paused");
             UpdateDisclosureUi();
@@ -6872,8 +6888,48 @@ namespace FreefallWindows
             });
         }
 
+        private static readonly object _diagLogLock = new object();
+        private static readonly string _diagLogPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            ".freefall",
+            "session-events.log");
+
+        private static void WriteDiagnosticLogLine(string line)
+        {
+            if (string.IsNullOrWhiteSpace(line)) return;
+            try
+            {
+                string sanitized = line;
+                int skIdx = sanitized.IndexOf("sk_", StringComparison.OrdinalIgnoreCase);
+                if (skIdx >= 0) sanitized = sanitized.Substring(0, skIdx) + "[REDACTED]";
+                string entry = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff ", CultureInfo.InvariantCulture) + sanitized + Environment.NewLine;
+                lock (_diagLogLock)
+                {
+                    string dir = Path.GetDirectoryName(_diagLogPath);
+                    if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                    {
+                        Directory.CreateDirectory(dir);
+                    }
+                    if (File.Exists(_diagLogPath))
+                    {
+                        var fi = new FileInfo(_diagLogPath);
+                        if (fi.Length > 180000)
+                        {
+                            string existing = File.ReadAllText(_diagLogPath, System.Text.Encoding.UTF8);
+                            int keepFrom = Math.Max(0, existing.Length - 90000);
+                            int nl = existing.IndexOf('\n', keepFrom);
+                            File.WriteAllText(_diagLogPath, (nl >= 0 && nl + 1 < existing.Length) ? existing.Substring(nl + 1) : "", System.Text.Encoding.UTF8);
+                        }
+                    }
+                    File.AppendAllText(_diagLogPath, entry, System.Text.Encoding.UTF8);
+                }
+            }
+            catch { }
+        }
+
         private void AddStatusNote(string text)
         {
+            WriteDiagnosticLogLine("[status] " + text);
             SafeUi(() =>
             {
                 _statusFeed.Insert(0, DateTime.Now.ToString("HH:mm ", CultureInfo.InvariantCulture) + text);
@@ -6889,6 +6945,7 @@ namespace FreefallWindows
 
         private void AppendLog(string line)
         {
+            WriteDiagnosticLogLine("[log] " + line);
             SafeUi(() =>
             {
                 if (_logBox.TextLength > 24000) _logBox.Text = _logBox.Text.Substring(12000);
