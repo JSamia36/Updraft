@@ -322,12 +322,22 @@ namespace FreefallWindows
                     EmitLog("Invalid Brain URL: " + targetUrl + " (expected ws:// or wss://)");
                     return false;
                 }
-                Uri u = new Uri(targetUrl);
-                Port = u.IsDefaultPort ? prefPort : u.Port;
-                _activeWsUrl = targetUrl;
-                UsingExternalBrain = true;
-                EmitLog("Using external brain at " + targetUrl + " (AutoStartBrain=false)");
-                return true;
+                // Guardrail: if AutoStartBrain was accidentally toggled off with no custom
+                // external BrainUrl and nothing is listening on localhost, start the local
+                // brain automatically instead of trapping the user permanently Offline.
+                if (string.IsNullOrEmpty(customUrl) && IsPortFree(prefPort))
+                {
+                    EmitLog("AutoStartBrain=false with no custom BrainUrl and nothing listening on :" + prefPort + " — starting local brain automatically.");
+                }
+                else
+                {
+                    Uri u = new Uri(targetUrl);
+                    Port = u.IsDefaultPort ? prefPort : u.Port;
+                    _activeWsUrl = targetUrl;
+                    UsingExternalBrain = true;
+                    EmitLog("Using external brain at " + targetUrl + " (AutoStartBrain=false)");
+                    return true;
+                }
             }
 
             string localHost = "127.0.0.1";
