@@ -13,3 +13,6 @@ build/
 dist/
 .pytest_cache/
 *.sqlite
+archive/
+windows-app/FreefallWindows.exe
+windows-app/*.pdb

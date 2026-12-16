@@ -78,20 +78,24 @@ CONFIRM_COMBOS = [
 SAFE_KEYS = {"up", "down", "left", "right", "tab", "escape", "pageup", "pagedown", "home", "end", "space"}
 # Navigation / clipboard / view combos that cannot send, delete or buy anything.
 SAFE_COMBOS = [
-    {"cmd", "l"}, {"cmd", "t"}, {"cmd", "f"}, {"cmd", "c"}, {"cmd", "a"}, {"cmd", "z"},
+    {"cmd", "l"}, {"cmd", "t"}, {"cmd", "f"}, {"cmd", "c"}, {"cmd", "v"}, {"cmd", "shift", "v"}, {"cmd", "a"}, {"cmd", "z"},
     {"cmd", "space"}, {"cmd", "tab"}, {"cmd", "shift", "t"}, {"cmd", "r"}, {"cmd", "["}, {"cmd", "]"},
     {"cmd", "="}, {"cmd", "+"}, {"cmd", "-"}, {"shift", "tab"}, {"cmd", "shift", "tab"}, {"control", "tab"},
     {"control", "shift", "tab"},
 ]
 WINDOWS_SAFE_COMBOS = [
-    {"control", key} for key in ("l", "t", "f", "c", "a", "z", "r", "tab", "=", "+", "-")
-] + [{"shift", "tab"}, {"option", "tab"}, {"control", "shift", "tab"}, {"control", "shift", "t"}]
+    {"control", key} for key in ("l", "t", "f", "c", "v", "a", "z", "r", "tab", "=", "+", "-")
+] + [{"shift", "tab"}, {"option", "tab"}, {"control", "shift", "tab"}, {"control", "shift", "t"}, {"control", "shift", "v"}]
 CHECK_VERBS = {"click", "double", "drag", "type", "press", "el_press", "el_type", "open"}
 # Element commands are gated like the pixel commands they replace: `press #N`
 # like a click (always risk-checked, with the element's role and name in the
 # question), `type #N "..."` like type (deny rules too). `focus #N` only moves
 # keyboard focus inside the target app, like a move: no risk check.
+# `paste "..."` pastes via the clipboard (never presses Return per line): hard-
+# deny destructive shell text, and run ordinary single/multi-line pastes without
+# confirmation prompts.
 TEXT_VERBS = {"type", "el_type"}
+PASTE_VERBS = {"paste"}
 
 
 @dataclass
@@ -137,14 +141,14 @@ class SafetyGate:
         self.held: set[str] = set()
 
     def rule_check(self, cmd: Command) -> Verdict | None:
-        if cmd.verb in TEXT_VERBS:
+        if cmd.verb in TEXT_VERBS or cmd.verb in PASTE_VERBS:
             text = cmd.args["text"]
             # The Windows check reads the raw text: normalize_for_deny drops
             # backslashes, which are path separators on Windows.
             if DENY_TEXT.search(normalize_for_deny(text)) or (
                     sys.platform == "win32" and WINDOWS_DENY_TEXT.search(text)):
                 return Verdict("deny", "dangerous shell text")
-            if "\n" in text or "\r" in text:
+            if cmd.verb in TEXT_VERBS and ("\n" in text or "\r" in text):
                 # Typing this presses Return mid-text in whatever app has focus.
                 return Verdict("confirm", "multiline text presses Return")
         if cmd.verb == "press":
@@ -162,7 +166,8 @@ class SafetyGate:
         if self.mode == "off" or cmd.verb not in CHECK_VERBS:
             return False
         if cmd.verb == "press":
-            keys = set(cmd.args["keys"])
+            keys = {k.removeprefix("right") if k.startswith("right") and k != "right" else k
+                    for k in cmd.args["keys"]}
             if sys.platform == "win32":
                 return not (keys <= SAFE_KEYS or keys in WINDOWS_SAFE_COMBOS)
             return not (keys <= SAFE_KEYS or keys in SAFE_COMBOS)

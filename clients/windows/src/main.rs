@@ -4,6 +4,10 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("windows") => std::process::exit(freefall_windows::diag::windows()),
         Some("elements") => std::process::exit(freefall_windows::diag::elements(&args[1..])),
+        #[cfg(windows)]
+        Some("fixture-snapshot") => std::process::exit(freefall_windows::native_synthetic::dispatch(&args[1..])),
+        #[cfg(windows)]
+        Some("fixture-elements") => std::process::exit(freefall_windows::native_synthetic::dispatch_elements(&args[1..])),
         _ => {}
     }
     std::process::exit(freefall_client_core::runner::main(

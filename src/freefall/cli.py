@@ -52,7 +52,7 @@ def _key_vendor(spec: str) -> str | None:
     """The vendor whose key a spec needs (None = no key needed)."""
     vendor, rest = split_spec(spec)
     if vendor in {"local", "heuristic", "none", "fake", "ollama", "lmstudio", "vllm", "openai-compatible",
-                  "chatgpt", "codex"}:
+                  "chatgpt", "codex", "claude-cli", "claude-code", "windows", "win", "sapi", "whisper", "faster-whisper"}:
         return None
     if vendor == "structured":
         return _key_vendor(rest)
@@ -127,12 +127,40 @@ def _perm_checks() -> list[tuple[str, str, str]]:
     return _perm_checks_macos()
 
 
+async def _resolve_ping_spec(spec: str, cfg: Config) -> str:
+    """Resolve bare specs like `openai:`, `ollama:` to a concrete pingable spec."""
+    vendor, model = split_spec(spec)
+    if not model:
+        if vendor in DEFAULT_PING_MODELS:
+            return DEFAULT_PING_MODELS[vendor]
+        if vendor in ("ollama", "lmstudio", "vllm"):
+            import httpx
+
+            url = cfg.base_url(vendor)
+            async with httpx.AsyncClient(timeout=2.0, trust_env=not _is_loopback(url)) as client:
+                r = await client.get(f"{url}/models")
+            if r.status_code != 200:
+                raise RuntimeError(f"{vendor} returned HTTP {r.status_code} at {url}")
+            data = (r.json() or {}).get("data") if isinstance(r.json(), dict) else None
+            if not data:
+                raise RuntimeError(f"{vendor} is reachable at {url} but has 0 models installed")
+            first_id = data[0].get("id") if isinstance(data[0], dict) else None
+            if not first_id:
+                raise RuntimeError(f"{vendor} returned an unexpected /models payload at {url}")
+            return f"{vendor}:{first_id}"
+    return spec
+
+
 async def _ping(spec: str, cfg: Config) -> str:
     from .providers import get_provider
+    from .providers._http import aclose_all
     from .providers.base import Message
+    from .redact import redact
 
+    vendor, _ = split_spec(spec)
     try:
-        p = get_provider(spec, cfg)
+        resolved = await _resolve_ping_spec(spec, cfg)
+        p = get_provider(resolved, cfg)
         t0 = time.perf_counter()
         first = None
         text = ""
@@ -141,9 +169,16 @@ async def _ping(spec: str, cfg: Config) -> str:
                 first = (time.perf_counter() - t0) * 1000
             text += chunk
         total = (time.perf_counter() - t0) * 1000
-        return f"ok  first token {first or 0:.0f} ms, total {total:.0f} ms, reply {text.strip()[:20]!r}"
+        return f"ok ({total:.0f} ms)  first token {first or 0:.0f} ms, reply {text.strip()[:20]!r}"
     except Exception as exc:
-        return f"FAIL {type(exc).__name__}: {str(exc)[:160]}"
+        msg = redact(str(exc))[:180]
+        return f"FAIL {type(exc).__name__}: {msg}"
+    finally:
+        await aclose_all()
+        if vendor in ("chatgpt", "codex"):
+            from .providers import chatgpt
+
+            await chatgpt.close_all()
 
 
 def _is_loopback(url: str) -> bool:
@@ -381,6 +416,29 @@ def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | 
     return line, fix
 
 
+def claude_cli_check(cfg: Config) -> tuple[str, str | None]:
+    from .providers import claude_cli
+
+    cli = claude_cli.find_claude(cfg)
+    selected = split_spec(cfg.provider)[0] in ("claude-cli", "claude-code")
+    if not cli:
+        return (
+            "Claude CLI not found (optional: lets Freefall use your Claude plan, provider claude-cli:)",
+            claude_cli.INSTALL_HINT if selected else None,
+        )
+    st = claude_cli.auth_status(cli)
+    if st.get("logged_in"):
+        sub = f" ({st['subscription']})" if st.get("subscription") else ""
+        return (
+            f"Claude CLI at {cli}, signed in{sub}" + ("; selected" if selected else "; use it with --provider claude-cli:"),
+            None,
+        )
+    return (
+        f"Claude CLI at {cli}, not signed in",
+        f"Claude CLI is selected but not signed in. {claude_cli.SIGN_IN_HINT}" if selected else None,
+    )
+
+
 def _port_open(host: str, port: int) -> bool:
     import socket
 
@@ -391,6 +449,16 @@ def _port_open(host: str, port: int) -> bool:
 
 def cmd_doctor(args) -> int:
     cfg = _config_from_args(args)
+    if args.ping_spec:
+        # Fast targeted ping mode (`doctor --ping-spec ...` or `doctor --ping --ping-spec ...`):
+        # skip unrelated display, local-server, and CLI status checks.
+        all_ok = True
+        for spec in args.ping_spec:
+            res = asyncio.run(_ping(spec, cfg))
+            print(f"{spec}  {res}", flush=True)
+            if not res.startswith("ok"):
+                all_ok = False
+        return 0 if all_ok else 1
     print(f"freefall {__version__} doctor\n")
     print("Permissions (granted to the app that runs this terminal):")
     perms = _perm_checks()
@@ -433,15 +501,21 @@ def cmd_doctor(args) -> int:
     print(f"Pointer lane: {point_line}")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
     print(f"ChatGPT plan: {plan_line}")
+    claude_line, claude_fix = claude_cli_check(cfg)
+    print(f"Claude CLI:   {claude_line}")
     keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
     up = {v for v, s in local if s.startswith("reachable")}
     if "signed in with ChatGPT" in plan_line:
-        up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
+        up.add("chatgpt")
+    if "signed in" in claude_line and "not signed in" not in claude_line:
+        up.add("claude-cli")
     fixes = doctor_fixes(perms, keys, up, cfg, _host_app())
     if point_fix:
         fixes.append(point_fix)
     if plan_fix:
         fixes.append(plan_fix)
+    if claude_fix:
+        fixes.append(claude_fix)
     for note in doctor_notes(cfg):
         print(f"\nNote: {note}")
     if not fixes:
@@ -850,6 +924,19 @@ def build_parser() -> argparse.ArgumentParser:
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
     mcp.set_defaults(func=cmd_mcp)
+    lnk = sub.add_parser("link", help="link Freefall MCP with Claude Code, ChatGPT (Codex), and Antigravity")
+    lnk.add_argument("target", nargs="?", default="status",
+                     choices=["status", "claude", "chatgpt", "codex", "antigravity", "all"])
+    lnk.add_argument("--unlink", action="store_true", help="remove Freefall MCP entry from the target")
+    lnk.add_argument("--json", action="store_true", help="print status as JSON")
+    lnk.set_defaults(func=cmd_link)
+    st = sub.add_parser("stt-test", help="transcribe a WAV file with the configured STT and print JSON")
+    st.add_argument("--wav", required=True, help="path to 16-bit PCM WAV file")
+    st.add_argument("--stt", help="speech-to-text spec, e.g. whisper:base.en or openai:gpt-4o-mini-transcribe")
+    st.add_argument("--config", help="TOML config path")
+    st.add_argument("--key-env", action="append", metavar="VENDOR=ENV",
+                    help="read VENDOR's key from env var ENV")
+    st.set_defaults(func=cmd_stt_test)
     return p
 
 
@@ -859,6 +946,14 @@ def serve_notes(cfg: Config) -> list[str]:
     if not _vendor_has_key(cfg, cfg.decider):
         notes.append(f"safety checker {cfg.decider} has no key, using the offline 'local' checker")
         cfg.decider = "local"
+    if sys.platform == "win32" and not _vendor_has_key(cfg, cfg.stt):
+        try:
+            import faster_whisper  # noqa: F401
+            notes.append(f"STT {cfg.stt} has no key, using local Whisper (whisper:base.en)")
+            cfg.stt = "whisper:base.en"
+        except Exception:
+            notes.append(f"STT {cfg.stt} has no key, using Windows offline speech recognition (windows:sapi)")
+            cfg.stt = "windows:sapi"
     from_app = os.environ.get(APP_KEYS_ENV)
     key_vendor = _key_vendor(cfg.provider)
     if not _vendor_has_key(cfg, cfg.provider):
@@ -879,11 +974,50 @@ def serve_notes(cfg: Config) -> list[str]:
 
 
 def exit_with_app(stdin=None) -> None:
-    """Freefall.app keeps our stdin open; when the app goes away (even a crash
-    or force quit) stdin closes and the brain it started exits with it, so a
-    stale brain with old keys never outlives the app."""
+    """Ensure the brain exits if the parent GUI app closes or crashes.
+
+    On POSIX, Freefall.app keeps stdin open and EOF triggers SIGTERM.
+    On Windows, blocking reads on an inherited stdin pipe deadlock CRT/subprocess
+    spawning inside `.venv` Python launchers, so we wait on the parent PID handle
+    (`FREEFALL_PARENT_PID`) via Win32 WaitForSingleObject instead.
+    """
     import signal
     import threading
+
+    if sys.platform == "win32" and stdin is None:
+        ppid_raw = os.environ.get("FREEFALL_PARENT_PID", "").strip()
+        if not ppid_raw.isdigit():
+            return
+        ppid = int(ppid_raw)
+
+        def watch_win():
+            import ctypes
+            SYNCHRONIZE = 0x00100000
+            INFINITE = 0xFFFFFFFF
+            WAIT_OBJECT_0 = 0
+            ERROR_INVALID_PARAMETER = 87
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+            k32.OpenProcess.restype = ctypes.c_void_p
+            k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            k32.WaitForSingleObject.restype = ctypes.c_uint32
+            k32.CloseHandle.argtypes = [ctypes.c_void_p]
+            k32.CloseHandle.restype = ctypes.c_int
+
+            h = k32.OpenProcess(SYNCHRONIZE, 0, ppid)
+            if not h:
+                if ctypes.get_last_error() == ERROR_INVALID_PARAMETER:
+                    os._exit(0)
+                return
+            try:
+                res = k32.WaitForSingleObject(h, INFINITE)
+            finally:
+                k32.CloseHandle(h)
+            if res == WAIT_OBJECT_0:
+                os._exit(0)
+
+        threading.Thread(target=watch_win, name="exit-with-app", daemon=True).start()
+        return
 
     stream = stdin or sys.stdin.buffer
 
@@ -911,6 +1045,9 @@ def cmd_serve(args):
     if cfg.pointer and cfg.pointer.strip().lower() not in ("off", "none"):
         from .point import PointerError, pointer_url
 
+        if cfg.pointer.strip().lower() == "dexter" and not cfg.dexter_url:
+            cfg.dexter_url = "ws://127.0.0.1:8770/ws"
+            print(f"note: FREEFALL_DEXTER_URL not set; using local dexter default {cfg.dexter_url}", flush=True)
         try:
             print(f"pointer lane: {cfg.pointer} at {pointer_url(cfg.pointer, cfg)} "
                   "(used only by clients with a target app)", flush=True)
@@ -918,9 +1055,39 @@ def cmd_serve(args):
             print(f"error: {exc}", file=sys.stderr)
             return 2
     print(f"brain listening on ws://{args.host}:{args.port}/v1/session "
-          f"(provider={cfg.provider} decider={cfg.decider})", flush=True)
+          f"(provider={cfg.provider} decider={cfg.decider} stt={cfg.stt})", flush=True)
+    if split_spec(cfg.stt)[0] in ("whisper", "faster-whisper"):
+        import threading
+        from .audio.stt import make_stt
+
+        def _prewarm_stt():
+            try:
+                stt_obj = make_stt(cfg.stt, cfg)
+                if hasattr(stt_obj, "warmup"):
+                    stt_obj.warmup()
+                    print(f"note: local Whisper STT ready ({cfg.stt})", flush=True)
+            except Exception as exc:
+                print(f"note: Whisper warmup skipped: {exc}", flush=True)
+
+        threading.Thread(target=_prewarm_stt, name="whisper-warmup", daemon=True).start()
+    async def _run_serve():
+        # Pre-warm Codex app-server in background if chatgpt: is selected so the first
+        # voice command responds immediately instead of waiting for Codex startup.
+        if split_spec(cfg.provider)[0] in ("chatgpt", "codex"):
+            async def _warm_codex():
+                try:
+                    from .providers import get_provider
+                    p = get_provider(cfg.provider, cfg)
+                    if hasattr(p, "_client"):
+                        await p._client()
+                        print("note: Codex App planner pre-warmed and ready", flush=True)
+                except Exception as exc:
+                    print(f"note: Codex warmup skipped: {exc}", flush=True)
+            asyncio.create_task(_warm_codex())
+        await serve(args.host, args.port, cfg)
+
     try:
-        asyncio.run(serve(args.host, args.port, cfg))
+        asyncio.run(_run_serve())
     except OSError as exc:
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
         if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):
@@ -936,6 +1103,101 @@ def cmd_serve(args):
 def cmd_mcp(args):
     from .mcp import run
     run(args.http)
+
+
+def cmd_link(args):
+    import json
+    from . import link
+
+    if args.target == "status":
+        st = link.status()
+        if getattr(args, "json", False):
+            print(json.dumps(st))
+            return 0
+        print("Freefall MCP integrations:")
+        for name, info in st.items():
+            mark = "linked" if info["linked"] else "not linked"
+            print(f"  {name:<14} {mark:<12} ({info['config']})")
+        print("\nRun `freefall link all` (or `claude`, `chatgpt`, `antigravity`) to connect.")
+        return 0
+    results = link.link_target(args.target, unlink=args.unlink)
+    if getattr(args, "json", False):
+        print(json.dumps({"results": results, "status": link.status()}))
+        return 0
+    for name, msg in results.items():
+        print(f"  {name:<14} {msg}")
+    return 0
+
+
+def _read_wav_pcm16_mono(wav_path: Path) -> tuple[bytes, int]:
+    """Load a 16-bit PCM WAV file and downmix to mono if multi-channel."""
+    import wave
+
+    if not wav_path.is_file():
+        raise FileNotFoundError(f"WAV file not found: {wav_path}")
+    with wave.open(str(wav_path), "rb") as w:
+        channels = w.getnchannels()
+        sampwidth = w.getsampwidth()
+        rate = w.getframerate()
+        raw = w.readframes(w.getnframes())
+    if sampwidth != 2:
+        raise ValueError(f"unsupported WAV sample width {sampwidth * 8}-bit (expected 16-bit PCM)")
+    if rate <= 0:
+        raise ValueError(f"invalid WAV sample rate: {rate}")
+    if channels <= 0:
+        raise ValueError(f"invalid WAV channel count: {channels}")
+    if channels > 1 and raw:
+        import numpy as np
+
+        arr = np.frombuffer(raw, dtype=np.int16)
+        usable = (arr.size // channels) * channels
+        mono = arr[:usable].reshape(-1, channels).mean(axis=1)
+        raw = np.clip(np.round(mono), -32768, 32767).astype(np.int16).tobytes()
+    return raw, rate
+
+
+def cmd_stt_test(args) -> int:
+    """Transcribe a WAV file via the requested or configured STT and emit one JSON line."""
+    import json
+    from .audio.stt import make_stt
+    from .providers._http import aclose_all
+    from .redact import redact
+
+    try:
+        cfg = _config_from_args(args)
+        spec = (getattr(args, "stt", None) or "").strip()
+        if not spec:
+            spec = cfg.stt
+            if sys.platform == "win32" and not _vendor_has_key(cfg, spec):
+                try:
+                    import faster_whisper  # noqa: F401
+                    spec = "whisper:base.en"
+                except Exception:
+                    spec = "windows:sapi"
+        pcm, rate = _read_wav_pcm16_mono(Path(args.wav))
+        stt = make_stt(spec, cfg)
+        if hasattr(stt, "warmup"):
+            stt.warmup()
+
+        async def _run():
+            try:
+                t0 = time.perf_counter()
+                text = await stt.transcribe(pcm, rate)
+                elapsed = getattr(stt, "last_ms", 0.0) or ((time.perf_counter() - t0) * 1000.0)
+                return text, int(round(elapsed))
+            finally:
+                await aclose_all()
+
+        text, ms = asyncio.run(_run())
+        print(
+            json.dumps({"ok": True, "text": text, "ms": ms, "model": stt.name}, ensure_ascii=False),
+            flush=True,
+        )
+        return 0
+    except Exception as exc:
+        msg = redact(str(exc)).strip() or type(exc).__name__
+        print(json.dumps({"ok": False, "error": msg[:300]}, ensure_ascii=False), flush=True)
+        return 1
 
 
 def main(argv: list[str] | None = None) -> int:

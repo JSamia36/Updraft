@@ -65,7 +65,7 @@ CONFIG_PATHS = [
 CWD_CONFIG_UNTRUSTED = frozenset({
     "base_urls", "keys", "key_envs", "decider", "risk_check", "risk_threshold", "risk_timeout_s",
     "confirmations",
-    "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin",
+    "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin", "claude_bin",
 })
 
 
@@ -167,6 +167,11 @@ class Config:
     # installed or downloaded by Freefall, and never set by ./freefall.toml.
     codex_bin: str = ""
     codex_effort: str = "low"  # reasoning effort per planner turn; "" = the model's default
+
+    # Claude Code CLI (provider "claude-cli:"): runs the user's own signed-in
+    # `claude` CLI locked down with no tools/MCP. Never set by ./freefall.toml.
+    claude_bin: str = ""
+    claude_effort: str = "low"
 
     # storage
     runs_dir: str = "runs"

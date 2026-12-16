@@ -21,9 +21,11 @@ from __future__ import annotations
 
 import math
 import re
+import sys
 from dataclasses import dataclass
 
 from .act.keys import parse_combo
+from .brain.app_profiles import is_davinci_resolve, uses_ctrl_shift_z_redo
 from .commands import MAX_TYPE_CHARS, quote
 
 REPEAT_WINDOW_S = 15.0
@@ -49,6 +51,125 @@ _REPEAT = re.compile(
     r"|((?:a\s+)?(?:little|tiny|bit|wee)(?:\s+bit)?\s+more))$",
     re.I,
 )
+_WALKTHROUGH_LEAD = re.compile(
+    r"^(?:(?:hey\s+freefall|freefall|please|okay|ok|alright|all\s+right|yeah|yep|yes|sure|um|uh|can\s+you|could\s+you)[,\s]+)+",
+    re.I,
+)
+_WALKTHROUGH_TRAIL = re.compile(r"(?:[,\s]+(?:please|thanks|thank\s+you))+$", re.I)
+_DAVINCI_PAGE = re.compile(
+    r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(media|cut|edit|fusion|color|fairlight|audio|deliver|export)\s+page$",
+    re.I,
+)
+_DAVINCI_PAGE_KEYS: dict[str, tuple[str, ...]] = {
+    "media": ("shift", "2"),
+    "cut": ("shift", "3"),
+    "edit": ("shift", "4"),
+    "fusion": ("shift", "5"),
+    "color": ("shift", "6"),
+    "fairlight": ("shift", "7"),
+    "audio": ("shift", "7"),
+    "deliver": ("shift", "8"),
+    "export": ("shift", "8"),
+}
+_DAVINCI_COMMANDS: dict[str, tuple[str, ...]] = {
+    # Transport / shuttle
+    "play": ("space",),
+    "pause": ("space",),
+    "play pause": ("space",),
+    "play/pause": ("space",),
+    "play forward": ("l",),
+    "fast forward": ("l",),
+    "rewind": ("j",),
+    "play backward": ("j",),
+    "stop playback": ("k",),
+    # Edit / blade / timeline tools
+    "split": ("MOD", "b"),
+    "split clip": ("MOD", "b"),
+    "cut here": ("MOD", "b"),
+    "split at playhead": ("MOD", "b"),
+    "razor cut": ("MOD", "b"),
+    "ripple delete": ("shift", "backspace"),
+    "ripple delete clip": ("shift", "backspace"),
+    "blade tool": ("b",),
+    "razor tool": ("b",),
+    "selection tool": ("a",),
+    "select tool": ("a",),
+    "pointer tool": ("a",),
+    "trim tool": ("t",),
+    "add marker": ("m",),
+    "drop marker": ("m",),
+    "place marker": ("m",),
+    "mark in": ("i",),
+    "set in point": ("i",),
+    "mark out": ("o",),
+    "set out point": ("o",),
+    "add transition": ("MOD", "t"),
+    "cross dissolve": ("MOD", "t"),
+    "add cross dissolve": ("MOD", "t"),
+    "add audio transition": ("shift", "t"),
+    "crossfade": ("shift", "t"),
+    "add color node": ("option", "s"),
+    "add serial node": ("option", "s"),
+    "new node": ("option", "s"),
+    "toggle snapping": ("n",),
+    "snapping": ("n",),
+    "toggle clip": ("d",),
+    "disable clip": ("d",),
+    "enable clip": ("d",),
+    "fit timeline": ("shift", "z"),
+    "zoom to fit": ("shift", "z"),
+    "next cut": ("down",),
+    "previous cut": ("up",),
+    "prev cut": ("up",),
+    "next frame": ("right",),
+    "frame forward": ("right",),
+    "previous frame": ("left",),
+    "frame back": ("left",),
+}
+_UNIVERSAL_COMMANDS: dict[str, tuple[str, ...]] = {
+    "undo": ("MOD", "z"),
+    "undo that": ("MOD", "z"),
+    "save": ("MOD", "s"),
+    "save file": ("MOD", "s"),
+    "save project": ("MOD", "s"),
+    "copy": ("MOD", "c"),
+    "copy that": ("MOD", "c"),
+    "paste": ("MOD", "v"),
+    "paste that": ("MOD", "v"),
+    "select all": ("MOD", "a"),
+    "mute volume": ("mute",),
+    "mute audio": ("mute",),
+    "volume up": ("volumeup",),
+    "volume down": ("volumedown",),
+}
+_WALKTHROUGH_COMMANDS: dict[str, str] = {
+    "next": "next",
+    "next step": "next",
+    "continue": "next",
+    "keep going": "next",
+    "go on": "next",
+    "next one": "next",
+    "back": "prev",
+    "go back": "prev",
+    "previous": "prev",
+    "previous step": "prev",
+    "last step": "prev",
+    "repeat": "repeat",
+    "replay": "repeat",
+    "say that again": "repeat",
+    "repeat that": "repeat",
+    "got it": "dismiss",
+    "okay got it": "dismiss",
+    "i got it": "dismiss",
+    "dismiss": "dismiss",
+    "done": "dismiss",
+    "all done": "dismiss",
+    "clear": "dismiss",
+    "thanks": "dismiss",
+    "thank you": "dismiss",
+    "close": "dismiss",
+    "hide": "dismiss",
+}
 
 
 class InstantError(ValueError):
@@ -70,8 +191,30 @@ class Intent:
 def _clean(text: str) -> str:
     s = text.strip().replace("’", "'")
     s = _POLITE.sub("", s)
-    s = re.sub(r"\s+please$", "", s, flags=re.I)
+    s = s.rstrip(" .!").strip()
+    s = re.sub(r"[, ]+please$", "", s, flags=re.I)
     return s.rstrip(" .!").strip()
+
+
+def match_walkthrough(text: str) -> str | None:
+    """Match a short hands-free Guide walkthrough control phrase, or None.
+
+    Strict whole-utterance matching (after stripping punctuation and polite
+    fillers) ensures follow-up questions like "what does the next line do?"
+    or "got it, now explain line 12" never false-trigger.
+    """
+    if not isinstance(text, str) or "\n" in text.strip() or len(text) > 80:
+        return None
+    s = text.strip().replace("’", "'").rstrip(" .!?").strip()
+    if not s:
+        return None
+    low = re.sub(r"\s+", " ", s).lower()
+    action = _WALKTHROUGH_COMMANDS.get(low)
+    if action is not None:
+        return action
+    low = _WALKTHROUGH_LEAD.sub("", low).strip()
+    low = _WALKTHROUGH_TRAIL.sub("", low).strip()
+    return _WALKTHROUGH_COMMANDS.get(low)
 
 
 def _quoted(s: str) -> str | None:
@@ -83,18 +226,30 @@ def _quoted(s: str) -> str | None:
     return None
 
 
-def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: float | None = None) -> Intent | None:
+def _resolve_mod(keys: tuple[str, ...]) -> tuple[str, ...]:
+    mod = "control" if sys.platform == "win32" else "cmd"
+    return tuple(mod if k == "MOD" else k for k in keys)
+
+
+def match(
+    text: str,
+    *,
+    last_scroll: tuple[float, int, int] | None = None,
+    now: float | None = None,
+    frontmost_app: str | None = None,
+) -> Intent | None:
     """The instant command `text` asks for, or None (send it to the model).
 
     `last_scroll` is (time, dx, dy) of the last scroll that ran in this
     session; "again" and "a little more" match only within 15 s of it.
+    `frontmost_app` enables app-scoped 0-ms editing shortcuts (e.g. DaVinci Resolve).
     """
     if not isinstance(text, str) or "\n" in text.strip() or len(text) > MAX_TYPE_CHARS + 16:
         return None
     s = _clean(text)
     if not s:
         return None
-    low = s.lower()
+    low = re.sub(r"\s+", " ", s.lower())
     verb, _, rest = s.partition(" ")
     verb = verb.lower()
     rest = rest.strip()
@@ -149,7 +304,8 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
 
     m = _ZOOM.match(low)
     if m:
-        return Intent("press", keys=("cmd", "=") if m.group(1) == "in" else ("cmd", "-"))
+        mod = "control" if sys.platform == "win32" else "cmd"
+        return Intent("press", keys=(mod, "=") if m.group(1) == "in" else (mod, "-"))
 
     if verb == "press" and rest:
         chord = re.sub(r"^(the\s+)", "", rest, flags=re.I)
@@ -176,6 +332,29 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
         t, dx, dy = last_scroll
         if 0 <= now - t <= REPEAT_WINDOW_S and (dx or dy):
             return Intent("repeat", dx=dx, dy=dy, scale=0.5 if m.group(2) else 1.0)
+
+    # DaVinci Resolve 0-ms editing commands: strictly scoped to Resolve.
+    if is_davinci_resolve(frontmost_app):
+        pm = _DAVINCI_PAGE.match(low)
+        if pm:
+            return Intent("press", keys=_DAVINCI_PAGE_KEYS[pm.group(1).lower()])
+        dv_keys = _DAVINCI_COMMANDS.get(low)
+        if dv_keys is not None:
+            return Intent("press", keys=_resolve_mod(dv_keys))
+
+    # Universal 0-ms editing & media commands (refused in Guide mode by Brain/WireSink).
+    if low in {"redo", "redo that"}:
+        if sys.platform != "win32":
+            return Intent("press", keys=("cmd", "shift", "z"))
+        if uses_ctrl_shift_z_redo(frontmost_app):
+            return Intent("press", keys=("control", "shift", "z"))
+        return Intent("press", keys=("control", "y"))
+    if low in {"switch window", "switch app"}:
+        keys = ("option", "tab") if sys.platform == "win32" else ("cmd", "tab")
+        return Intent("press", keys=keys)
+    uni_keys = _UNIVERSAL_COMMANDS.get(low)
+    if uni_keys is not None:
+        return Intent("press", keys=_resolve_mod(uni_keys))
     return None
 
 

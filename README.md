@@ -7,18 +7,41 @@
 </h1>
 
 <p align="center">
-  <a href="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml"><img src="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/JSamia36/Freefall-Windows/releases/latest/download/Freefall-Windows-Setup.zip"><img src="https://img.shields.io/badge/Download-Freefall%20for%20Windows%20(.zip)-FF6233?style=for-the-badge&logo=windows11&logoColor=white" alt="Download Freefall for Windows"></a>
+</p>
+
+<p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?logo=windows11" alt="Windows 10 / 11">
   <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14 or later">
 </p>
 
-<p align="center"><b>The #1 open-source alternative to OpenAI Skydive. Talk, it clicks.</b></p>
+<p align="center"><b>Freefall for Windows — Talk, it clicks, draws, and explains right on your screen.</b><br/><sub>Windows 10/11 native port and expansion of <a href="https://github.com/walidboulanouar/freefall">walidboulanouar/freefall</a>.</sub></p>
+
+## Download & Install on Windows (No Setup Required)
+
+1. **[Download Freefall-Windows-Setup.zip](https://github.com/JSamia36/Freefall-Windows/releases/latest/download/Freefall-Windows-Setup.zip)** (~5 MB)
+2. **Extract the zip** anywhere on your Windows 10/11 PC.
+3. **Double-click `Setup Freefall.cmd`** (creates Desktop & Start Menu shortcuts) or **`Launch Freefall.cmd`** directly.
+   - Automatically installs Python / `uv` (no admin rights needed) and all voice & vision dependencies on first run.
+   - On first launch, sign into **Codex / Claude** or paste an API key (OpenAI, Anthropic, Gemini, OpenRouter, Ollama) in onboarding — and optionally add your **ElevenLabs** API key in **Settings → Voice** for natural AI speech.
+   - *(Note: because `FreefallWindows.exe` is an unsigned open-source build, Windows SmartScreen may ask you to click **More info → Run anyway**.)*
+
+### Windows Highlights (see [WINDOWS.md](WINDOWS.md) for full details)
+
+- **Smart Auto Mode (`Auto | Guide | Dry-run | Bg | Drive`)**: Ask a question and it explains step-by-step on screen; ask it to act and it clicks, types, pastes tables/formulas, or opens apps automatically.
+- **Smart Multi-Monitor Vision**: Automatically detects which monitor has your code/apps, supports combined dual-monitor view, lets the AI switch displays mid-task, or prompts with a quick Monitor Picker.
+- **Epic Pen Co-Drawing (`Ctrl+Shift+D`)**: Highlight, circle, or draw arrows directly on screen — Freefall sees your ink and draws back.
+- **Fast Local Whisper Voice (`Ctrl+Space` or Hands-Free VAD) + ElevenLabs Natural Voice**: Pre-warmed offline `whisper:base.en` speech recognition paired with local Windows TTS or streaming **ElevenLabs** voices (`eleven_flash_v2_5`).
+- **Creative & Office Powerhouse**: Instant 0-ms DaVinci Resolve shortcuts, Excel/Word/PowerPoint automation, and 1-click Codex, Antigravity & Claude MCP linking.
+
+---
 
 <p align="center">
   <img src="assets/freefall-hook-talk-small.gif" alt="Freefall in motion: you say what you want, and the Freefall companion flies to the right spot on screen and does it." width="420">
 </p>
 
-Freefall is a voice and screen agent for macOS that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
+Freefall is a voice and screen agent for Windows and macOS that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
 
 ## Try it in 60 seconds
 

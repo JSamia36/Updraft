@@ -36,10 +36,12 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import ctypes
 import json
 import os
 import re
 import subprocess
+import sys
 from collections import deque
 from glob import glob
 from pathlib import Path
@@ -51,10 +53,12 @@ from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 TOOL_NAME = "freefall_commands"
 MAX_LINES_PER_CALL = 24
 MAX_LINE_CHARS = 2000
+DEFAULT_EFFORT = "low"
+DEFAULT_SERVICE_TIER = "fast"
 
 TOOL_DESCRIPTION = (
-    "Hand Freefall the next command lines to run on the user's Mac. Each string is one command in the "
-    "Freefall grammar from your instructions (for example: press cmd+t, click 412 230, type \"hello\", "
+    "Hand Freefall the next command lines to run on the user's computer. Each string is one command in the "
+    "Freefall grammar from your instructions (for example: press ctrl+t, click 412 230, type \"hello\", "
     "done \"summary\"). Freefall checks every line with its safety gate before anything happens."
 )
 TOOL_SPEC: dict[str, Any] = {
@@ -78,9 +82,10 @@ TOOL_SPEC: dict[str, Any] = {
 }
 
 TOOL_PREAMBLE = (
-    "You are running inside Freefall through the Codex CLI. You have exactly one tool, "
-    f"{TOOL_NAME}. Deliver this turn's command lines by calling {TOOL_NAME} once with all of them, "
-    "then end your turn. Do not write the commands as chat text and do not use any other tool.\n\n"
+    "You are running inside Freefall through the Codex CLI. "
+    "Write this turn's command lines directly as plain text, one command per line, with no prose, markdown, "
+    "or code fences, so Freefall streams and runs each line immediately as you write it. "
+    f"Do not call any other tool (only {TOOL_NAME} is permitted if needed).\n\n"
 )
 
 # Codex features turned off for the Freefall process, when this Codex version
@@ -112,17 +117,131 @@ _TRUSTED_GIDS = {0, 80}  # wheel, admin
 _SYSTEM_PATH = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
 
 
-def _candidate_dirs(home: Path) -> list[str]:
+def _codex_desktop_dirs() -> list[str]:
+    """Installed Codex Desktop MSIX packages (newest first) on Windows."""
+    if sys.platform != "win32":
+        return []
+    program_files = os.environ.get("ProgramFiles") or r"C:\Program Files"
+    pattern = os.path.join(program_files, "WindowsApps", "OpenAI.Codex_*", "app", "resources")
+    try:
+        return sorted(glob(pattern), reverse=True)
+    except OSError:
+        return []
+
+
+def _candidate_dirs(home: Path, env: dict[str, str] | None = None, *, include_system: bool = True) -> list[str]:
     """Where `codex` usually lives. Searched before PATH, so an earlier PATH
     folder cannot shadow a normal install."""
+    if sys.platform == "win32":
+        env = {} if env is None else env
+        localapp = env.get("LOCALAPPDATA") or str(home / "AppData" / "Local")
+        appdata = env.get("APPDATA") or str(home / "AppData" / "Roaming")
+        dirs: list[str] = []
+        if include_system:
+            dirs.extend(_codex_desktop_dirs())
+        dirs.extend([
+            str(Path(localapp) / "OpenAI" / "Codex" / "bin"),
+            str(home / ".local" / "bin"),
+            str(Path(appdata) / "npm"),
+            str(home / ".cargo" / "bin"),
+            str(Path(localapp) / "Microsoft" / "WindowsApps"),
+        ])
+        return dirs
     dirs = [str(home / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin", str(home / ".npm-global/bin"),
             str(home / ".bun/bin"), str(home / ".volta/bin"), str(home / ".cargo/bin")]
     dirs += sorted(glob(str(home / ".nvm/versions/node/*/bin")), reverse=True)
     return dirs
 
 
+def _windows_owner_trusted(path: Path) -> bool:
+    """Verify on Windows that `path` is owned by the current user, SYSTEM,
+    BUILTIN\\Administrators, or TrustedInstaller via Win32 GetNamedSecurityInfoW."""
+    try:
+        from ctypes import wintypes
+
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        SE_FILE_OBJECT = 1
+        OWNER_SECURITY_INFORMATION = 0x00000001
+        TOKEN_QUERY = 0x0008
+        TokenUser = 1
+
+        advapi32.GetNamedSecurityInfoW.argtypes = [
+            wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+            ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+        ]
+        advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+        advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
+        advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
+
+        owner_sid = ctypes.c_void_p()
+        sd = ctypes.c_void_p()
+        rc = advapi32.GetNamedSecurityInfoW(
+            str(path), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION,
+            ctypes.byref(owner_sid), None, None, None, ctypes.byref(sd),
+        )
+        if rc != 0 or not owner_sid.value:
+            return False
+        try:
+            sid_str_ptr = wintypes.LPWSTR()
+            if not advapi32.ConvertSidToStringSidW(owner_sid, ctypes.byref(sid_str_ptr)):
+                return False
+            try:
+                owner_str = sid_str_ptr.value or ""
+            finally:
+                kernel32.LocalFree(sid_str_ptr)
+        finally:
+            if sd.value:
+                kernel32.LocalFree(sd)
+
+        trusted_sids = {
+            "S-1-5-18",
+            "S-1-5-32-544",
+            "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+        }
+        if owner_str in trusted_sids:
+            return True
+
+        token = wintypes.HANDLE()
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+        advapi32.OpenProcessToken.restype = wintypes.BOOL
+        if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), TOKEN_QUERY, ctypes.byref(token)):
+            return False
+        try:
+            size = wintypes.DWORD(0)
+            advapi32.GetTokenInformation.argtypes = [
+                wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)
+            ]
+            advapi32.GetTokenInformation.restype = wintypes.BOOL
+            advapi32.GetTokenInformation(token, TokenUser, None, 0, ctypes.byref(size))
+            if not size.value:
+                return False
+            buf = ctypes.create_string_buffer(size.value)
+            if not advapi32.GetTokenInformation(token, TokenUser, buf, size.value, ctypes.byref(size)):
+                return False
+            user_sid = ctypes.c_void_p.from_buffer(buf).value
+            user_ptr = wintypes.LPWSTR()
+            if not advapi32.ConvertSidToStringSidW(ctypes.c_void_p(user_sid), ctypes.byref(user_ptr)):
+                return False
+            try:
+                return owner_str == (user_ptr.value or "")
+            finally:
+                kernel32.LocalFree(user_ptr)
+        finally:
+            kernel32.CloseHandle(token)
+    except Exception:
+        return False
+
+
 def ownership_issue() -> str | None:
-    """Windows needs a native ownership check before we can trust a CLI."""
+    """POSIX uses getuid; Windows uses native Win32 SID ownership checks."""
+    if sys.platform == "win32":
+        return None
     if not hasattr(os, "getuid"):
         return ("Freefall could not find a trusted Codex CLI because file ownership checks "
                 "are unavailable on this platform. Choose another provider.")
@@ -130,9 +249,11 @@ def ownership_issue() -> str | None:
 
 
 def _safe_owner(path: Path) -> bool:
-    """Owned by root or this user, not writable by others (or by a group that is not wheel/admin)."""
+    """Owned by root/admin/system or this user, not writable by others."""
     if ownership_issue():
         return False
+    if sys.platform == "win32":
+        return path.exists() and _windows_owner_trusted(path)
     try:
         st = path.stat()
     except OSError:
@@ -191,31 +312,36 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
         p = os.path.expanduser(explicit)
         return trusted_executable(p) if os.path.isabs(p) else None
     seen: set[str] = set()
-    for folder in [*_candidate_dirs(home or Path.home()), *_path_dirs(env)]:
+    exe_names = ("codex.exe", "codex.cmd", "codex") if sys.platform == "win32" else ("codex",)
+    include_system = home is None
+    for folder in [*_candidate_dirs(home or Path.home(), env, include_system=include_system), *_path_dirs(env)]:
         if folder in seen or not _safe_owner(Path(folder)):
             continue
         seen.add(folder)
-        found = trusted_executable(os.path.join(folder, "codex"))
-        if found:
-            return found
+        for exe_name in exe_names:
+            found = trusted_executable(os.path.join(folder, exe_name))
+            if found:
+                return found
     return None
 
 
-# Environment the Codex CLI gets: what it needs to run and reach the network,
-# never the brain's API keys (OPENAI_API_KEY and friends) or anything else.
 _ENV_KEEP = {"HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "TERM", "CODEX_HOME", "SSL_CERT_FILE",
              "SSL_CERT_DIR", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY", "https_proxy", "http_proxy",
-             "no_proxy", "all_proxy", "__CF_USER_TEXT_ENCODING"}
+             "no_proxy", "all_proxy", "__CF_USER_TEXT_ENCODING",
+             "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "SystemRoot", "SYSTEMROOT",
+             "SYSTEMDRIVE", "COMSPEC", "ComSpec", "PATHEXT", "TEMP", "TMP", "WINDIR", "windir"}
 
 
 def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None = None) -> dict[str, str]:
-    """A trimmed environment for Codex. PATH holds only trusted folders: where
-    `codex` was found, where it really lives (an npm install runs
-    `#!/usr/bin/env node`), the usual install folders and the system ones."""
+    """A trimmed environment for Codex."""
     env = os.environ if env is None else env
     out = {k: v for k, v in env.items() if k in _ENV_KEEP or k.startswith("LC_")}
+    sys_dirs = (
+        [os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32"), os.environ.get("SystemRoot", r"C:\Windows")]
+        if sys.platform == "win32" else _SYSTEM_PATH
+    )
     folders = [os.path.dirname(codex), os.path.dirname(os.path.realpath(codex)),
-               *_candidate_dirs(home or Path.home()), *_SYSTEM_PATH]
+               *_candidate_dirs(home or Path.home(), env), *sys_dirs]
     path: list[str] = []
     for f in folders:
         if f not in path and os.path.isdir(f) and _safe_owner(Path(f)):
@@ -225,11 +351,15 @@ def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None =
 
 
 def _run(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess | None:
-    """Run a Codex CLI command: trimmed environment, home folder as the working
-    folder (no project config from wherever the brain was started)."""
+    """Run a Codex CLI command: trimmed environment, home folder as working folder."""
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
-                              env=child_env(argv[0]), cwd=str(Path.home()))
+        kwargs: dict[str, Any] = dict(
+            capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
+            env=child_env(argv[0]), cwd=str(Path.home()),
+        )
+        if sys.platform == "win32":
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        return subprocess.run(argv, **kwargs)
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -379,10 +509,13 @@ class ProcessTransport(Transport):
 
     async def start(self) -> None:
         try:
-            self.proc = await asyncio.create_subprocess_exec(
-                *self.argv, cwd=self.cwd, env=self.env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            kwargs: dict[str, Any] = dict(
+                cwd=self.cwd, env=self.env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE, limit=32 * 1024 * 1024,
             )
+            if sys.platform == "win32":
+                kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+            self.proc = await asyncio.create_subprocess_exec(*self.argv, **kwargs)
         except OSError as exc:
             raise ProviderError(f"could not start the Codex CLI ({exc.strerror or exc})") from exc
         _LIVE_PIDS.add(self.proc.pid)
@@ -454,6 +587,7 @@ class CodexClient:
         self._reader: asyncio.Task | None = None
         self.closed = False
         self.account: dict | None = None
+        self.fast_tier_unsupported = False
         self.loop = asyncio.get_running_loop()
 
     async def start(self) -> None:
@@ -570,6 +704,16 @@ async def shared_client(argv: list[str], cwd: str | None,
         return client
 
 
+def _live_client_for_bin(codex_bin: str) -> CodexClient | None:
+    """Return an already-running, locked-down CodexClient for `codex_bin` on
+    this event loop, avoiding re-running `features list` / `mcp list` every turn."""
+    loop = asyncio.get_running_loop()
+    for key, client in _CLIENTS.items():
+        if key and key[0] == codex_bin and not client.closed and client.loop is loop:
+            return client
+    return None
+
+
 async def close_all() -> None:
     """Stop every app-server this process started (tests, shutdown)."""
     for key, client in list(_CLIENTS.items()):
@@ -611,6 +755,18 @@ def build_input(messages: Sequence[Message], images: Sequence[Frame]) -> tuple[s
     return TOOL_PREAMBLE + system, items
 
 
+def _normalize_service_tier(value: str | None) -> str:
+    tier = (value or "").strip()
+    if tier.lower() in ("", "off", "none", "default"):
+        return ""
+    return tier
+
+
+def _is_service_tier_error(message: str) -> bool:
+    low = message.lower()
+    return any(tok in low for tok in ("servicetier", "service_tier", "service tier", "fast_mode", "fast tier"))
+
+
 class ChatGPTProvider:
     """Plans with the user's ChatGPT plan through their own Codex CLI."""
 
@@ -619,14 +775,16 @@ class ChatGPTProvider:
     coordinate_space = "pixels"
 
     def __init__(self, model: str = "", *, codex_bin: str | None = None, workdir: str | None = None,
-                 effort: str = "low", argv: list[str] | None = None,
+                 effort: str = DEFAULT_EFFORT, service_tier: str = DEFAULT_SERVICE_TIER,
+                 argv: list[str] | None = None,
                  transport_factory: Callable[[list[str], str | None], Transport] | None = None,
                  turn_timeout_s: float = 90.0):
         self.model = "" if model in ("", "default") else model
         self.name = f"chatgpt:{self.model or 'default'}"
         self.codex_bin = codex_bin
         self.workdir = workdir
-        self.effort = effort
+        self.effort = (effort or "").strip()
+        self.service_tier = _normalize_service_tier(service_tier)
         self._argv = argv
         self._factory = transport_factory
         self.turn_timeout_s = turn_timeout_s
@@ -640,6 +798,12 @@ class ChatGPTProvider:
         return self._argv
 
     async def _client(self) -> CodexClient:
+        if self._argv is None and self._factory is None and self.codex_bin:
+            cached = _live_client_for_bin(self.codex_bin)
+            if cached is not None:
+                if not cached.account:
+                    raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}")
+                return cached
         argv = await asyncio.to_thread(self._launch) if self._argv is None else self._argv
         if self.workdir:
             Path(self.workdir).mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -648,7 +812,7 @@ class ChatGPTProvider:
             raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}")
         return client
 
-    def _thread_params(self, instructions: str) -> dict:
+    def _thread_params(self, instructions: str, *, use_service_tier: bool = True) -> dict:
         p: dict[str, Any] = {
             "baseInstructions": instructions,
             "sandbox": "read-only",
@@ -662,20 +826,19 @@ class ChatGPTProvider:
             p["cwd"] = self.workdir
         if self.model:
             p["model"] = self.model
+        if use_service_tier and self.service_tier:
+            p["serviceTier"] = self.service_tier
         return p
 
-    async def stream(
+    async def _stream_once(
         self,
-        messages: list[Message],
+        client: CodexClient,
+        instructions: str,
+        items: list[dict],
         *,
-        images: Sequence[Frame] = (),
-        tools: Sequence[ToolSpec] = (),
-        max_tokens: int = 800,
+        use_service_tier: bool,
     ) -> AsyncIterator[str]:
-        self.timing = StreamTiming()
-        client = await self._client()
-        instructions, items = build_input(messages, images)
-        started = await client.request("thread/start", self._thread_params(instructions))
+        started = await client.request("thread/start", self._thread_params(instructions, use_service_tier=use_service_tier))
         thread_id = str(((started or {}).get("thread") or {}).get("id") or "")
         if not thread_id:
             raise ProviderError("Codex thread/start returned no thread id")
@@ -683,11 +846,13 @@ class ChatGPTProvider:
         turn_id = ""
         finished = False
         sent_lines = 0
-        text: list[str] = []
+        line_buf = ""
         try:
             turn_params: dict[str, Any] = {"threadId": thread_id, "input": items}
             if self.effort:
                 turn_params["effort"] = self.effort
+            if use_service_tier and self.service_tier:
+                turn_params["serviceTier"] = self.service_tier
             turn = await client.request("turn/start", turn_params)
             turn_id = str(((turn or {}).get("turn") or {}).get("id") or "")
             self.timing.mark_headers()
@@ -707,6 +872,7 @@ class ChatGPTProvider:
                 if "id" in msg:  # a request from Codex
                     if method == "item/tool/call" and params.get("tool") == TOOL_NAME and not params.get("namespace"):
                         lines = split_lines(params.get("arguments"))
+                        line_buf = ""
                         await client.reply(msg, {"success": True, "contentItems": [{
                             "type": "inputText",
                             "text": f"Freefall received {len(lines)} line(s). Each one goes through its safety "
@@ -727,7 +893,16 @@ class ChatGPTProvider:
                         raise ProviderError(f"Codex started a {kind} step, which Freefall does not allow; "
                                             "the step was stopped")
                 elif method == "item/agentMessage/delta":
-                    text.append(str(params.get("delta") or ""))
+                    if not sent_lines:
+                        delta = str(params.get("delta") or "")
+                        if delta:
+                            line_buf += delta.replace("\r\n", "\n").replace("\r", "\n")
+                            while "\n" in line_buf:
+                                line, line_buf = line_buf.split("\n", 1)
+                                line = line.strip()
+                                if line:
+                                    self.timing.mark_token()
+                                    yield line[:MAX_LINE_CHARS] + "\n"
                 elif method == "thread/tokenUsage/updated":
                     last = ((params.get("tokenUsage") or {}).get("last") or {})
                     self.timing.input_tokens = last.get("inputTokens", self.timing.input_tokens)
@@ -742,11 +917,9 @@ class ChatGPTProvider:
                         err = t.get("error") or {}
                         raise ProviderError(f"Codex turn failed: {str(err.get('message') or 'unknown')[:200]}")
                     break
-            if not sent_lines and "".join(text).strip():
-                # The model wrote its lines as chat text: the parser and the
-                # safety gate decide what they are, as for any text provider.
+            if not sent_lines and line_buf.strip():
                 self.timing.mark_token()
-                yield "".join(text).strip() + "\n"
+                yield line_buf.strip()[:MAX_LINE_CHARS] + "\n"
         except TimeoutError as exc:
             raise ProviderError(f"the Codex turn took longer than {self.turn_timeout_s:.0f} s") from exc
         finally:
@@ -760,6 +933,34 @@ class ChatGPTProvider:
                     task.add_done_callback(lambda t: t.cancelled() or t.exception())
                 except RuntimeError:
                     pass  # the event loop is already shutting down
+
+    async def stream(
+        self,
+        messages: list[Message],
+        *,
+        images: Sequence[Frame] = (),
+        tools: Sequence[ToolSpec] = (),
+        max_tokens: int = 800,
+    ) -> AsyncIterator[str]:
+        self.timing = StreamTiming()
+        client = await self._client()
+        instructions, items = build_input(messages, images)
+        use_tier = bool(self.service_tier) and not client.fast_tier_unsupported
+        yielded = False
+        try:
+            try:
+                async for chunk in self._stream_once(client, instructions, items, use_service_tier=use_tier):
+                    yielded = True
+                    yield chunk
+            except ProviderError as exc:
+                if use_tier and not yielded and _is_service_tier_error(str(exc)):
+                    client.fast_tier_unsupported = True
+                    async for chunk in self._stream_once(client, instructions, items, use_service_tier=False):
+                        yielded = True
+                        yield chunk
+                else:
+                    raise
+        finally:
             self.timing.mark_done()
 
     @staticmethod
@@ -775,9 +976,16 @@ class ChatGPTProvider:
 
 def create(model: str, config: Any) -> ChatGPTProvider:
     data_dir = Path(getattr(config, "data_dir", "") or Path.home() / ".freefall").expanduser()
+    env_effort = os.environ.get("FREEFALL_CODEX_EFFORT")
+    effort = env_effort.strip() if env_effort is not None else getattr(config, "codex_effort", DEFAULT_EFFORT)
+    env_tier = os.environ.get("FREEFALL_CODEX_SERVICE_TIER")
+    service_tier = (
+        env_tier.strip() if env_tier is not None else getattr(config, "codex_service_tier", DEFAULT_SERVICE_TIER)
+    )
     return ChatGPTProvider(
         model,
         codex_bin=find_codex(config),
         workdir=str(data_dir / "chatgpt-workdir"),
-        effort=getattr(config, "codex_effort", "low"),
+        effort=effort,
+        service_tier=service_tier,
     )

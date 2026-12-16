@@ -16,7 +16,7 @@ from starlette.responses import Response
 from pydantic import BaseModel, Field
 
 from ..config import load_config
-from ..server import Session, socket_path
+from ..server import Session, discover_port, socket_path
 
 Mode = Literal["dry-run", "background", "drive", "guide"]
 
@@ -76,7 +76,7 @@ class Bridge:
         return reader, writer, token
 
     async def call(self, op, **args):
-        path = socket_path(int(os.getenv("FREEFALL_PORT", "8765")))
+        path = socket_path(discover_port())
         conn = None
         if sys.platform == "win32":
             conn = await self._open_windows(path)
@@ -192,6 +192,74 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     async def freefall_set_mode(mode: Mode) -> dict:
         """Select a supported input mode while idle. Only the app can grant drive consent."""
         return await bridge.call("set_mode", mode=mode)
+
+    @m.tool()
+    async def freefall_annotate(
+        say: str | None = None,
+        highlights: list[list[int]] | None = None,
+        circles: list[list[int]] | None = None,
+        arrows: list[list[int]] | None = None,
+        points: list[dict] | None = None,
+        clear: bool = False,
+    ) -> list[str]:
+        """Draw visual annotations on the user's screen overlay and optionally speak an explanation,
+        without clicking or typing. Coordinates are JPEG pixels from freefall_observe."""
+        from ..commands import quote
+
+        lines: list[str] = []
+        if clear:
+            lines.append("clear")
+        if say and say.strip():
+            lines.append(f"say {quote(say.strip())}")
+        for box in highlights or []:
+            if len(box) == 4:
+                lines.append(f"highlight {int(box[0])} {int(box[1])} {int(box[2])} {int(box[3])}")
+        for c in circles or []:
+            if len(c) == 3:
+                lines.append(f"circle {int(c[0])} {int(c[1])} {int(c[2])}")
+        for a in arrows or []:
+            if len(a) == 4:
+                lines.append(f"arrow {int(a[0])} {int(a[1])} {int(a[2])} {int(a[3])}")
+        for pt in points or []:
+            if isinstance(pt, dict) and "x" in pt and "y" in pt:
+                lbl = str(pt.get("label") or "").strip()
+                lines.append(f"point {int(pt['x'])} {int(pt['y'])}" + (f" {quote(lbl)}" if lbl else ""))
+        if not lines:
+            raise ValueError("provide at least one annotation, say, or clear=True")
+        return await bridge.call("act", lines=lines)
+
+    @m.tool()
+    async def freefall_guide(question: str, provider: str | None = None) -> dict:
+        """Ask Freefall to visually explain code, math, or UI on the user's screen in Guide mode
+        (highlights, circles, arrows, callout labels, and spoken explanation; never clicks or types)."""
+        return await bridge.call("run_task", text=question, mode="guide", provider=provider)
+
+    @m.tool()
+    async def freefall_davinci(
+        action: Literal["status", "open_page", "add_marker", "list_timelines", "create_timeline"] = "status",
+        page: str | None = None,
+        name: str | None = None,
+        note: str | None = None,
+        color: str | None = None,
+        frame: int | None = None,
+    ) -> dict:
+        """Inspect or control DaVinci Resolve locally via its scripting API (status, open_page,
+        add_marker, list_timelines, create_timeline). Degrades gracefully when Resolve scripting
+        is unavailable so callers can fall back to Freefall Drive mode + shortcuts."""
+        from ..integrations.davinci import davinci_action
+
+        kwargs = {}
+        if page is not None:
+            kwargs["page"] = page
+        if name is not None:
+            kwargs["name"] = name
+        if note is not None:
+            kwargs["note"] = note
+        if color is not None:
+            kwargs["color"] = color
+        if frame is not None:
+            kwargs["frame"] = frame
+        return await asyncio.to_thread(davinci_action, action, **kwargs)
 
     return m
 

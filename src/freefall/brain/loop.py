@@ -35,6 +35,12 @@ from .prompt import build_context, system_prompt
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
 
+STUCK_RECOVERY_HINT = (
+    "Recovery: the screen did not change after your last action. "
+    "The target window may not be focused, may be behind another window, or the click missed. "
+    'Try open "App Name", a keyboard shortcut (e.g. ctrl+n, alt+tab), or inspect X Y W H to zoom in before clicking.'
+)
+
 
 @dataclass
 class BrainConfig:
@@ -153,6 +159,8 @@ class Brain:
         user_idle: Callable[[], float] | None = None,
         pointer=None,
         elements=None,
+        open_apps: list[str] | None = None,
+        displays_info: list[dict] | None = None,
     ):
         self.provider = provider
         # Pointer lane for `point "..."` lines; None = not available here.
@@ -190,6 +198,9 @@ class Brain:
         self._turn_mutated = False
         self.last_point = None  # PointResult of the last `point` line
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
+        self._switched_display = False  # this turn switched displays, so another turn follows with a fresh frame
+        self._switch_display_seq: int | None = None
+        self._switch_display_t: float | None = None
         self._showed = False  # guide: this turn had a line that was not refused
         self._refused_turn = False  # background: a global shortcut was refused, skip the rest of the turn
         self._opened: str | None = None  # name of the last `open "..."` that ran
@@ -197,6 +208,13 @@ class Brain:
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
+        self._open_apps: list[str] | None = list(open_apps) if open_apps is not None else None
+        self._displays_info: list[dict] | None = list(displays_info) if displays_info is not None else None
+        # Stuck-loop detector: track unchanged frames & repeated mutating commands across turns.
+        self._unchanged_turns: int = 0
+        self._last_turn_actions: list[str] = []
+        self._turn_mutating_actions: list[str] = []
+        self._turn_start_jpeg: bytes | None = None
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -379,6 +397,12 @@ class Brain:
             self.print(f"  DENIED {cmd.raw}: {verdict.reason}")
             self._finish_timing(timing)
             return
+        switch_before_seq: int | None = None
+        switch_before_t: float | None = None
+        if cmd.verb == "switch_display":
+            newest = self.ring.newest()
+            switch_before_seq = newest.seq if newest is not None else frame.seq
+            switch_before_t = newest.t if newest is not None else frame.t
         res = await self.executor.execute(cmd, frame)
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if cmd.verb in MUTATING:
@@ -392,6 +416,13 @@ class Brain:
         self._report(cmd, res.events, verdict, timing)
         if cmd.verb == "open" and res.error is None:
             self._opened = cmd.args["text"]
+        if cmd.verb == "switch_display" and res.error is None:
+            self._switched_display = True
+            self._switch_display_seq = switch_before_seq
+            self._switch_display_t = switch_before_t
+            target = cmd.args["display"]
+            label = "all monitors combined" if target == 0 else f"Monitor {target}"
+            self.feedback.append(f"Switched capture to {label}. Fresh screenshot attached.")
         if res.error:
             timing.extra["error"] = res.error
             self.feedback.append(f"{cmd.as_written} failed: {res.error}")
@@ -521,6 +552,7 @@ class Brain:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
+        self._turn_start_jpeg = frame.jpeg
         # The element table read for this frame (the client sends it just
         # after the frame); none when the client sends no tables or its newest
         # one is for another frame size.
@@ -553,6 +585,9 @@ class Brain:
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             background=self.cfg.background,
+            frontmost_app=self.frontmost_app(),
+            open_apps=self.open_apps(),
+            displays_info=self.displays_info(),
         )
         self.feedback = []
         images = list(frames) + self.extra_images
@@ -583,6 +618,7 @@ class Brain:
                 await self._dispatch(cmd, timing, frame, assessment)
                 if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny":
                     self._turn_mutated = True
+                    self._turn_mutating_actions.append(cmd.raw)
                 if not self.cfg.dry_run and cmd.verb in MUTATING:
                     w = asyncio.create_task(self._watch_app_response(timing))
                     watchers.append(w)
@@ -592,7 +628,7 @@ class Brain:
         disp_task = asyncio.create_task(dispatcher())
         replan_task = None
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
-        if replan and not self.cfg.guide:
+        if replan and not self.cfg.guide and getattr(self.decider, "name", "") != "local":
             replan_task = asyncio.create_task(self._replan_watch(request_t))
         stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
         line_start: float | None = None
@@ -744,8 +780,20 @@ class Brain:
         return rect[2] * rect[3] < self.cfg.replan_min_area * f.width * f.height
 
     async def _settle(self) -> None:
-        """Wait (bounded) until the screen shows a reaction to our last action."""
-        if not self.cfg.dry_run and self._last_dispatch_t is not None:
+        """Wait (bounded) until the screen shows a reaction to our last action
+        or delivers a fresh frame after `switch_display`."""
+        if self.cfg.dry_run:
+            return
+        if self._switched_display:
+            timeout = self.cfg.app_response_timeout_s
+            wait_for = getattr(self.ring, "wait_for", None)
+            if callable(wait_for) and self._switch_display_seq is not None:
+                seq = self._switch_display_seq
+                await wait_for(lambda f: f.seq > seq, timeout)
+            elif self._switch_display_t is not None:
+                await self.ring.wait_change_after(self._switch_display_t, timeout)
+            return
+        if self._turn_mutated and self._last_dispatch_t is not None:
             await self.ring.wait_change_after(self._last_dispatch_t, self.cfg.app_response_timeout_s)
 
     async def _app_state(self, frame: Frame) -> str:
@@ -762,6 +810,69 @@ class Brain:
     def frontmost_app(self) -> str | None:
         """The frontmost app's name, when the client reports it (None: unknown)."""
         return None
+
+    def open_apps(self) -> list[str] | None:
+        """Running visible app names, when the client reports them (None: unknown)."""
+        if self._open_apps is not None:
+            return list(self._open_apps)
+        executor = getattr(self, "executor", None)
+        session = getattr(executor, "s", None)
+        state = getattr(session, "state", None)
+        if isinstance(state, dict):
+            apps = state.get("open_apps")
+            if isinstance(apps, list):
+                cleaned = [a for a in apps if isinstance(a, str) and a.strip()]
+                return cleaned or None
+        return None
+
+    def displays_info(self) -> list[dict] | None:
+        """Per-monitor metadata and visible apps, when the client reports them."""
+        if self._displays_info is not None:
+            return [d for d in self._displays_info if isinstance(d, dict)][:8] or None
+        executor = getattr(self, "executor", None)
+        session = getattr(executor, "s", None)
+        state = getattr(session, "state", None)
+        if isinstance(state, dict):
+            info = state.get("displays_info")
+            if isinstance(info, list):
+                cleaned = [d for d in info if isinstance(d, dict)][:8]
+                return cleaned or None
+        return None
+
+    def _check_stuck_loop(self, turn: int) -> None:
+        """Detect repeated identical mutating commands or 2 consecutive
+        mutating turns with unchanged screen pixels, and inject recovery guidance."""
+        if self.cfg.guide or not self._turn_mutated or self._done_summary is not None:
+            if not self._turn_mutated:
+                self._last_turn_actions = []
+            return
+        actions = list(self._turn_mutating_actions)
+        repeated = bool(self._last_turn_actions) and any(a in self._last_turn_actions for a in actions)
+        post = self.ring.newest()
+        same_pixels = (
+            not self.cfg.dry_run
+            and post is not None
+            and self._turn_start_jpeg is not None
+            and post.jpeg == self._turn_start_jpeg
+        )
+        if same_pixels:
+            self._unchanged_turns += 1
+        elif not self.cfg.dry_run:
+            self._unchanged_turns = 0
+        self._last_turn_actions = actions
+        if repeated or self._unchanged_turns >= 2:
+            if STUCK_RECOVERY_HINT not in self.feedback:
+                self.feedback.append(STUCK_RECOVERY_HINT)
+            self.print(
+                f"stuck-loop recovery triggered (turn={turn}, repeated={repeated}, "
+                f"unchanged_turns={self._unchanged_turns})"
+            )
+            self._log(
+                "stuck_recovery",
+                turn=turn,
+                repeated=repeated,
+                unchanged_turns=self._unchanged_turns,
+            )
 
     def _app_check(self) -> str | None:
         """After `open "X"`: why the screen does not show X in front, or None.
@@ -792,7 +903,8 @@ class Brain:
         return answers[0].probability
 
     async def _verify_done(self, summary: str) -> float | None:
-        await self._settle()  # the done turn may have acted: judge the frame that shows it
+        if self._opened is not None or getattr(self.decider, "name", "") != "local":
+            await self._settle()  # the done turn may have acted: judge the frame that shows it
         if why := self._app_check():
             self.print(f"done refused: {why}")
             self._log("done_check", ok=False, reason=why)
@@ -863,6 +975,7 @@ class Brain:
                 self._turn_mutated
                 and self.cfg.early_done_threshold is not None
                 and self.decider is not None
+                and getattr(self.decider, "name", "") != "local"
                 and not self.cfg.dry_run
             ):
                 # Overlap: the planner starts on the same frame while step_done
@@ -871,7 +984,11 @@ class Brain:
                 early = asyncio.create_task(self._early_done())
             self._turn_mutated = False
             self._inspected = self._showed = self._refused_turn = False
+            self._switched_display = False
+            self._switch_display_seq = None
+            self._switch_display_t = None
             self._turn_verbs = set()
+            self._turn_mutating_actions = []
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None:
                 try:
@@ -900,7 +1017,9 @@ class Brain:
             if stopped and self.killswitch.stopped:
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
-            if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
+            if self.cfg.guide and self._showed and (
+                self._done_summary is not None or (not self._inspected and not self._switched_display)
+            ):
                 # Answered (or nothing more to look at): the user acts next.
                 # Nothing changed on screen, so there is nothing to verify.
                 # A turn whose lines were all refused gets another turn, with
@@ -943,7 +1062,9 @@ class Brain:
                 result.status, result.summary = "done", summary
                 break
             # Let the screen react before the next observation.
-            await self._settle()
+            if turn < self.cfg.max_turns:
+                await self._settle()
+            self._check_stuck_loop(turn)
         result.turns = turn
         # Clocks still waiting for a screen change are not worth waiting for.
         for w in self._watchers:

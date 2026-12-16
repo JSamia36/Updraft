@@ -23,6 +23,8 @@
 
 pub mod diag;
 pub mod keys;
+#[cfg(windows)]
+pub mod native_synthetic;
 pub mod proc;
 pub mod uia;
 #[cfg(windows)]

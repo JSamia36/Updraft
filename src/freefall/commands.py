@@ -4,9 +4,10 @@ One command per line; a line is executed as soon as its newline arrives.
 
     move X Y            click X Y [left|right|middle] [xN]     double X Y
     drag X1 Y1 X2 Y2    scroll X Y DX DY                        type "text"
-    press KEY[+KEY]     hold KEY | release KEY                  wait MS
-    hold mouse [left|right|middle] | release mouse
+    paste "text"        press KEY[+KEY]                         hold KEY | release KEY
+    wait MS             hold mouse [left|right|middle] | release mouse
     inspect X Y W H     say "short spoken reply"                done "summary"
+    switch_display N    (switch capture to Monitor N, or 0 for all monitors)
     task add "..." | task activate ID | task done ID | note "..."
     point "Click the Apply button"   (hand one mouse step to the pointer lane)
     open "Safari" | open "Downloads"  (open or bring forward an app, or open a
@@ -35,8 +36,8 @@ from .act.keys import MODIFIERS, normalize_key, parse_combo
 
 INK_VERBS = {"circle", "arrow", "highlight", "clear"}
 VERBS = {
-    "move", "click", "double", "drag", "scroll", "type", "press", "hold", "release",
-    "wait", "inspect", "say", "done", "task", "note", "point", "focus", "open", "ink",
+    "move", "click", "double", "drag", "scroll", "type", "paste", "press", "hold", "release",
+    "wait", "inspect", "switch_display", "say", "done", "task", "note", "point", "focus", "open", "ink",
 } | INK_VERBS
 VERB_ALIASES = {
     "doubleclick": "double", "double_click": "double", "dblclick": "double",
@@ -48,7 +49,7 @@ VERB_ALIASES = {
 # Element commands (internal verbs; the wire line is `press #N`, `type #N "..."`,
 # `focus #N`). They act on an accessibility element by its id in the table.
 ELEMENT_VERBS = {"el_press", "el_type", "el_focus"}
-MUTATING = {"click", "double", "drag", "type", "press", "hold", "scroll", "open"} | ELEMENT_VERBS
+MUTATING = {"click", "double", "drag", "type", "paste", "press", "hold", "scroll", "open"} | ELEMENT_VERBS
 POINTER = {"move", "click", "double", "drag", "scroll", "inspect"}
 # Guide mode shows, it never acts: `point X Y` (point_at), `point #N`
 # (el_point) and ink only draw on the client's overlay.
@@ -60,10 +61,12 @@ COORD_VERBS = POINTER | {"point_at", "circle", "arrow", "highlight"}
 # Everything Guide mode lets through. Anything else (including `open`) is
 # refused in code (brain and client), so a verb added later is refused until
 # it is listed here.
-GUIDE_VERBS = {"say", "done", "note", "task", "wait", "inspect"} | SHOW_VERBS
-STRING_VERBS = {"type", "say", "done", "note", "point", "open"}
+GUIDE_VERBS = {"say", "done", "note", "task", "wait", "inspect", "switch_display"} | SHOW_VERBS
+STRING_VERBS = {"type", "paste", "say", "done", "note", "point", "open"}
 MAX_WAIT_MS = 10_000
+MAX_DISPLAY_ID = 16
 MAX_TYPE_CHARS = 2_000
+MAX_PASTE_CHARS = 8_000
 MAX_POINT_CHARS = 200
 MAX_OPEN_CHARS = 200
 MAX_LABEL_CHARS = 120
@@ -374,10 +377,14 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
         if _unterminated_quote(rest):
             return bad("unterminated quoted string")
         text = _unquote(rest)
-        if verb in {"type"} and not text:
+        if verb == "type" and not text:
             return bad("type needs text")
         if verb == "type" and len(text) > MAX_TYPE_CHARS:
             return bad(f"type text longer than {MAX_TYPE_CHARS} chars")
+        if verb == "paste" and not text:
+            return bad("paste needs text")
+        if verb == "paste" and len(text) > MAX_PASTE_CHARS:
+            return bad(f"paste text longer than {MAX_PASTE_CHARS} chars")
         if verb == "point" and not (text.strip() and len(text) <= MAX_POINT_CHARS and text.isprintable()):
             return bad(f"point needs one short instruction (1-{MAX_POINT_CHARS} printable chars)")
         if verb == "open" and not (text.strip() and len(text) <= MAX_OPEN_CHARS and text.isprintable()):
@@ -437,6 +444,17 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
         if v[2] <= 0 or v[3] <= 0:
             return bad("inspect needs positive W H")
         return Command("inspect", {"x": v[0], "y": v[1], "w": v[2], "h": v[3]}, raw, index)
+
+    if verb == "switch_display":
+        if len(tokens) != 1 or not re.fullmatch(r"-?\d+", tokens[0]):
+            return bad(f"switch_display needs integer display N (0 for all, 1-{MAX_DISPLAY_ID})")
+        if len(tokens[0].lstrip("-")) > 10:
+            return bad(f"switch_display display must be 0-{MAX_DISPLAY_ID}")
+        n = int(tokens[0])
+        if not 0 <= n <= MAX_DISPLAY_ID:
+            return bad(f"switch_display display must be 0-{MAX_DISPLAY_ID}")
+        line = f"switch_display {n}"
+        return Command("switch_display", {"display": n}, line, index, source=raw if raw != line else None)
 
     if verb == "press":
         if not tokens:

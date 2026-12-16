@@ -1,0 +1,9 @@
+# Verified Windows voice & runtime dependencies for Freefall for Windows.
+# Installed alongside base pyproject.toml by windows-app\setup.ps1.
+faster-whisper==1.2.1
+pywin32==312
+sounddevice==0.5.6
+numpy==2.5.5; python_version >= "3.12"
+numpy>=2.0,<2.5; python_version < "3.12"
+onnxruntime==1.32.0
+truststore==0.10.5

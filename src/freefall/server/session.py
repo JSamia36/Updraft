@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import re
 import struct
 import uuid
 from contextlib import AsyncExitStack
@@ -12,8 +13,10 @@ from io import BytesIO
 from PIL import Image
 
 from .. import instant
-from ..audio.stt import make_stt
+from ..audio.stt import make_stt, strip_wake_word
 from ..brain import BrainConfig
+from ..brain.app_profiles import profile_for_app, profiles_for_prompt
+from ..brain.mode_router import route_mode
 from ..commands import PIXELS
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
@@ -27,6 +30,149 @@ from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
 HEADER = struct.Struct(">BdI")
 MODES = {"dry-run", "background", "drive", "guide"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
+RECENT_HISTORY = 6  # rolling cross-mode turns: (mode, request, summary_or_actions)
+MAX_VOICE_MACROS = 50
+MAX_DISPLAYS_INFO = 8
+
+_MACRO_PUNCT_RE = re.compile(r"[^\w\s]+", re.UNICODE)
+_MACRO_SPACE_RE = re.compile(r"\s+")
+
+
+def _normalize_macro_phrase(text: str) -> str:
+    return _MACRO_SPACE_RE.sub(" ", _MACRO_PUNCT_RE.sub(" ", (text or "").lower())).strip()
+
+
+def _sanitize_macros(raw) -> list[dict[str, str]]:
+    """Validate and normalize client-supplied spoken voice macros (list of dicts, max 50)."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("invalid macros")
+    out: list[dict[str, str]] = []
+    for item in raw[:MAX_VOICE_MACROS]:
+        if not isinstance(item, dict):
+            raise ValueError("invalid macro entry")
+        trigger = str(item.get("trigger") or "").strip()[:200]
+        prompt = str(item.get("prompt") or "").strip()[:2000]
+        if not trigger or not prompt:
+            continue
+        mode = str(item.get("mode") or "").strip().lower()[:32]
+        app_filter_raw = item.get("app_filter") if "app_filter" in item else item.get("appFilter")
+        app_filter = str(app_filter_raw or "").strip()[:200]
+        out.append(
+            {
+                "trigger": trigger,
+                "prompt": prompt,
+                "mode": mode,
+                "app_filter": app_filter,
+            }
+        )
+    return out
+
+
+def _sanitize_displays_info(raw) -> list[dict]:
+    """Validate and bound client-supplied per-monitor inventory (list of dicts, max 8)."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("invalid displays_info")
+    out: list[dict] = []
+    for item in raw[:MAX_DISPLAYS_INFO]:
+        if not isinstance(item, dict):
+            raise ValueError("invalid displays_info entry")
+        raw_id = item.get("id")
+        if type(raw_id) is not int or not (0 <= raw_id <= 0xFFFFFFFF):
+            raise ValueError("invalid displays_info id")
+        entry: dict = {"id": raw_id}
+        if "label" in item and item["label"] is not None:
+            if not isinstance(item["label"], str):
+                raise ValueError("invalid displays_info label")
+            lbl = item["label"].strip()[:120]
+            if lbl:
+                entry["label"] = lbl
+        if "position" in item and item["position"] is not None:
+            if not isinstance(item["position"], str):
+                raise ValueError("invalid displays_info position")
+            pos = item["position"].strip()[:64]
+            if pos:
+                entry["position"] = pos
+        for dim in ("width", "height"):
+            if dim in item and item[dim] is not None:
+                val = item[dim]
+                if type(val) not in (int, float) or not math.isfinite(val) or not (0 < val <= 100000):
+                    raise ValueError(f"invalid displays_info {dim}")
+                entry[dim] = int(val)
+        for flag in ("primary", "is_main", "isMain"):
+            if flag in item and isinstance(item[flag], bool):
+                entry["primary"] = item[flag]
+                break
+        if "capturing" in item:
+            if not isinstance(item["capturing"], bool):
+                raise ValueError("invalid displays_info capturing")
+            entry["capturing"] = item["capturing"]
+        if "apps" in item and item["apps"] is not None:
+            if not isinstance(item["apps"], list):
+                raise ValueError("invalid displays_info apps")
+            entry["apps"] = [
+                a.strip()[:80] for a in item["apps"][:12] if isinstance(a, str) and a.strip()
+            ]
+        out.append(entry)
+    return out
+
+
+def _macro_app_matches(app_filter: str, frontmost_app: str | None) -> bool:
+    flt = (app_filter or "").strip().lower()
+    if not flt:
+        return True
+    app = (frontmost_app or "").strip().lower()
+    if not app:
+        return False
+    flt_base = flt[:-4] if flt.endswith(".exe") else flt
+    app_base = app[:-4] if app.endswith(".exe") else app
+    if flt in app or (flt_base and flt_base in app):
+        return True
+    if len(app_base) >= 3 and (app_base in flt_base or app_base in flt):
+        return True
+    return False
+
+
+def match_voice_macro(text: str, macros, frontmost_app: str | None = None) -> dict[str, str] | None:
+    """Match spoken text against voice macros (case/punctuation-insensitive exact or word-boundary prefix)."""
+    if not text or not isinstance(macros, list) or not macros:
+        return None
+    norm_text = _normalize_macro_phrase(text)
+    if not norm_text:
+        return None
+    best: dict[str, str] | None = None
+    best_score: tuple[int, int, int] | None = None
+    for item in macros[:MAX_VOICE_MACROS]:
+        if not isinstance(item, dict):
+            continue
+        trigger = str(item.get("trigger") or "").strip()
+        prompt = str(item.get("prompt") or "").strip()
+        if not trigger or not prompt:
+            continue
+        app_filter_raw = item.get("app_filter") if "app_filter" in item else item.get("appFilter")
+        app_filter = str(app_filter_raw or "").strip()
+        if not _macro_app_matches(app_filter, frontmost_app):
+            continue
+        norm_trig = _normalize_macro_phrase(trigger)
+        if not norm_trig:
+            continue
+        exact = norm_text == norm_trig
+        prefix = (not exact) and norm_text.startswith(norm_trig + " ")
+        if not (exact or prefix):
+            continue
+        score = (1 if app_filter else 0, 1 if exact else 0, len(norm_trig))
+        if best_score is None or score > best_score:
+            best_score = score
+            best = {
+                "trigger": trigger,
+                "prompt": prompt,
+                "mode": str(item.get("mode") or "").strip().lower(),
+                "app_filter": app_filter,
+            }
+    return best
 
 
 class NoModel:
@@ -62,6 +208,9 @@ class Session:
         self.mode = "dry-run"
         self.modes = {"dry-run"}
         self.consent = False
+        self.auto_mode = False
+        self.wake_word = None
+        self.wake_word_only = False
         self.serial = 0
         self.pending = {}
         self.audio = bytearray()
@@ -75,6 +224,8 @@ class Session:
         self.fresh_after = None
         self.capture = None
         self.transcription = None
+        self._stt_spec = None
+        self._stt = None
         self.display = 0
         self.live = None
         # Set from session.create: the app the client aims input at, if any.
@@ -94,6 +245,7 @@ class Session:
         self.ax_frame = None  # [w, h] of the frame those rects belong to
         self.elements = ElementStore()  # accessibility element tables (ax.elements)
         self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
+        self.recent_history = []  # Cross-mode: (mode, request, summary_or_actions), oldest first
         self.guard_refresh = None
         self.guard_stopped = False
         self.displays = {}  # display id -> session.create display info (origin, size in points)
@@ -171,6 +323,12 @@ class Session:
             raise ValueError("invalid display")
         self.modes = MODES.intersection(modes) | {"dry-run"}
         self.consent = data.get("drive_consent") is True
+        self.auto_mode = data.get("auto_mode") is True
+        wake_word = data.get("wake_word")
+        if isinstance(wake_word, str):
+            self.wake_word = wake_word.strip() or None
+        if "wake_word_only" in data:
+            self.wake_word_only = data["wake_word_only"] is True
         self.mode = data.get("mode", "dry-run")
         self.validate_mode(self.mode)
         if data.get("displays"):
@@ -260,16 +418,64 @@ class Session:
     def guard_tripped(self):
         return self.frame_guard is not None and bool(self.frame_guard.tripped)
 
+    def _get_stt(self):
+        if self._stt is None or self._stt_spec != self.cfg.stt:
+            self._stt = make_stt(self.cfg.stt, self.cfg)
+            self._stt_spec = self.cfg.stt
+        return self._stt
+
     async def listen(self, pcm):
         try:
-            text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000)
-            if text.strip() and not self.guard_tripped():
-                await self.start(text)
+            stt = self._get_stt()
+            text = await stt.transcribe(pcm, 24000)
+            cleaned = text.strip()
+            if self.wake_word_only:
+                matched, remainder = strip_wake_word(cleaned, self.wake_word or "freefall")
+                if not matched or not remainder:
+                    await self.label("Listening")
+                    return
+                cleaned = remainder
+            await self.emit("live.transcript", role="user", text=cleaned, final=True)
+            if not cleaned:
+                await self.label("Listening")
+                return
+            frontmost = self.state.get("frontmost_app")
+            if not isinstance(frontmost, str) or not frontmost.strip():
+                frontmost = self.target_app
+            macros = self.state.get("macros")
+            macro = match_voice_macro(cleaned, macros, frontmost_app=frontmost)
+            if macro is None and not self.wake_word_only:
+                wake_matched, wake_rem = strip_wake_word(cleaned, self.wake_word or "freefall")
+                if wake_matched and wake_rem:
+                    macro = match_voice_macro(wake_rem, macros, frontmost_app=frontmost)
+            if macro is not None:
+                raw_mode = (macro.get("mode") or "").strip().lower()
+                target_mode = (
+                    raw_mode
+                    if raw_mode in MODES
+                    and raw_mode in self.modes
+                    and not (raw_mode == "drive" and not self.consent)
+                    else None
+                )
+                await self.emit(
+                    "macro.matched",
+                    trigger=macro["trigger"],
+                    prompt=macro["prompt"],
+                    mode=target_mode or raw_mode,
+                )
+                if not self.guard_tripped():
+                    await self.label("Thinking")
+                    await self.start(macro["prompt"], mode=target_mode)
+                return
+            if not self.guard_tripped():
+                await self.label("Thinking")
+                await self.start(cleaned)
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"[:300]  # local only, for logs and benches
             await self.emit(
-                "error", code="audio", message="Cannot transcribe or start task"
+                "error", code="audio", message=f"Cannot transcribe or start task: {str(exc)[:180]}"
             )
+            await self.label("Listening")
 
     async def receive(self, msg):
         if isinstance(msg, bytes):
@@ -313,12 +519,24 @@ class Session:
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
                     raise ValueError("invalid held keys")
+                sanitized_macros = _sanitize_macros(d["macros"]) if "macros" in d else None
+                sanitized_displays = _sanitize_displays_info(d["displays_info"]) if "displays_info" in d else None
                 self.state.update(d)
+                if sanitized_macros is not None:
+                    self.state["macros"] = sanitized_macros
+                if sanitized_displays is not None:
+                    self.state["displays_info"] = sanitized_displays
                 if "drive_consent" in d:
                     self.consent = d["drive_consent"] is True
                     if not self.consent and self.mode == "drive":
                         await self.stop()
                         self.mode = "dry-run"
+                if "auto_mode" in d:
+                    self.auto_mode = d["auto_mode"] is True
+                if "wake_word" in d and isinstance(d["wake_word"], str):
+                    self.wake_word = d["wake_word"].strip() or None
+                if "wake_word_only" in d:
+                    self.wake_word_only = d["wake_word_only"] is True
             case "computer.command.results":
                 for r in d["results"]:
                     if r["cmd_id"] == getattr(self, "cmd_id", None):
@@ -387,13 +605,21 @@ class Session:
         """The pointer lane, only for a remote client capturing one target app
         (Private mode). Screen capture and local sessions never get one.
         """
-        if not self.cfg.pointer or not self.private_capture:
+        if not self.cfg.pointer or self.cfg.pointer.strip().lower() in ("off", "none") or not self.private_capture:
             return None
         from ..point import get_pointer
 
         return get_pointer(self.cfg.pointer, self.cfg)
 
-    def brain(self, provider=None, decider=None, planning=False, model=None):
+    def _record_history(self, mode, request, outcome):
+        req = str(request or "").strip()[:300]
+        if not req:
+            return
+        out = str(outcome or "").strip()[:600] or "(no actions)"
+        self.recent_history.append((str(mode or self.mode), req, out))
+        del self.recent_history[:-RECENT_HISTORY]
+
+    def brain(self, provider=None, decider=None, planning=False, model=None, task_text=None):
         """planning=True: the provider writes the lines (a task), not the owner (`act`).
         model: a provider object to use instead of building one (instant commands)."""
         cfg = self.cfg
@@ -431,13 +657,35 @@ class Session:
                 background=self.mode == "background",
             ),
         )
-        state_hint = {k: v for k, v in self.state.items() if k != "drive_consent"}
+        state_hint = {
+            k: v for k, v in self.state.items()
+            if k not in ("drive_consent", "open_apps", "macros", "displays_info")
+        }
         if state_hint:
             b.hints.append("Client state (untrusted): " + json.dumps(state_hint)[:1024])
+        frontmost = self.state.get("frontmost_app")
+        if not isinstance(frontmost, str) or not frontmost.strip():
+            frontmost = self.target_app
+        app_profile = profile_for_app(frontmost)
+        if app_profile:
+            b.hints.append(app_profile)
+        for mentioned_profile in profiles_for_prompt(task_text, exclude_app=frontmost):
+            if mentioned_profile not in b.hints:
+                b.hints.append(mentioned_profile)
         if guide and self.guide_history:
             b.hints.append("Earlier in this conversation (oldest first):\n" + "\n".join(
                 f"- User asked: {q!r}; you answered: {a}" for q, a in self.guide_history[-GUIDE_HISTORY:]
             ))
+        cross_history = (
+            [entry for entry in self.recent_history[-RECENT_HISTORY:] if entry[0] != "guide"]
+            if (guide and self.guide_history)
+            else self.recent_history[-RECENT_HISTORY:]
+        )
+        if cross_history:
+            b.hints.append(
+                "Recent session history (oldest first, across modes):\n"
+                + "\n".join(f"- [{m}] User: {req!r} -> {out}" for m, req, out in cross_history)
+            )
         return b
 
     def idle(self):
@@ -448,22 +696,63 @@ class Session:
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
-        self.validate_mode(mode or self.mode)
+        effective_mode = mode or self.mode
+        self.validate_mode(effective_mode)
+        # Hands-free Guide walkthrough control ("next", "go back", "repeat", "got it")
+        # dispatches directly to the client with zero LLM call or delay.
+        if (
+            (effective_mode == "guide" or self.auto_mode)
+            and self.state.get("walkthrough_active") is True
+            and key is None
+            and provider is None
+        ):
+            action = instant.match_walkthrough(text)
+            if action is not None:
+                await self.emit("walkthrough.control", action=action)
+                await self.label("Listening")
+                return {
+                    "task_id": 0,
+                    "title": text,
+                    "state": "done",
+                    "notes": [f"walkthrough:{action}"],
+                }
+        frontmost = self.state.get("frontmost_app")
+        if not isinstance(frontmost, str) or not frontmost.strip():
+            frontmost = self.target_app
+        restore_mode = None
+        if self.auto_mode and mode is None and key is None:
+            routed_mode, reason = route_mode(
+                text,
+                frontmost_app=frontmost,
+                drive_consent=self.consent,
+                available_modes=self.modes,
+            )
+            self.validate_mode(routed_mode)
+            await self.emit("mode.routed", mode=routed_mode, reason=reason)
+            restore_mode = self.mode
+            effective_mode = routed_mode
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
         if key is None and provider is None:
-            intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now())
+            intent = instant.match(
+                text,
+                last_scroll=self.last_scroll,
+                now=self.clock.now(),
+                frontmost_app=frontmost,
+            )
             if intent is not None:
-                return self.start_instant(text, intent, mode, decider)
+                return self.start_instant(
+                    text, intent, effective_mode, decider, restore_mode=restore_mode
+                )
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
-        if scripted(provider or self.cfg.provider) and not self.scripted_ok(mode or self.mode):
+        if scripted(provider or self.cfg.provider) and not self.scripted_ok(effective_mode):
             raise DryRunOnly()
         previous = self.mode
-        self.mode = mode or self.mode
+        self.mode = effective_mode
         try:
-            b = self.brain(provider, decider, planning=True)
+            b = self.brain(provider, decider, planning=True, task_text=text)
         except Exception:
             self.mode = previous
             raise
@@ -472,7 +761,7 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         self.stopped.discard(t.id)
         self.current = t.id
-        self.job = asyncio.create_task(self.plan(b, t))
+        self.job = asyncio.create_task(self.plan(b, t, restore_mode=restore_mode))
         return self.describe(t)
 
     async def fresh(self):
@@ -481,35 +770,51 @@ class Session:
                 raise ValueError("waiting for a fresh frame")
             self.fresh_after = None
 
-    async def plan(self, b, t):
+    def _restore_mode(self, restore_mode):
+        if restore_mode is not None:
+            self.mode = "dry-run" if restore_mode == "drive" and not self.consent else restore_mode
+
+    async def plan(self, b, t, restore_mode=None):
         try:
-            await self.publish_tasks()
-            await self.label("Thinking")
-            async with asyncio.timeout(self.cfg.max_seconds):
-                await self.fresh()
-                result = await b.run(t.title)
-            if b.cfg.guide:
-                shown = "; ".join(b.confirmed)
-                self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
-                del self.guide_history[:-GUIDE_HISTORY]
-            self.tasks.note(result.summary or result.status, t.id)
-            # "asked": the model put a question to the user (spoken as a say
-            # line); the user answers with a new request. Not a failure.
-            if result.status not in ("done", "asked"):
+            try:
+                await self.publish_tasks()
+                await self.label("Thinking")
+                async with asyncio.timeout(self.cfg.max_seconds):
+                    await self.fresh()
+                    result = await b.run(t.title)
+                if b.cfg.guide:
+                    shown = "; ".join(b.confirmed)
+                    self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
+                    del self.guide_history[:-GUIDE_HISTORY]
+                    self._record_history("guide", t.title, shown or result.summary or "(nothing)")
+                else:
+                    actions = "; ".join(b.confirmed[-6:])
+                    summary = (result.summary or "").strip()
+                    if summary and actions:
+                        outcome = f"{summary} ({actions})"
+                    else:
+                        outcome = summary or actions or result.status
+                    self._record_history(self.mode, t.title, outcome)
+                self.tasks.note(result.summary or result.status, t.id)
+                # "asked": the model put a question to the user (spoken as a say
+                # line); the user answers with a new request. Not a failure.
+                if result.status not in ("done", "asked"):
+                    self.stopped.add(t.id)
+                    await self.emit(
+                        "error",
+                        code=result.status,
+                        message="Task ended without verification",
+                    )
+            except TimeoutError:
+                message = "Task exceeded its time limit"
                 self.stopped.add(t.id)
-                await self.emit(
-                    "error",
-                    code=result.status,
-                    message="Task ended without verification",
-                )
-        except TimeoutError:
-            message = "Task exceeded its time limit"
-            self.stopped.add(t.id)
-            self.tasks.note(message, t.id)
-            await self.emit("error", code="timeout", message=message)
-        except Exception:
-            self.stopped.add(t.id)
-            await self.emit("error", code="task", message="Task failed")
+                self.tasks.note(message, t.id)
+                await self.emit("error", code="timeout", message=message)
+            except Exception:
+                self.stopped.add(t.id)
+                await self.emit("error", code="task", message="Task failed")
+        finally:
+            self._restore_mode(restore_mode)
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
@@ -524,7 +829,7 @@ class Session:
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
     }
 
-    def start_instant(self, text, intent, mode=None, decider=None):
+    def start_instant(self, text, intent, mode=None, decider=None, *, restore_mode=None):
         """Run an instant command as a task of its own (src/freefall/instant.py)."""
         self.mode = mode or self.mode
         t = self.tasks.add(text, activate=True)
@@ -532,7 +837,9 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
         self.stopped.discard(t.id)
         self.current = t.id
-        self.job = asyncio.create_task(self.run_instant(t, intent, decider))
+        self.job = asyncio.create_task(
+            self.run_instant(t, intent, decider, restore_mode=restore_mode)
+        )
         return self.describe(t)
 
     def pointer_px(self, frame):
@@ -542,69 +849,132 @@ class Session:
         p = self.request_pointer
         return instant.pointer_in_frame(p["x"], p["y"], frame, self.displays) if p else None
 
-    async def run_instant(self, t, intent, decider=None):
+    async def run_instant(self, t, intent, decider=None, restore_mode=None):
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
         try:
-            async with asyncio.timeout(self.cfg.max_seconds):
-                await self.fresh()
-                frame = self.ring.newest() or await self.ring.wait_first()
-                if frame is None:
-                    raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
-                lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
-                b = self.brain(decider=decider, model=NoModel())
-                await self.publish_tasks()
-                await b.raw(lines)
-            failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
-            self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
-            if failed or len(b.timings) < len(lines):
+            try:
+                async with asyncio.timeout(self.cfg.max_seconds):
+                    await self.fresh()
+                    frame = self.ring.newest() or await self.ring.wait_first()
+                    if frame is None:
+                        raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
+                    lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
+                    b = self.brain(decider=decider, model=NoModel())
+                    await self.publish_tasks()
+                    await b.raw(lines)
+                failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
+                self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
+                if not failed and b.confirmed:
+                    self._record_history(self.mode, t.title, "instant: " + "; ".join(b.confirmed))
+                if failed or len(b.timings) < len(lines):
+                    self.stopped.add(t.id)
+                    why = failed[0].extra.get("error") if failed and failed[0].extra.get("error") else (
+                        "guide_mode" if failed and b.cfg.guide else "blocked by the safety gate" if failed else "stopped")
+                    why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
+                    await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
+            except instant.InstantError as exc:
                 self.stopped.add(t.id)
-                why = failed[0].extra.get("error") if failed and failed[0].extra.get("error") else (
-                    "guide_mode" if failed and b.cfg.guide else "blocked by the safety gate" if failed else "stopped")
-                why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
-                await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
-        except instant.InstantError as exc:
-            self.stopped.add(t.id)
-            self.tasks.note(str(exc), t.id)
-            await self.emit("error", code="instant", message=str(exc))
-        except TimeoutError:
-            message = "Task exceeded its time limit"
-            self.stopped.add(t.id)
-            self.tasks.note(message, t.id)
-            await self.emit("error", code="timeout", message=message)
-        except Exception:
-            self.stopped.add(t.id)
-            await self.emit("error", code="task", message="Task failed")
+                self.tasks.note(str(exc), t.id)
+                await self.emit("error", code="instant", message=str(exc))
+            except TimeoutError:
+                message = "Task exceeded its time limit"
+                self.stopped.add(t.id)
+                self.tasks.note(message, t.id)
+                await self.emit("error", code="timeout", message=message)
+            except Exception:
+                self.stopped.add(t.id)
+                await self.emit("error", code="task", message="Task failed")
+        finally:
+            self._restore_mode(restore_mode)
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
         await self.label("Listening")
 
     # ------------------------------------------------------------- live mode
+    _LIVE_KEY_ENVS = {
+        "gemini-live": "GEMINI_API_KEY",
+        "gemini": "GEMINI_API_KEY",
+        "openai-realtime": "OPENAI_API_KEY",
+        "realtime": "OPENAI_API_KEY",
+        "openai": "OPENAI_API_KEY",
+        "qwen": "DASHSCOPE_API_KEY",
+        "qwen-omni": "DASHSCOPE_API_KEY",
+        "dashscope": "DASHSCOPE_API_KEY",
+        "anthropic": "ANTHROPIC_API_KEY",
+        "openrouter": "OPENROUTER_API_KEY",
+    }
+
+    @classmethod
+    def _format_live_error(cls, spec: str, exc: Exception) -> str:
+        from ..config import split_spec
+
+        raw = str(exc or "").strip()
+        low = raw.lower()
+        for env_name in (
+            "GEMINI_API_KEY",
+            "OPENAI_API_KEY",
+            "DASHSCOPE_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "OPENROUTER_API_KEY",
+        ):
+            if env_name in raw:
+                return f"Missing {env_name} \u2014 add it in Settings > Models"
+        if "api key" in low or "api_key" in low or ("no " in low and "key" in low):
+            vendor, _ = split_spec(spec)
+            env_name = cls._LIVE_KEY_ENVS.get(vendor)
+            if not env_name:
+                if "gemini" in low or "google" in low:
+                    env_name = "GEMINI_API_KEY"
+                elif "openai" in low:
+                    env_name = "OPENAI_API_KEY"
+                elif "qwen" in low or "dashscope" in low:
+                    env_name = "DASHSCOPE_API_KEY"
+                elif "anthropic" in low or "claude" in low:
+                    env_name = "ANTHROPIC_API_KEY"
+            if env_name:
+                return f"Missing {env_name} \u2014 add it in Settings > Models"
+        if raw:
+            return raw[:180]
+        return "cannot start the live session"
+
     async def live_start(self, provider=None):
-        from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
+        from ..live import DEFAULT_LIVE, LiveAgent, ProviderGrounder, Resolver, make_backend
 
         if self.live is not None or self.guard_tripped():
             return
         cfg = self.cfg
-        backend = make_backend(provider or cfg.live_provider, cfg, silence_ms=cfg.live_silence_ms)
-        grounder = None
-        if cfg.grounder:
-            try:
-                grounder = ProviderGrounder(cfg.grounder, cfg)
-            except Exception:
-                grounder = None
-        ax = self.ax_query if "ax.query" in self.capabilities else None
-        decider = get_decider(cfg.decider, cfg)
-        elements = self.elements if self.target_app and not self.local else None
-        resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
-        agent = LiveAgent(self, backend, resolver, decider)
+        spec = provider or cfg.live_provider or DEFAULT_LIVE
+        backend = None
         try:
+            backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
+            grounder = None
+            if cfg.grounder:
+                try:
+                    grounder = ProviderGrounder(cfg.grounder, cfg)
+                except Exception:
+                    grounder = None
+            ax = self.ax_query if "ax.query" in self.capabilities else None
+            try:
+                decider = get_decider(cfg.decider, cfg)
+            except Exception:
+                decider = get_decider("local", cfg)
+            elements = self.elements if self.target_app and not self.local else None
+            resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
+            agent = LiveAgent(self, backend, resolver, decider)
             await agent.start()
-        except Exception:
-            await backend.close()
-            await self.emit("live.state", on=False, provider=backend.name, error="cannot start the live session")
-            raise ValueError("live session failed to start")
+        except Exception as exc:
+            self.last_error = f"{type(exc).__name__}: {exc}"[:300]
+            if backend is not None:
+                try:
+                    await backend.close()
+                except Exception:
+                    pass
+            prov_name = backend.name if backend is not None else spec
+            err_msg = self._format_live_error(prov_name, exc)
+            await self.emit("live.state", on=False, provider=prov_name, error=err_msg)
+            return
         self.live = agent
         self.audio.clear()
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
@@ -720,9 +1090,23 @@ class Session:
             raise ValueError("no screen frame")
         match op:
             case "observe":
-                if not await self.ring.wait_first():
-                    raise ValueError("no screen frame")
                 f = self.ring.newest()
+                if self.ws is not None and (f is None or (self.clock.now() - f.t) > 1.5):
+                    prev_seq = f.seq if f is not None else None
+                    try:
+                        await self.emit("frame.request")
+                    except Exception:
+                        pass
+                    fresh = await self.ring.wait_for(
+                        (lambda fr: fr.seq > prev_seq) if prev_seq is not None else (lambda fr: True),
+                        0.8,
+                    )
+                    if fresh is not None:
+                        f = fresh
+                if f is None:
+                    if not await self.ring.wait_first():
+                        raise ValueError("no screen frame")
+                    f = self.ring.newest()
                 return dict(
                     jpeg=f.b64(),
                     seq=f.seq,

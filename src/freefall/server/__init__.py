@@ -115,24 +115,65 @@ class Hub:
             writer.close()
 
 
+def active_port_path() -> Path:
+    directory = Path.home() / ".freefall"
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory / "active-port.txt"
+
+
+def discover_port(default: int = 8765) -> int:
+    """Port of the running brain on Windows (active-port.txt), else `default`."""
+    env = os.environ.get("FREEFALL_PORT")
+    if env:
+        try:
+            return int(env)
+        except ValueError:
+            pass
+    if sys.platform == "win32":
+        try:
+            p = active_port_path()
+            if p.is_file():
+                port = int(p.read_text(encoding="utf-8").strip())
+                if 1 <= port <= 65535 and socket_path(port).is_file():
+                    return port
+        except (OSError, ValueError):
+            pass
+    return default
+
+
 class _WindowsControl:
     """Loopback control server plus its endpoint file, removed on exit."""
 
-    def __init__(self, server, path):
+    def __init__(self, server, path, ws_port: int | None = None):
         self.server = server
         self.path = path
+        self.ws_port = ws_port
+        self._port_file: Path | None = None
+        if ws_port and ws_port > 0:
+            try:
+                pf = active_port_path()
+                pf.write_text(str(ws_port), encoding="utf-8")
+                self._port_file = pf
+            except OSError:
+                self._port_file = None
 
     async def __aenter__(self):
         return self
 
     async def __aexit__(self, *exc):
         self.path.unlink(missing_ok=True)
+        if self._port_file is not None:
+            try:
+                if self._port_file.is_file() and self._port_file.read_text(encoding="utf-8").strip() == str(self.ws_port):
+                    self._port_file.unlink(missing_ok=True)
+            except OSError:
+                pass
         self.server.close()
         await self.server.wait_closed()
         return False
 
 
-async def _start_windows_control(hub, path):
+async def _start_windows_control(hub, path, ws_port: int | None = None):
     token = secrets.token_hex(32)
     server = await asyncio.start_server(
         lambda r, w: hub.control(r, w, token=token), "127.0.0.1", 0, limit=256 << 10
@@ -151,7 +192,7 @@ async def _start_windows_control(hub, path):
         server.close()
         await server.wait_closed()
         raise
-    return _WindowsControl(server, path)
+    return _WindowsControl(server, path, ws_port=ws_port)
 
 
 class _ProbeFilter(logging.Filter):
@@ -180,9 +221,15 @@ def ws_logger() -> logging.Logger:
 async def serve(host, port, cfg):
     hub = Hub(cfg)
     path = socket_path(port)
-    async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
+    async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()) as ws_server:
+        actual_port = port
+        try:
+            if actual_port == 0 and ws_server.sockets:
+                actual_port = ws_server.sockets[0].getsockname()[1]
+        except Exception:
+            pass
         if sys.platform == "win32":
-            control = await _start_windows_control(hub, path)
+            control = await _start_windows_control(hub, path, ws_port=actual_port)
         else:
             control = await asyncio.start_unix_server(hub.control, path)
         async with control:

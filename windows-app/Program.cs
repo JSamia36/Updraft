@@ -1,0 +1,952 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace FreefallWindows
+{
+    public static class Program
+    {
+        private const string SingleInstanceMutexName = "Local\\FreefallWindowsSingleInstance";
+        private static readonly IntPtr HWND_BROADCAST = new IntPtr(0xFFFF);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern int RegisterWindowMessageW(string lpString);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool PostMessageW(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
+
+        public static readonly int ActivateMessageId = RegisterWindowMessageW("FreefallWindowsActivate");
+
+        [STAThread]
+        public static int Main(string[] args)
+        {
+            Win32.EnsureDpiAware();
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += (s, e) => ReportCrash(e.Exception);
+            AppDomain.CurrentDomain.UnhandledException += (s, e) => ReportCrash(e.ExceptionObject as Exception);
+
+            if (args != null && args.Any(a => string.Equals(a, "--self-test", StringComparison.OrdinalIgnoreCase)))
+            {
+                return RunSelfTest();
+            }
+
+            bool createdNew = false;
+            using (var mutex = new Mutex(true, SingleInstanceMutexName, out createdNew))
+            {
+                if (!createdNew)
+                {
+                    if (ActivateMessageId != 0)
+                    {
+                        try { PostMessageW(HWND_BROADCAST, ActivateMessageId, IntPtr.Zero, IntPtr.Zero); } catch { }
+                    }
+                    return 0;
+                }
+
+                try
+                {
+                    var bootSettings = SecureConfig.LoadSettings();
+                    FreefallTheme.AcrylicEnabled = bootSettings.AcrylicBackdrop;
+                    FreefallTheme.ApplyTheme(bootSettings.ThemeMode);
+                    Application.Run(new MainForm());
+                    GC.KeepAlive(mutex);
+                    return 0;
+                }
+                catch (Exception ex)
+                {
+                    ReportCrash(ex);
+                    return 1;
+                }
+            }
+        }
+
+        private static void ReportCrash(Exception ex)
+        {
+            if (ex == null) return;
+            try
+            {
+                string log = Path.Combine(SecureConfig.DataDir, "windows-app-crash.log");
+                File.AppendAllText(log, DateTime.Now.ToString("s") + " " + ex + Environment.NewLine + Environment.NewLine);
+            }
+            catch { }
+            try
+            {
+                MessageBox.Show(
+                    "Freefall hit an unexpected error:\n\n" + ex.Message + "\n\nFull details saved to ~/.freefall/windows-app-crash.log",
+                    "Freefall for Windows",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error
+                );
+            }
+            catch { }
+        }
+
+        private static int RunSelfTest()
+        {
+            try
+            {
+                var displays = Win32.ListDisplays();
+                if (displays.Count == 0)
+                {
+                    Console.Error.WriteLine("FAIL: no displays detected");
+                    return 2;
+                }
+                if (!SecureConfig.SelfTestDpapi())
+                {
+                    Console.Error.WriteLine("FAIL: DPAPI round-trip failed");
+                    return 3;
+                }
+
+                // Verify Drop bezier flight math
+                var flight = DropFlight.Plan(new PointF(100, 500), new PointF(700, 300), 0.0);
+                PointF midPt; float tilt; float scale;
+                flight.Pose(flight.Duration * 0.5, out midPt, out tilt, out scale);
+                if (midPt.Y >= 400f)
+                {
+                    Console.Error.WriteLine("FAIL: Drop flight did not arc upward");
+                    return 11;
+                }
+
+                // Verify BrainHost.DetectCliStatuses + single-instance window message registration
+                var cliInfo = BrainHost.DetectCliStatuses();
+                if (cliInfo == null || ActivateMessageId == 0)
+                {
+                    Console.Error.WriteLine("FAIL: DetectCliStatuses or RegisterWindowMessageW failed");
+                    return 22;
+                }
+
+                // Verify FreefallSlider, DarkTextField, and FreefallButton BadgeColor / IsLinkStyle
+                using (var slider = new FreefallSlider { Minimum = -10, Maximum = 10, Value = 0 })
+                using (var field = new DarkTextField { PlaceholderText = "Enter key...", UseSystemPasswordChar = true })
+                using (var btn = new FreefallButton { Text = "Models", Icon = FreefallIconGlyph.Cpu, BadgeColor = FreefallTheme.Sky, IsLinkStyle = false })
+                using (var linkBtn = new FreefallButton { Text = "Add key", IsLinkStyle = true, TextColor = FreefallTheme.CanopyDark })
+                using (var testBmp = new Bitmap(220, 40))
+                {
+                    int changedCount = 0;
+                    slider.ValueChanged += delegate { changedCount++; };
+                    slider.Value = 25; // should clamp to 10
+                    if (slider.Value != 10 || changedCount != 1)
+                    {
+                        Console.Error.WriteLine("FAIL: FreefallSlider clamp or ValueChanged failed");
+                        return 23;
+                    }
+                    slider.SetValueSilent(-3);
+                    if (slider.Value != -3 || changedCount != 1)
+                    {
+                        Console.Error.WriteLine("FAIL: FreefallSlider SetValueSilent failed");
+                        return 23;
+                    }
+
+                    field.Text = "sk-test-123";
+                    if (field.Text != "sk-test-123" || !field.UseSystemPasswordChar || field.PlaceholderText != "Enter key...")
+                    {
+                        Console.Error.WriteLine("FAIL: DarkTextField round-trip failed");
+                        return 24;
+                    }
+
+                    slider.DrawToBitmap(testBmp, new Rectangle(0, 0, slider.Width, slider.Height));
+                    btn.DrawToBitmap(testBmp, new Rectangle(0, 0, btn.Width, btn.Height));
+                    linkBtn.DrawToBitmap(testBmp, new Rectangle(0, 0, linkBtn.Width, linkBtn.Height));
+                    using (var g = Graphics.FromImage(testBmp))
+                    {
+                        FreefallGfx.DrawStepGlyph(g, new RectangleF(2, 2, 16, 16), "done", 0.0);
+                        FreefallGfx.DrawStepGlyph(g, new RectangleF(22, 2, 16, 16), "active", 0.5);
+                        FreefallGfx.DrawStepGlyph(g, new RectangleF(42, 2, 16, 16), "waiting", 0.0);
+                        FreefallGfx.DrawStepGlyph(g, new RectangleF(62, 2, 16, 16), "failed", 0.0);
+                        FreefallGfx.DrawStepGlyph(g, new RectangleF(82, 2, 16, 16), "todo", 0.0);
+                    }
+                }
+
+                using (var overlay = new OverlayForm())
+                {
+                    if (!overlay.VerifyClickThroughStyles())
+                    {
+                        Console.Error.WriteLine("FAIL: layered alpha overlay click-through styles invalid");
+                        return 4;
+                    }
+
+                    // Test Epic Pen user stroke + AI highlight + Undo + Clear
+                    overlay.AddMark(new ScreenMark
+                    {
+                        Kind = MarkKind.FreehandHighlighter,
+                        Points = new List<Point> { new Point(120, 120), new Point(260, 120), new Point(340, 130) },
+                        Color = FreefallTheme.Yellow,
+                        FromUser = true
+                    });
+                    overlay.StepFrame();
+
+                    using (var capturer = new ScreenCapturer(overlay.SnapshotUserMarks))
+                    {
+                        var frame = capturer.CaptureIfChanged(0, 0.1, true);
+                        if (frame == null || frame.JpegBytes == null || frame.JpegBytes.Length < 100)
+                        {
+                            Console.Error.WriteLine("FAIL: screen capture with user ink returned empty JPEG");
+                            return 7;
+                        }
+                        byte[] packed = ProtocolClient.PackMedia(1, 1.5, 42, frame.JpegBytes, 0, frame.JpegBytes.Length);
+                        if (packed.Length != 13 + frame.JpegBytes.Length || packed[0] != 1)
+                        {
+                            Console.Error.WriteLine("FAIL: media header pack failed");
+                            return 8;
+                        }
+
+                        overlay.UndoLastUserMark();
+                        if (overlay.MarkCount != 0)
+                        {
+                            Console.Error.WriteLine("FAIL: Epic Pen undo failed");
+                            return 12;
+                        }
+
+                        // Verify Guide mode hard-refuses mutating commands and flies the Drop on highlight
+                        var exec = new InputExecutor(capturer, overlay);
+                        var denied = exec.Execute("click 100 100", "guide", frame.Seq, true);
+                        if (denied.Ok || denied.Error != "guide_mode")
+                        {
+                            Console.Error.WriteLine("FAIL: Guide mode did not refuse click");
+                            return 9;
+                        }
+                        var allowed = exec.Execute("highlight 50 50 120 40", "guide", frame.Seq, false);
+                        if (!allowed.Ok || overlay.MarkCount != 1 || overlay.Buddy.Flight == null)
+                        {
+                            Console.Error.WriteLine("FAIL: Guide mode highlight/flight failed");
+                            return 10;
+                        }
+                        overlay.StepFrame();
+                        overlay.ClearMarks();
+                        if (overlay.MarkCount != 0)
+                        {
+                            Console.Error.WriteLine("FAIL: overlay clear failed");
+                            return 6;
+                        }
+
+                        // Verify Wave 8A/8B: BuddyBubble transcript expiration, DismissTranscriptBubble & OverlayForm.AddTargetPreview
+                        var testBubble = new BuddyBubble { Text = "click the save button", IsTranscript = true, StartTime = 1.0 };
+                        double holdMid = 1.0 + BuddyBubble.TranscriptHoldSeconds * 0.5;
+                        double afterFade = 1.0 + BuddyBubble.TranscriptHoldSeconds + BuddyBubble.TranscriptFadeSeconds + 0.05;
+                        if (Math.Abs(testBubble.Opacity(holdMid) - 1.0) > 0.001 || testBubble.Expired(holdMid) ||
+                            testBubble.Opacity(afterFade) > 0.001 || !testBubble.Expired(afterFade))
+                        {
+                            Console.Error.WriteLine("FAIL: BuddyBubble transcript expiration timing invalid");
+                            return 58;
+                        }
+                        overlay.Buddy.ShowTranscript("transient user speech");
+                        if (overlay.Buddy.Bubble == null || !overlay.Buddy.Bubble.IsTranscript)
+                        {
+                            Console.Error.WriteLine("FAIL: BuddyAnimator.ShowTranscript did not set transcript bubble");
+                            return 59;
+                        }
+                        overlay.Buddy.DismissTranscriptBubble();
+                        if (overlay.Buddy.Bubble != null)
+                        {
+                            Console.Error.WriteLine("FAIL: BuddyAnimator.DismissTranscriptBubble did not clear transcript bubble");
+                            return 60;
+                        }
+                        overlay.Buddy.ShowSay("assistant reply");
+                        overlay.Buddy.DismissTranscriptBubble();
+                        if (overlay.Buddy.Bubble == null || overlay.Buddy.Bubble.IsTranscript)
+                        {
+                            Console.Error.WriteLine("FAIL: BuddyAnimator.DismissTranscriptBubble wrongly cleared Say bubble");
+                            return 61;
+                        }
+                        overlay.Buddy.ClearBubble();
+
+                        overlay.Buddy.ShowTranscript("click here");
+                        overlay.AddTargetPreview(new Point(240, 200));
+                        if (overlay.MarkCount != 1 || overlay.Buddy.Bubble != null)
+                        {
+                            Console.Error.WriteLine("FAIL: OverlayForm.AddTargetPreview did not add TargetRing or dismiss transcript");
+                            return 62;
+                        }
+                        overlay.StepFrame();
+                        overlay.ClearMarks();
+
+                        // Verify ClickRipple + DragTrail via OverlayForm.AddActionEffect
+                        overlay.AddActionEffect("Click", new Point(220, 220), null);
+                        overlay.AddActionEffect("Drag", new Point(220, 220), new Point(380, 260));
+                        if (overlay.MarkCount != 2)
+                        {
+                            Console.Error.WriteLine("FAIL: OverlayForm.AddActionEffect did not add ClickRipple + DragTrail");
+                            return 31;
+                        }
+                        overlay.StepFrame();
+                        overlay.ClearMarks();
+
+                        // Verify HandsFreeVoiceMonitor construction/disposal & suppression API
+                        using (var hfMon = new HandsFreeVoiceMonitor { Sensitivity = 7 })
+                        {
+                            hfMon.Suppressed = true;
+                            hfMon.SuppressForMs(250);
+                            if (hfMon.IsRunning || hfMon.Sensitivity != 7)
+                            {
+                                Console.Error.WriteLine("FAIL: HandsFreeVoiceMonitor state invalid");
+                                return 32;
+                            }
+                        }
+
+                        // Verify MacroStore.DefaultMacros & MacroStore.Match (app-scoped + universal)
+                        var defMacros = MacroStore.DefaultMacros();
+                        if (defMacros == null || defMacros.Count < 3)
+                        {
+                            Console.Error.WriteLine("FAIL: MacroStore.DefaultMacros returned fewer than 3 defaults");
+                            return 33;
+                        }
+                        var mResolve = MacroStore.Match(defMacros, "Clean up timeline!", "Resolve");
+                        var mWrongApp = MacroStore.Match(defMacros, "clean up timeline", "notepad");
+                        var mUniversal = MacroStore.Match(defMacros, "explain and find bugs", "Code");
+                        if (mResolve == null || mResolve.Mode != "drive" || mWrongApp != null || mUniversal == null || mUniversal.Mode != "guide")
+                        {
+                            Console.Error.WriteLine("FAIL: MacroStore.Match app-scoping or universal match failed");
+                            return 34;
+                        }
+
+                        // Verify expanded Pro-Editor VK table (f12, mute, volumeup, bracketleft, grave)
+                        string[] vkKeys = new[] { "f12", "mute", "volumeup", "bracketleft", "grave" };
+                        for (int k = 0; k < vkKeys.Length; k++)
+                        {
+                            ushort vkCode;
+                            if (!InputExecutor.TryResolveVk(vkKeys[k], out vkCode) || vkCode == 0)
+                            {
+                                Console.Error.WriteLine("FAIL: InputExecutor.TryResolveVk failed for " + vkKeys[k]);
+                                return 35;
+                            }
+                        }
+
+                        // Verify PlanTypingSteps exact character ordering (CRLF, LF, TAB, Shift symbols, CapsLock, Unicode fallback)
+                        var plan = InputExecutor.PlanTypingSteps("Hi!\r\nLine\t\u2713", IntPtr.Zero, false);
+                        if (plan.Count != 10 ||
+                            plan[0].IsUnicode || plan[0].Vk != (ushort)'H' || !plan[0].Shift ||
+                            plan[1].IsUnicode || plan[1].Vk != (ushort)'I' || plan[1].Shift ||
+                            plan[2].IsUnicode || !plan[2].Shift ||
+                            plan[3].IsUnicode || plan[3].Vk != (ushort)Win32.VK_RETURN ||
+                            plan[4].IsUnicode || plan[4].Vk != (ushort)'L' || !plan[4].Shift ||
+                            plan[8].IsUnicode || plan[8].Vk != (ushort)Win32.VK_TAB ||
+                            !plan[9].IsUnicode || plan[9].UnicodeText != "\u2713")
+                        {
+                            Console.Error.WriteLine("FAIL: InputExecutor.PlanTypingSteps ordering or key mapping invalid");
+                            return 41;
+                        }
+                        var capsPlan = InputExecutor.PlanTypingSteps("aA", IntPtr.Zero, true);
+                        if (capsPlan.Count != 2 || !capsPlan[0].Shift || capsPlan[1].Shift)
+                        {
+                            Console.Error.WriteLine("FAIL: InputExecutor.PlanTypingSteps CapsLock compensation invalid");
+                            return 42;
+                        }
+
+                        // Verify ComputeAbsoluteVirtualCoords across negative multi-monitor virtual desktop bounds
+                        var negVirt = new Rectangle(-1920, -1080, 3840, 2160);
+                        int[] testXs = new[] { -1920, -1919, -960, -1, 0, 1, 1919 };
+                        int[] testYs = new[] { -1080, -1079, 0, 1079 };
+                        for (int xi = 0; xi < testXs.Length; xi++)
+                        {
+                            for (int yi = 0; yi < testYs.Length; yi++)
+                            {
+                                int nx, ny;
+                                InputExecutor.ComputeAbsoluteVirtualCoords(testXs[xi], testYs[yi], negVirt, out nx, out ny);
+                                int rx = negVirt.Left + (int)(((long)nx * negVirt.Width) / 65536L);
+                                int ry = negVirt.Top + (int)(((long)ny * negVirt.Height) / 65536L);
+                                if (rx != testXs[xi] || ry != testYs[yi])
+                                {
+                                    Console.Error.WriteLine(
+                                        "FAIL: ComputeAbsoluteVirtualCoords mismatch at (" + testXs[xi] + "," + testYs[yi] +
+                                        ") -> (" + rx + "," + ry + ")"
+                                    );
+                                    return 43;
+                                }
+                            }
+                        }
+
+                        if (!GuideWalkthrough.SelfTest())
+                        {
+                            Console.Error.WriteLine("FAIL: GuideWalkthrough step-by-step self-test failed");
+                            return 14;
+                        }
+
+                        // Verify DropIconFactory, SaveIcoFile, SoundCues, DescribeActiveCaptureTarget, DisclosureHelper, HistoryStore, and all dialogs
+                        using (var idleIco = DropIconFactory.CreateIcon(false))
+                        using (var actIco = DropIconFactory.CreateIcon(true))
+                        {
+                            if (idleIco == null || actIco == null || idleIco.Width != 32 || actIco.Height != 32)
+                            {
+                                Console.Error.WriteLine("FAIL: DropIconFactory returned invalid icon");
+                                return 15;
+                            }
+                        }
+
+                        string tmpIco = Path.Combine(Path.GetTempPath(), "freefall-selftest-" + Guid.NewGuid().ToString("N") + ".ico");
+                        try
+                        {
+                            if (!DropIconFactory.SaveIcoFile(tmpIco) || !File.Exists(tmpIco))
+                            {
+                                Console.Error.WriteLine("FAIL: DropIconFactory.SaveIcoFile failed");
+                                return 19;
+                            }
+                            byte[] icoBytes = File.ReadAllBytes(tmpIco);
+                            if (icoBytes.Length < 30 || icoBytes[0] != 0 || icoBytes[1] != 0 || icoBytes[2] != 1 || icoBytes[3] != 0 || icoBytes[6] != 32 || icoBytes[7] != 32)
+                            {
+                                Console.Error.WriteLine("FAIL: DropIconFactory.SaveIcoFile wrote invalid ICO header");
+                                return 19;
+                            }
+                        }
+                        finally
+                        {
+                            try { if (File.Exists(tmpIco)) File.Delete(tmpIco); } catch { }
+                        }
+
+                        using (var cues = new SoundCues(false))
+                        {
+                            if (cues.Enabled)
+                            {
+                                Console.Error.WriteLine("FAIL: SoundCues initial disabled state invalid");
+                                return 20;
+                            }
+                            cues.PlayListenStart();
+                            cues.PlayListenStop();
+                            cues.PlayStep();
+                            cues.PlayDone();
+                            cues.PlayError();
+                            cues.Enabled = true;
+                            if (!cues.Enabled)
+                            {
+                                Console.Error.WriteLine("FAIL: SoundCues enable toggle failed");
+                                return 20;
+                            }
+                        }
+
+                        string autoTarget = capturer.DescribeActiveCaptureTarget(0);
+                        string fixedTarget = capturer.DescribeActiveCaptureTarget(displays[0].Id);
+                        if (string.IsNullOrWhiteSpace(autoTarget) || !autoTarget.StartsWith("Auto", StringComparison.Ordinal) ||
+                            string.IsNullOrWhiteSpace(fixedTarget) || !fixedTarget.StartsWith("Monitor ", StringComparison.Ordinal))
+                        {
+                            Console.Error.WriteLine("FAIL: ScreenCapturer.DescribeActiveCaptureTarget invalid (" + autoTarget + " / " + fixedTarget + ")");
+                            return 21;
+                        }
+
+                        var testSettings = new AppSettings { Provider = "openrouter:google/gemini-2.5-flash", CaptureMode = "app", PrivateApp = "notepad" };
+                        var testRecs = DisclosureHelper.ResolveRecipients(testSettings, null, false);
+                        string ind = DisclosureHelper.IndicatorText(testSettings.CaptureMode, testSettings.PrivateApp, testRecs, true);
+                        string mbTitle = DisclosureHelper.MenuBarTitle(testSettings.CaptureMode, testSettings.PrivateApp, testRecs, true);
+                        if (testRecs.Count != 1 || testRecs[0] != "OpenRouter (Google model)" || !ind.Contains("notepad") || !mbTitle.Contains("notepad"))
+                        {
+                            Console.Error.WriteLine("FAIL: DisclosureHelper routing or Private mode formatting failed");
+                            return 16;
+                        }
+
+                        var memHistory = new List<HistoryEntry>();
+                        var hEntry = HistoryStore.UpsertTask(memHistory, "self-test-sess", "1", "Self test task", "active", "dry-run", null);
+                        HistoryStore.RecordStep(memHistory, "self-test-sess", new StepClockEntry { CmdId = "c1", Line = "click 10 20", Text = "Clicked", Ok = true, Status = "done" });
+                        HistoryStore.ApplyClock(memHistory, "self-test-sess", "c1", 10, 20, 30, 40, 50, 60);
+                        if (hEntry == null || hEntry.Steps.Count != 1 || Math.Abs(hEntry.Steps[0].TotalMs - 210.0) > 0.1)
+                        {
+                            Console.Error.WriteLine("FAIL: HistoryStore 6-clock accumulation failed");
+                            return 17;
+                        }
+
+                        using (var testSettingsDlg = new SettingsDialog(testSettings, new Dictionary<string, string>(), null))
+                        using (var testSettingsModels = new SettingsDialog(testSettings, new Dictionary<string, string>(), null, 1, "Ready"))
+                        using (var testConfirmDlg = new ConfirmDialog(new ConfirmPromptEvent { ConfirmId = "t1", Summary = "Send email?", CountdownSec = 5 }, 5, new Point(400, 300)))
+                        using (var testConsentDlg = new ShareConsentDialog(testSettings, testRecs, testRecs))
+                        using (var testHistoryDlg = new HistoryDialog(memHistory, hEntry.Id))
+                        using (var testOnboardDlg = new OnboardingDialog(testSettings, testRecs))
+                        {
+                            if (testSettingsDlg.Width <= 0 || testSettingsModels.Width <= 0 ||
+                                testConfirmDlg.Width <= 0 || testConfirmDlg.Height != 38 || testConfirmDlg.ElapsedWaitSeconds < 0.0 ||
+                                testConsentDlg.Width <= 0 || testHistoryDlg.Width <= 0 || testOnboardDlg.Width <= 0 ||
+                                testSettingsDlg.FormBorderStyle != FormBorderStyle.None ||
+                                testHistoryDlg.FormBorderStyle != FormBorderStyle.None)
+                            {
+                                Console.Error.WriteLine("FAIL: Dialog construction invalid size or chrome");
+                                return 18;
+                            }
+                        }
+
+                        // Verify Dual Light & Dark Theme Palette + Light mode MainForm & SettingsDialog construction
+                        FreefallTheme.ApplyTheme("light");
+                        if (!FreefallTheme.IsLight ||
+                            FreefallTheme.Surface.ToArgb() != Color.FromArgb(255, 0xF6, 0xF7, 0xFA).ToArgb() ||
+                            FreefallTheme.Ink.ToArgb() != Color.FromArgb(255, 0x16, 0x18, 0x1F).ToArgb() ||
+                            FreefallTheme.CanopySoft.ToArgb() != Color.FromArgb(255, 0xFF, 0xE8, 0xDF).ToArgb())
+                        {
+                            Console.Error.WriteLine("FAIL: FreefallTheme.ApplyTheme(\"light\") tokens invalid");
+                            return 25;
+                        }
+                        // Verify default Auto mode + AppSettings.FollowUpListenSec + ProtocolClient Pause/Resume & AutoMode wiring
+                        var freshDefaults = new AppSettings();
+                        if (!string.Equals(freshDefaults.Mode, "auto", StringComparison.OrdinalIgnoreCase))
+                        {
+                            Console.Error.WriteLine("FAIL: AppSettings default Mode is not 'auto' (got '" + freshDefaults.Mode + "')");
+                            return 36;
+                        }
+                        if (freshDefaults.FollowUpListenSec != 0 ||
+                            !string.Equals(freshDefaults.BrainSttSpec, "whisper:base.en", StringComparison.OrdinalIgnoreCase))
+                        {
+                            Console.Error.WriteLine("FAIL: AppSettings Wave 8 defaults invalid (FollowUpListenSec=" + freshDefaults.FollowUpListenSec + ", BrainSttSpec=" + freshDefaults.BrainSttSpec + ")");
+                            return 63;
+                        }
+                        freshDefaults.FollowUpListenSec = 4;
+                        if (freshDefaults.FollowUpListenSec != 4)
+                        {
+                            Console.Error.WriteLine("FAIL: AppSettings.FollowUpListenSec assignment failed");
+                            return 64;
+                        }
+                        using (var protoCheck = new ProtocolClient(capturer, exec, overlay))
+                        {
+                            protoCheck.SetMode("auto");
+                            if (!protoCheck.AutoMode || protoCheck.CurrentMode != "guide" || protoCheck.ActiveTurnMode != null || !capturer.HighDetailMode)
+                            {
+                                Console.Error.WriteLine("FAIL: ProtocolClient AutoMode wiring invalid on SetMode(\"auto\")");
+                                return 37;
+                            }
+                            protoCheck.SetMode("drive");
+                            if (protoCheck.AutoMode || protoCheck.CurrentMode != "drive" || capturer.HighDetailMode)
+                            {
+                                Console.Error.WriteLine("FAIL: ProtocolClient AutoMode wiring invalid on SetMode(\"drive\")");
+                                return 38;
+                            }
+                            protoCheck.SetMode("auto");
+                            if (!protoCheck.AutoMode || !capturer.HighDetailMode)
+                            {
+                                Console.Error.WriteLine("FAIL: ProtocolClient AutoMode restore invalid");
+                                return 39;
+                            }
+                            if (protoCheck.IsPaused)
+                            {
+                                Console.Error.WriteLine("FAIL: ProtocolClient initial IsPaused should be false");
+                                return 65;
+                            }
+                            protoCheck.PauseExecution();
+                            if (!protoCheck.IsPaused)
+                            {
+                                Console.Error.WriteLine("FAIL: ProtocolClient.PauseExecution did not set IsPaused");
+                                return 66;
+                            }
+                            protoCheck.ResumeExecution();
+                            if (protoCheck.IsPaused)
+                            {
+                                Console.Error.WriteLine("FAIL: ProtocolClient.ResumeExecution did not clear IsPaused");
+                                return 67;
+                            }
+                        }
+
+                        var lightSettings = new AppSettings
+                        {
+                            Provider = "chatgpt:",
+                            Mode = "auto",
+                            ThemeMode = "light",
+                            AcrylicBackdrop = true,
+                            PointerLane = "dexter"
+                        };
+                        using (var lightMain = new MainForm(lightSettings))
+                        using (var lightSettingsDlg = new SettingsDialog(lightSettings, new Dictionary<string, string>(), null, 0, "Ready"))
+                        using (var lightModelsDlg = new SettingsDialog(lightSettings, new Dictionary<string, string>(), null, 1, "Ready"))
+                        using (var lightVoiceDlg = new SettingsDialog(lightSettings, new Dictionary<string, string>(), null, 2, "Ready"))
+                        {
+                            string lightSegDetail;
+                            if (!FreefallTheme.IsLight || lightMain.Width != 380 || lightMain.Height <= 0 ||
+                                lightMain.BackColor.ToArgb() != FreefallTheme.Surface.ToArgb() ||
+                                !lightMain.VerifyModeSegments(out lightSegDetail) ||
+                                lightSettingsDlg.Width <= 0 || lightModelsDlg.Width <= 0 || lightVoiceDlg.Width <= 0)
+                            {
+                                Console.Error.WriteLine("FAIL: Light theme MainForm or SettingsDialog invalid");
+                                return 26;
+                            }
+                        }
+
+                        // Verify "system" mode tracks Win32.IsWindowsLightTheme(), then switch back to "dark"
+                        FreefallTheme.ApplyTheme("system");
+                        if (FreefallTheme.IsLight != Win32.IsWindowsLightTheme())
+                        {
+                            Console.Error.WriteLine("FAIL: FreefallTheme.ApplyTheme(\"system\") did not match Win32.IsWindowsLightTheme()");
+                            return 27;
+                        }
+
+                        FreefallTheme.ApplyTheme("dark");
+                        if (FreefallTheme.IsLight ||
+                            FreefallTheme.Surface.ToArgb() != Color.FromArgb(255, 0x1D, 0x1F, 0x26).ToArgb() ||
+                            FreefallTheme.Ink.ToArgb() != Color.FromArgb(255, 0xF2, 0xF4, 0xF8).ToArgb())
+                        {
+                            Console.Error.WriteLine("FAIL: FreefallTheme.ApplyTheme(\"dark\") tokens invalid");
+                            return 28;
+                        }
+
+                        // Verify redesigned 380px MainForm constructs cleanly in Dark mode and live-switches theme
+                        var darkSettings = new AppSettings { Provider = "chatgpt:", Mode = "auto", ThemeMode = "dark", AcrylicBackdrop = true };
+                        using (var testMain = new MainForm(darkSettings))
+                        {
+                            string darkSegDetail;
+                            if (testMain.Width != 380 || testMain.Height <= 0 || FreefallTheme.IsLight)
+                            {
+                                Console.Error.WriteLine("FAIL: MainForm invalid size (" + testMain.Width + "x" + testMain.Height + ")");
+                                return 13;
+                            }
+                            if (!testMain.VerifyModeSegments(out darkSegDetail))
+                            {
+                                Console.Error.WriteLine("FAIL: MainForm 5-segment Auto mode bar check failed: " + darkSegDetail);
+                                return 40;
+                            }
+                            string monPillDetail;
+                            if (!testMain.VerifyMonitorPillLayout(out monPillDetail))
+                            {
+                                Console.Error.WriteLine("FAIL: MainForm monitor pill layout failed (dark): " + monPillDetail);
+                                return 70;
+                            }
+                            darkSettings.ThemeMode = "light";
+                            testMain.ApplyThemeToUi();
+                            if (!FreefallTheme.IsLight || testMain.BackColor.ToArgb() != FreefallTheme.Surface.ToArgb())
+                            {
+                                Console.Error.WriteLine("FAIL: MainForm live theme switch to light failed");
+                                return 29;
+                            }
+                            if (!testMain.VerifyMonitorPillLayout(out monPillDetail))
+                            {
+                                Console.Error.WriteLine("FAIL: MainForm monitor pill layout failed (light): " + monPillDetail);
+                                return 71;
+                            }
+                            darkSettings.ThemeMode = "dark";
+                            testMain.ApplyThemeToUi();
+                            if (FreefallTheme.IsLight || testMain.BackColor.ToArgb() != FreefallTheme.Surface.ToArgb())
+                            {
+                                Console.Error.WriteLine("FAIL: MainForm live theme switch back to dark failed");
+                                return 30;
+                            }
+                        }
+
+                        // Verify Wave 9 multi-monitor APIs: ListDisplaysWithApps, All-Monitors capture & negative-X mapping,
+                        // SuggestDisplayForPrompt, switch_display in Guide mode, MonitorPickerDialog & Settings General tab
+                        var displaysWithApps = Win32.ListDisplaysWithApps();
+                        if (displaysWithApps == null || displaysWithApps.Count == 0)
+                        {
+                            Console.Error.WriteLine("FAIL: Win32.ListDisplaysWithApps() returned empty");
+                            return 72;
+                        }
+                        for (int di = 0; di < displaysWithApps.Count; di++)
+                        {
+                            var ds = displaysWithApps[di];
+                            if (ds == null || ds.Id <= 0 || ds.Width <= 0 || ds.Height <= 0 || ds.Apps == null)
+                            {
+                                Console.Error.WriteLine("FAIL: Win32.ListDisplaysWithApps() entry invalid at index " + di);
+                                return 73;
+                            }
+                        }
+
+                        var combinedFrame = capturer.CaptureIfChanged(-1, 1.0, true);
+                        Rectangle vBounds = Win32.VirtualScreenBounds();
+                        if (combinedFrame == null || combinedFrame.JpegBytes == null || combinedFrame.JpegBytes.Length < 100 ||
+                            capturer.ActiveCapturedDisplayId != -1 || combinedFrame.SourceRect != vBounds)
+                        {
+                            Console.Error.WriteLine("FAIL: ScreenCapturer.CaptureIfChanged(-1, ...) All-Monitors capture invalid");
+                            return 74;
+                        }
+                        if (vBounds.Left < 0)
+                        {
+                            Point mappedLeft = capturer.FrameToScreen(combinedFrame.Seq, combinedFrame.Width * 0.1, combinedFrame.Height * 0.5);
+                            if (mappedLeft.X >= 0)
+                            {
+                                Console.Error.WriteLine("FAIL: All-Monitors FrameToScreen did not map negative-X monitor (got X=" + mappedLeft.X + ")");
+                                return 75;
+                            }
+                        }
+
+                        string suggestReason;
+                        if (displaysWithApps.Count > 1)
+                        {
+                            int bothSug = capturer.SuggestDisplayForPrompt("look at both monitors", null, out suggestReason);
+                            if (bothSug != -1)
+                            {
+                                Console.Error.WriteLine("FAIL: SuggestDisplayForPrompt('look at both monitors') returned " + bothSug);
+                                return 76;
+                            }
+                            DisplayAppSummary leftMost = displaysWithApps[0];
+                            DisplayAppSummary rightMost = displaysWithApps[0];
+                            for (int di = 1; di < displaysWithApps.Count; di++)
+                            {
+                                if (displaysWithApps[di].X < leftMost.X) leftMost = displaysWithApps[di];
+                                if (displaysWithApps[di].X > rightMost.X) rightMost = displaysWithApps[di];
+                            }
+                            int leftSug = capturer.SuggestDisplayForPrompt("check my left monitor", null, out suggestReason);
+                            int rightSug = capturer.SuggestDisplayForPrompt("check my right monitor", null, out suggestReason);
+                            if (leftSug != leftMost.Id || rightSug != rightMost.Id)
+                            {
+                                Console.Error.WriteLine("FAIL: SuggestDisplayForPrompt left/right mismatch (" + leftSug + "/" + rightSug + ")");
+                                return 77;
+                            }
+                        }
+
+                        var switchedIds = new List<int>();
+                        exec.DisplaySwitched += delegate(int switchedId) { switchedIds.Add(switchedId); };
+                        var swAll = exec.Execute("switch_display 0", "guide", combinedFrame.Seq, false);
+                        var swOne = exec.Execute("switch_display " + displaysWithApps[0].Id, "guide", combinedFrame.Seq, false);
+                        var swBadNeg = exec.Execute("switch_display -1", "guide", combinedFrame.Seq, false);
+                        var swBadTxt = exec.Execute("switch_display abc", "guide", combinedFrame.Seq, false);
+                        capturer.PinDisplayForNextFrames(0, 0);
+                        if (!swAll.Ok || !swOne.Ok || swBadNeg.Ok || swBadTxt.Ok ||
+                            switchedIds.Count < 2 || switchedIds[0] != -1 || switchedIds[1] != displaysWithApps[0].Id)
+                        {
+                            Console.Error.WriteLine("FAIL: switch_display Guide execution or DisplaySwitched event invalid");
+                            return 78;
+                        }
+
+                        // Verify Wave B: WaveformMeter, CommandPaletteDialog (filter + Dark/Light), MiniHudForm (Dark/Light), and TryStripWakeWord
+                        double[] sampleBands = new[] { 0.20, 0.55, 0.90, 0.75, 0.45, 0.65, 0.85, 0.30 };
+                        string strippedWake;
+                        if (!VoiceEngine.TryStripWakeWord("Hey Freefall open Excel", "freefall", out strippedWake) ||
+                            !string.Equals(strippedWake, "open Excel", StringComparison.OrdinalIgnoreCase))
+                        {
+                            Console.Error.WriteLine("FAIL: VoiceEngine.TryStripWakeWord failed on 'Hey Freefall open Excel'");
+                            return 44;
+                        }
+                        if (VoiceEngine.TryStripWakeWord("open Excel without wake word", "freefall", out strippedWake))
+                        {
+                            Console.Error.WriteLine("FAIL: VoiceEngine.TryStripWakeWord matched non-wake utterance");
+                            return 45;
+                        }
+                        if (!VoiceEngine.TryStripWakeWord("Freefall, split clip", "freefall", out strippedWake) ||
+                            !string.Equals(strippedWake, "split clip", StringComparison.OrdinalIgnoreCase))
+                        {
+                            Console.Error.WriteLine("FAIL: VoiceEngine.TryStripWakeWord failed on 'Freefall, split clip'");
+                            return 46;
+                        }
+
+                        string[] checkThemes = new[] { "dark", "light" };
+                        for (int ti = 0; ti < checkThemes.Length; ti++)
+                        {
+                            FreefallTheme.ApplyTheme(checkThemes[ti]);
+                            using (var wf = new WaveformMeter(12))
+                            using (var wfBmp = new Bitmap(352, 22))
+                            {
+                                wf.Active = true;
+                                wf.SetBands(sampleBands);
+                                wf.DrawToBitmap(wfBmp, new Rectangle(0, 0, wf.Width, wf.Height));
+                                wf.Reset();
+                                if (wf.BarCount != 12)
+                                {
+                                    Console.Error.WriteLine("FAIL: WaveformMeter bar count invalid");
+                                    return 47;
+                                }
+                            }
+
+                            var openSample = new List<string> { "EXCEL", "Resolve", "Code" };
+                            using (var pal = new CommandPaletteDialog("EXCEL", openSample, defMacros, darkSettings))
+                            using (var palBmp = new Bitmap(pal.Width, pal.Height))
+                            {
+                                if (pal.Width != 420 || pal.Height != 340 || pal.FormBorderStyle != FormBorderStyle.None || pal.FilteredCount < 10)
+                                {
+                                    Console.Error.WriteLine("FAIL: CommandPaletteDialog geometry or initial items invalid (" + checkThemes[ti] + ")");
+                                    return 48;
+                                }
+                                var initialItems = pal.GetFilteredItems();
+                                if (initialItems.Count == 0 || !string.Equals(initialItems[0].Category, "Excel", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    Console.Error.WriteLine("FAIL: CommandPaletteDialog did not prioritize active app (Excel) at top");
+                                    return 49;
+                                }
+                                pal.SetFilterQuery("davinci");
+                                if (pal.FilteredCount < 4)
+                                {
+                                    Console.Error.WriteLine("FAIL: CommandPaletteDialog 'davinci' filter returned too few items: " + pal.FilteredCount);
+                                    return 50;
+                                }
+                                pal.SetFilterQuery("budget");
+                                if (pal.FilteredCount < 1)
+                                {
+                                    Console.Error.WriteLine("FAIL: CommandPaletteDialog 'budget' filter failed");
+                                    return 51;
+                                }
+                                pal.SetFilterQuery("zzzz_no_such_command");
+                                if (pal.FilteredCount != 0)
+                                {
+                                    Console.Error.WriteLine("FAIL: CommandPaletteDialog empty filter did not yield 0");
+                                    return 52;
+                                }
+                                pal.SetFilterQuery("");
+                                pal.DrawToBitmap(palBmp, new Rectangle(0, 0, pal.Width, pal.Height));
+                            }
+
+                            using (var hud = new MiniHudForm(false))
+                            using (var hudBmp = new Bitmap(hud.Width, hud.Height))
+                            {
+                                IntPtr hudHandle = hud.Handle;
+                                Rectangle hudWork = Screen.FromControl(hud).WorkingArea;
+                                if (hudHandle == IntPtr.Zero || hud.Width != 184 || hud.Height != 36 ||
+                                    hud.FormBorderStyle != FormBorderStyle.None ||
+                                    hud.Region == null || Math.Abs(hud.Opacity - 1.0) > 0.001 ||
+                                    hud.Bottom > hudWork.Bottom)
+                                {
+                                    Console.Error.WriteLine(
+                                        "FAIL: MiniHudForm geometry/DWM/taskbar clearance invalid (" + checkThemes[ti] +
+                                        ", opacity=" + hud.Opacity + ", bottom=" + hud.Bottom + ", workBottom=" + hudWork.Bottom + ")"
+                                    );
+                                    return 53;
+                                }
+                                hud.SetStatus("Listening", FreefallTheme.Canopy, true, false);
+                                hud.SetBands(sampleBands);
+                                hud.ApplyTheme(true);
+                                hud.DrawToBitmap(hudBmp, new Rectangle(0, 0, hud.Width, hud.Height));
+                            }
+
+                            using (var penDock = new EpicPenDock(overlay))
+                            using (var expCard = new ExplanationCard())
+                            {
+                                IntPtr dockHandle = penDock.Handle;
+                                IntPtr cardHandle = expCard.Handle;
+                                Rectangle dockWork = Screen.FromControl(penDock).WorkingArea;
+                                Rectangle cardWork = Screen.FromControl(expCard).WorkingArea;
+                                if (dockHandle == IntPtr.Zero || cardHandle == IntPtr.Zero ||
+                                    penDock.Bottom > dockWork.Bottom || expCard.Bottom > cardWork.Bottom)
+                                {
+                                    Console.Error.WriteLine("FAIL: EpicPenDock or ExplanationCard taskbar clearance invalid (" + checkThemes[ti] + ")");
+                                    return 81;
+                                }
+                            }
+
+                            var voiceTabSettings = new AppSettings
+                            {
+                                Provider = "chatgpt:",
+                                Mode = "auto",
+                                ThemeMode = checkThemes[ti],
+                                BrainSttSpec = ti == 0 ? "whisper:base.en" : "openai:gpt-4o-mini-transcribe",
+                                FollowUpListenSec = 4,
+                                VoiceEngine = ti == 0 ? "elevenlabs" : "windows",
+                                ElevenLabsVoiceId = ElevenLabsTts.DefaultVoiceId,
+                                ElevenLabsModelId = ElevenLabsTts.DefaultModelId
+                            };
+                            using (var voiceDlg = new SettingsDialog(voiceTabSettings, new Dictionary<string, string>(), null, 2, "Ready"))
+                            using (var voiceBmp = new Bitmap(voiceDlg.Width, voiceDlg.Height))
+                            using (var pauseBtn = new FreefallButton { Text = "Pause", Icon = FreefallIconGlyph.Pause, IconSize = 9, Size = new Size(68, 22) })
+                            using (var pauseBmp = new Bitmap(68, 22))
+                            {
+                                string voiceDetail;
+                                if (!voiceDlg.VerifyVoiceTab(out voiceDetail))
+                                {
+                                    Console.Error.WriteLine("FAIL: Settings Voice tab check failed (" + checkThemes[ti] + "): " + voiceDetail);
+                                    return 68;
+                                }
+                                voiceDlg.DrawToBitmap(voiceBmp, new Rectangle(0, 0, voiceDlg.Width, voiceDlg.Height));
+                                pauseBtn.DrawToBitmap(pauseBmp, new Rectangle(0, 0, pauseBtn.Width, pauseBtn.Height));
+                            }
+
+                            var genMultiSettings = new AppSettings
+                            {
+                                Provider = "chatgpt:",
+                                Mode = "auto",
+                                ThemeMode = checkThemes[ti],
+                                CaptureDisplayId = -1,
+                                AskMonitorBeforeCapture = (ti == 0)
+                            };
+                            using (var genDlg = new SettingsDialog(genMultiSettings, new Dictionary<string, string>(), null, 0, "Ready"))
+                            using (var genBmp = new Bitmap(genDlg.Width, genDlg.Height))
+                            {
+                                string genDetail;
+                                if (!genDlg.VerifyGeneralMultiMonTab(out genDetail))
+                                {
+                                    Console.Error.WriteLine("FAIL: Settings General multi-mon tab check failed (" + checkThemes[ti] + "): " + genDetail);
+                                    return 79;
+                                }
+                                genDlg.DrawToBitmap(genBmp, new Rectangle(0, 0, genDlg.Width, genDlg.Height));
+                            }
+
+                            using (var picker = new MonitorPickerDialog(displaysWithApps, displaysWithApps[0].Id, null, false))
+                            using (var pickerBmp = new Bitmap(picker.Width, picker.Height))
+                            {
+                                int expectedOpts = Math.Min(9, displaysWithApps.Count) + 1;
+                                if (picker.FormBorderStyle != FormBorderStyle.None || picker.OptionCount != expectedOpts || !picker.Cancelled)
+                                {
+                                    Console.Error.WriteLine("FAIL: MonitorPickerDialog geometry or option count invalid (" + checkThemes[ti] + ")");
+                                    return 80;
+                                }
+                                picker.DrawToBitmap(pickerBmp, new Rectangle(0, 0, picker.Width, picker.Height));
+                            }
+                        }
+                        FreefallTheme.ApplyTheme("dark");
+
+                        // Verify ElevenLabs TTS engine self-test + DPAPI secret round-trip + config defaults
+                        string elSelfDetail;
+                        if (!ElevenLabsTts.SelfTest(out elSelfDetail))
+                        {
+                            Console.Error.WriteLine("FAIL: ElevenLabsTts.SelfTest failed: " + elSelfDetail);
+                            return 82;
+                        }
+                        string encSecret = SecureConfig.ProtectSecret("sk_0123456789abcdef0123456789abcdef");
+                        string decSecret = SecureConfig.UnprotectSecret(encSecret);
+                        var elDefaults = new AppSettings();
+                        if (string.IsNullOrEmpty(encSecret) ||
+                            decSecret != "sk_0123456789abcdef0123456789abcdef" ||
+                            elDefaults.ElevenLabsVoiceId != ElevenLabsTts.DefaultVoiceId ||
+                            elDefaults.ElevenLabsModelId != ElevenLabsTts.DefaultModelId)
+                        {
+                            Console.Error.WriteLine("FAIL: ElevenLabs DPAPI round-trip or AppSettings defaults invalid");
+                            return 83;
+                        }
+
+                        // Verify splash-screen filter and 5-Layer Universal Windows App Launcher
+                        if (!Win32.IsSplashWindowClass("MsoSplash") || Win32.IsSplashWindowClass("OpusApp"))
+                        {
+                            Console.Error.WriteLine("FAIL: Win32.IsSplashWindowClass check failed");
+                            return 54;
+                        }
+                        string notepadTarget = InputExecutor.ResolveLaunchTarget("Notepad");
+                        if (string.IsNullOrEmpty(notepadTarget) ||
+                            (!File.Exists(notepadTarget) &&
+                             !notepadTarget.StartsWith("shell:AppsFolder\\", StringComparison.OrdinalIgnoreCase) &&
+                             !string.Equals(notepadTarget, "notepad.exe", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            Console.Error.WriteLine("FAIL: InputExecutor.ResolveLaunchTarget(\"Notepad\") invalid: " + notepadTarget);
+                            return 55;
+                        }
+                        string settingsTarget = InputExecutor.ResolveLaunchTarget("Settings");
+                        if (!string.Equals(settingsTarget, "ms-settings:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            Console.Error.WriteLine("FAIL: InputExecutor.ResolveLaunchTarget(\"Settings\") invalid: " + settingsTarget);
+                            return 56;
+                        }
+                        string wordTarget = InputExecutor.ResolveLaunchTarget("Word");
+                        string msWordTarget = InputExecutor.ResolveLaunchTarget("Microsoft Word");
+                        string shortMsWordTarget = InputExecutor.ResolveLaunchTarget("MS Word");
+                        string excelTarget = InputExecutor.ResolveLaunchTarget("Excel");
+                        bool officeInstalled =
+                            File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Microsoft Office\root\Office16\WINWORD.EXE")) ||
+                            File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), @"Microsoft Office\root\Office16\WINWORD.EXE")) ||
+                            File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), "Word.lnk"));
+                        if (officeInstalled)
+                        {
+                            bool wordOk = !string.IsNullOrEmpty(wordTarget) &&
+                                (File.Exists(wordTarget) || wordTarget.StartsWith("shell:AppsFolder\\", StringComparison.OrdinalIgnoreCase));
+                            bool excelOk = !string.IsNullOrEmpty(excelTarget) &&
+                                (File.Exists(excelTarget) || excelTarget.StartsWith("shell:AppsFolder\\", StringComparison.OrdinalIgnoreCase));
+                            if (!wordOk || !excelOk ||
+                                !string.Equals(wordTarget, msWordTarget, StringComparison.OrdinalIgnoreCase) ||
+                                !string.Equals(wordTarget, shortMsWordTarget, StringComparison.OrdinalIgnoreCase))
+                            {
+                                Console.Error.WriteLine(
+                                    "FAIL: Office launcher resolution invalid (Word='" + wordTarget +
+                                    "', Microsoft Word='" + msWordTarget +
+                                    "', MS Word='" + shortMsWordTarget +
+                                    "', Excel='" + excelTarget + "')"
+                                );
+                                return 57;
+                            }
+                        }
+
+                        Console.WriteLine(
+                            "SELF-TEST OK: displays=" + displays.Count +
+                            ", frame=" + frame.Width + "x" + frame.Height + " (" + frame.JpegBytes.Length + " B)" +
+                            ", target=" + autoTarget +
+                            ", multimon-ui=ok, dpapi=ok, layered-alpha=ok, drop-flight=ok, epic-pen=ok, bubble-dismiss=ok, target-preview=ok, pause-resume=ok, follow-up=ok, voice-tab-dark-light=ok, action-effects=ok, handsfree-vad=ok, macros=ok, vk-pro=ok, typing-plan=ok, virt-coords=ok, auto-mode=ok, guide-steps=ok, icons=ok, ico=ok, sound-cues=ok, disclosure=ok, history=ok, slider=ok, darkfield=ok, waveform=ok, command-palette=ok, mini-hud=ok, wake-word=ok, cli-status=ok, single-instance=ok, dialogs=ok, mainform=380px, theme-light-dark=ok, acrylic=ok, app-launcher=ok, elevenlabs-tts=ok, taskbar-clearance=ok, guide-gate=enforced"
+                        );
+                    }
+                }
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("SELF-TEST EXCEPTION: " + ex);
+                return 1;
+            }
+        }
+    }
+}
