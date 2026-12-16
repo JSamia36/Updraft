@@ -149,6 +149,7 @@ try {
         'FreefallWindows.exe',
         'build.ps1',
         'setup.ps1',
+        'update.ps1',
         'package.ps1'
     )
     foreach ($wf in $winAppExactFiles) {

@@ -499,9 +499,22 @@ namespace FreefallWindows
         private Label _privacySummaryLabel;
         private Label _privacyRecipientsLabel;
 
+        // Tab 6: About & Updates
+        private RoundedPanel _aboutUpdateCard;
+        private FreefallToggleSwitch _autoCheckUpdatesToggle;
+        private Label _updateStatusLabel;
+        private Label _updateDetailLabel;
+        private FreefallButton _checkUpdatesBtn;
+        private FreefallButton _installUpdateBtn;
+        private UpdateCheckResult _latestUpdateResult;
+        private bool _installUpdateShown;
+        private bool _checkingUpdates;
+
         public bool RestartBrainNeeded { get; private set; }
         public event Action RunOnboardingRequested;
         public event Action RetryConnectionRequested;
+        public event Action<UpdateCheckResult> InstallUpdateRequested;
+        public event Action<UpdateCheckResult> UpdateChecked;
 
         public SettingsDialog(AppSettings settings, Dictionary<string, string> keys, BrainHost brainHost)
             : this(settings, keys, brainHost, 0, null)
@@ -3261,32 +3274,33 @@ namespace FreefallWindows
         private Panel BuildAboutTab(Size sz)
         {
             var p = MakeTabPanel(sz);
-            var card = new RoundedPanel { Location = new Point(0, 8), Size = new Size(sz.Width - 6, 206), CornerRadius = 12 };
+            int cardW = sz.Width - 6;
+            var card = new RoundedPanel { Location = new Point(0, 8), Size = new Size(cardW, 198), CornerRadius = 12 };
             p.Controls.Add(card);
 
-            var emblem = new Panel { Location = new Point(22, 24), Size = new Size(56, 56), BackColor = FreefallTheme.SurfaceSunken };
+            var emblem = new Panel { Location = new Point(22, 22), Size = new Size(56, 56), BackColor = FreefallTheme.SurfaceSunken };
             emblem.Paint += (s, e) => FreefallGfx.PaintDropMark(e.Graphics, new RectangleF(2, 2, 52, 52), true);
             card.Controls.Add(emblem);
 
             card.Controls.Add(new Label
             {
-                Text = "Updraft for Windows",
+                Text = "Updraft for Windows v" + AppUpdater.CurrentVersion,
                 ForeColor = FreefallTheme.Ink,
                 BackColor = FreefallTheme.SurfaceSunken,
                 Font = new Font("Segoe UI Semibold", 13.5f),
                 AutoSize = true,
                 UseMnemonic = false,
-                Location = new Point(92, 24)
+                Location = new Point(92, 22)
             });
             card.Controls.Add(new Label
             {
-                Text = "Version 0.2 \u2014 Open source, model-agnostic voice + vision companion.\nLive screen streaming, Canopy Drop overlay, Guide walkthroughs, Updraft Blackboard, Private single-app capture, and 6-clock telemetry.\nBuilt on open-source Freefall (MIT).",
+                Text = "Open source, model-agnostic voice + vision companion.\nLive screen streaming, Canopy Drop overlay, Guide walkthroughs, Updraft Blackboard, Private single-app capture, and 6-clock telemetry.\nBuilt on open-source Freefall (MIT).",
                 ForeColor = FreefallTheme.Ink2,
                 BackColor = FreefallTheme.SurfaceSunken,
                 Font = new Font("Segoe UI", 8.5f),
                 UseMnemonic = false,
-                Location = new Point(92, 52),
-                Size = new Size(card.Width - 110, 68)
+                Location = new Point(92, 50),
+                Size = new Size(card.Width - 110, 64)
             });
 
             var repoLink = new FreefallButton
@@ -3294,8 +3308,8 @@ namespace FreefallWindows
                 Text = "https://github.com/JSamia36/Updraft",
                 IsLinkStyle = true,
                 TextAlignment = ContentAlignment.MiddleLeft,
-                Location = new Point(90, 122),
-                Size = new Size(270, 24),
+                Location = new Point(90, 118),
+                Size = new Size(270, 22),
                 TextColor = FreefallTheme.IsLight ? FreefallTheme.CanopyDeep : FreefallTheme.CanopyHi,
                 Font = new Font("Segoe UI Semibold", 8.5f)
             };
@@ -3310,7 +3324,7 @@ namespace FreefallWindows
                 Text = "Run Setup Walkthrough",
                 Icon = FreefallIconGlyph.Play,
                 IconSize = 11,
-                Location = new Point(92, 156),
+                Location = new Point(92, 148),
                 Size = new Size(184, 30),
                 CornerRadius = 8,
                 FillColor = FreefallTheme.Canopy,
@@ -3322,7 +3336,302 @@ namespace FreefallWindows
                 if (ev != null) ev();
             };
             card.Controls.Add(onboardBtn);
+
+            int y = card.Bottom + 16;
+            AddSectionLabel(p, "UPDATES", ref y);
+
+            _aboutUpdateCard = new RoundedPanel { Location = new Point(0, y), Size = new Size(cardW, 134), CornerRadius = 10 };
+            p.Controls.Add(_aboutUpdateCard);
+
+            int uy = 10;
+            _autoCheckUpdatesToggle = AddToggleRow(
+                _aboutUpdateCard,
+                "Automatically check GitHub for updates on startup",
+                "Checks GitHub Releases silently shortly after Updraft starts.",
+                _settings.AutoCheckUpdates,
+                ref uy,
+                null,
+                40
+            );
+
+            _aboutUpdateCard.Controls.Add(new Panel
+            {
+                Location = new Point(14, uy + 2),
+                Size = new Size(cardW - 28, 1),
+                BackColor = FreefallTheme.Hairline
+            });
+
+            int rowY = uy + 14;
+            _updateStatusLabel = new Label
+            {
+                Text = "Ready to check",
+                ForeColor = FreefallTheme.Ink,
+                BackColor = FreefallTheme.SurfaceSunken,
+                Font = new Font("Segoe UI Semibold", 8.6f),
+                AutoSize = false,
+                AutoEllipsis = true,
+                UseMnemonic = false,
+                Location = new Point(14, rowY + 5),
+                Size = new Size(cardW - 174, 20)
+            };
+            _aboutUpdateCard.Controls.Add(_updateStatusLabel);
+
+            _checkUpdatesBtn = new FreefallButton
+            {
+                Text = "Check for Updates",
+                Icon = FreefallIconGlyph.Refresh,
+                IconSize = 11,
+                Location = new Point(cardW - 14 - 138, rowY),
+                Size = new Size(138, 28),
+                CornerRadius = 7,
+                FillColor = FreefallTheme.SurfaceElevated,
+                TextColor = FreefallTheme.Ink,
+                BorderColor = FreefallTheme.Hairline,
+                BorderWidth = 1f,
+                Font = new Font("Segoe UI Semibold", 8.2f)
+            };
+            _checkUpdatesBtn.Click += delegate { CheckForUpdatesInDialogAsync(); };
+            _aboutUpdateCard.Controls.Add(_checkUpdatesBtn);
+
+            _installUpdateBtn = new FreefallButton
+            {
+                Text = "Update Now",
+                Location = new Point(cardW - 14 - 102, rowY),
+                Size = new Size(102, 28),
+                CornerRadius = 7,
+                FillColor = FreefallTheme.Canopy,
+                TextColor = Color.White,
+                Font = new Font("Segoe UI Semibold", 8.2f),
+                Visible = false,
+                Enabled = false
+            };
+            _installUpdateBtn.Click += delegate
+            {
+                if (_latestUpdateResult != null && _latestUpdateResult.UpdateAvailable)
+                {
+                    var ev = InstallUpdateRequested;
+                    if (ev != null) ev(_latestUpdateResult);
+                }
+            };
+            _aboutUpdateCard.Controls.Add(_installUpdateBtn);
+
+            int detailY = rowY + 37;
+            _updateDetailLabel = new Label
+            {
+                Text = "Your settings, API keys, and .venv stay untouched during updates.",
+                ForeColor = FreefallTheme.Ink2,
+                BackColor = FreefallTheme.SurfaceSunken,
+                Font = new Font("Segoe UI", 7.8f),
+                AutoSize = false,
+                AutoEllipsis = true,
+                UseMnemonic = false,
+                Location = new Point(14, detailY),
+                Size = new Size(cardW - 122, 18)
+            };
+            _aboutUpdateCard.Controls.Add(_updateDetailLabel);
+
+            var releasesLink = new FreefallButton
+            {
+                Text = "GitHub Releases",
+                IsLinkStyle = true,
+                TextAlignment = ContentAlignment.MiddleRight,
+                Location = new Point(cardW - 108, detailY - 2),
+                Size = new Size(94, 22),
+                TextColor = FreefallTheme.IsLight ? FreefallTheme.CanopyDeep : FreefallTheme.CanopyHi,
+                Font = new Font("Segoe UI Semibold", 7.8f)
+            };
+            releasesLink.Click += delegate
+            {
+                try { Process.Start(AppUpdater.ReleasesPageUrl); } catch { }
+            };
+            _aboutUpdateCard.Controls.Add(releasesLink);
+
+            LayoutAboutUpdateRow(false);
             return p;
+        }
+
+        public void SetKnownUpdate(UpdateCheckResult result)
+        {
+            if (result == null) return;
+            _latestUpdateResult = result;
+            ApplyUpdateResultToAboutUi(result);
+        }
+
+        private void LayoutAboutUpdateRow(bool showInstallButton)
+        {
+            if (_aboutUpdateCard == null || _updateStatusLabel == null || _checkUpdatesBtn == null || _installUpdateBtn == null)
+            {
+                return;
+            }
+            int cardW = _aboutUpdateCard.Width;
+            int rowY = _checkUpdatesBtn.Top;
+            _installUpdateShown = showInstallButton;
+            _installUpdateBtn.Visible = showInstallButton;
+            _installUpdateBtn.Enabled = showInstallButton;
+
+            if (showInstallButton)
+            {
+                _installUpdateBtn.Location = new Point(cardW - 14 - _installUpdateBtn.Width, rowY);
+                _checkUpdatesBtn.Location = new Point(_installUpdateBtn.Left - 8 - _checkUpdatesBtn.Width, rowY);
+            }
+            else
+            {
+                _checkUpdatesBtn.Location = new Point(cardW - 14 - _checkUpdatesBtn.Width, rowY);
+            }
+
+            int statusW = Math.Max(80, _checkUpdatesBtn.Left - 14 - 10);
+            _updateStatusLabel.Size = new Size(statusW, 20);
+        }
+
+        private void ApplyUpdateResultToAboutUi(UpdateCheckResult res)
+        {
+            if (IsDisposed || _updateStatusLabel == null) return;
+            if (res == null)
+            {
+                _updateStatusLabel.Text = "Ready to check";
+                _updateStatusLabel.ForeColor = FreefallTheme.Ink;
+                if (_updateDetailLabel != null)
+                {
+                    _updateDetailLabel.Text = "Your settings, API keys, and .venv stay untouched during updates.";
+                }
+                LayoutAboutUpdateRow(false);
+                return;
+            }
+
+            if (!res.Ok)
+            {
+                _updateStatusLabel.Text = "Could not check for updates";
+                _updateStatusLabel.ForeColor = FreefallTheme.Cutaway;
+                if (_updateDetailLabel != null)
+                {
+                    _updateDetailLabel.Text = string.IsNullOrWhiteSpace(res.Error)
+                        ? "Check your internet connection and try again."
+                        : res.Error;
+                }
+                LayoutAboutUpdateRow(false);
+                return;
+            }
+
+            if (res.UpdateAvailable)
+            {
+                _updateStatusLabel.Text = "Update available: v" + res.LatestVersion;
+                _updateStatusLabel.ForeColor = FreefallTheme.IsLight ? FreefallTheme.CanopyDeep : FreefallTheme.CanopyHi;
+                if (_updateDetailLabel != null)
+                {
+                    string summary = AppUpdater.SummarizeReleaseNotes(res.ReleaseNotes, 90);
+                    string szStr = AppUpdater.FormatSizeMb(res.AssetSizeBytes);
+                    if (!string.IsNullOrEmpty(summary) && !string.IsNullOrEmpty(szStr))
+                    {
+                        _updateDetailLabel.Text = summary + " (" + szStr + ")";
+                    }
+                    else if (!string.IsNullOrEmpty(summary))
+                    {
+                        _updateDetailLabel.Text = summary;
+                    }
+                    else if (!string.IsNullOrEmpty(szStr))
+                    {
+                        _updateDetailLabel.Text = "Ready to download (" + szStr + ") \u2014 settings and API keys stay untouched.";
+                    }
+                    else
+                    {
+                        _updateDetailLabel.Text = "Ready to download and relaunch \u2014 settings stay untouched.";
+                    }
+                }
+                LayoutAboutUpdateRow(true);
+            }
+            else
+            {
+                _updateStatusLabel.Text = "Up to date (v" + AppUpdater.CurrentVersion + ")";
+                _updateStatusLabel.ForeColor = FreefallTheme.Landed;
+                if (_updateDetailLabel != null)
+                {
+                    string latestNote = !string.IsNullOrEmpty(res.LatestVersion)
+                        ? ("Latest GitHub release: v" + res.LatestVersion + ".")
+                        : "You are running the latest version of Updraft.";
+                    _updateDetailLabel.Text = latestNote;
+                }
+                LayoutAboutUpdateRow(false);
+            }
+        }
+
+        private async void CheckForUpdatesInDialogAsync()
+        {
+            if (_checkingUpdates || IsDisposed) return;
+            _checkingUpdates = true;
+            if (_checkUpdatesBtn != null) _checkUpdatesBtn.Enabled = false;
+            if (_updateStatusLabel != null)
+            {
+                _updateStatusLabel.Text = "Checking GitHub...";
+                _updateStatusLabel.ForeColor = FreefallTheme.Ink2;
+            }
+            if (_updateDetailLabel != null)
+            {
+                _updateDetailLabel.Text = "Contacting " + AppUpdater.GitHubRepo + " Releases...";
+            }
+
+            try
+            {
+                UpdateCheckResult res = await AppUpdater.CheckForUpdatesAsync();
+                if (IsDisposed) return;
+                _latestUpdateResult = res;
+                ApplyUpdateResultToAboutUi(res);
+                var ev = UpdateChecked;
+                if (ev != null) ev(res);
+            }
+            finally
+            {
+                _checkingUpdates = false;
+                if (!IsDisposed && _checkUpdatesBtn != null)
+                {
+                    _checkUpdatesBtn.Enabled = true;
+                }
+            }
+        }
+
+        internal bool VerifyAboutTab(out string detail)
+        {
+            if (_tabPages.Count < 7 || _aboutUpdateCard == null || _autoCheckUpdatesToggle == null ||
+                _updateStatusLabel == null || _checkUpdatesBtn == null || _installUpdateBtn == null)
+            {
+                detail = "About tab update controls missing";
+                return false;
+            }
+            Panel aboutPage = _tabPages[6];
+            if (aboutPage.AutoScroll)
+            {
+                detail = "About tab unexpectedly enables AutoScroll";
+                return false;
+            }
+            if (_aboutUpdateCard.Right > aboutPage.Width || _aboutUpdateCard.Bottom > aboutPage.Height)
+            {
+                detail = "About update card overflows tab bounds";
+                return false;
+            }
+            // Verify both default state and update-available state have zero overlap or clipping
+            var fakeUpd = new UpdateCheckResult
+            {
+                Ok = true,
+                UpdateAvailable = true,
+                CurrentVersion = AppUpdater.CurrentVersion,
+                LatestVersion = "0.3.0",
+                ReleaseTitle = "v0.3.0",
+                ReleaseNotes = "1-click GitHub auto-updater",
+                DownloadUrl = "https://github.com/JSamia36/Updraft/releases/download/v0.3.0/Updraft-Windows-Setup.zip",
+                AssetName = "Updraft-Windows-Setup.zip",
+                AssetSizeBytes = 1500000
+            };
+            ApplyUpdateResultToAboutUi(fakeUpd);
+            if (!_installUpdateShown || !_installUpdateBtn.Enabled ||
+                _installUpdateBtn.Right > _aboutUpdateCard.Width - 6 ||
+                _checkUpdatesBtn.Right >= _installUpdateBtn.Left ||
+                _updateStatusLabel.Right >= _checkUpdatesBtn.Left)
+            {
+                detail = "About update row overlap or clipping when Update Now is shown";
+                return false;
+            }
+            ApplyUpdateResultToAboutUi(null);
+            detail = "About tab OK (v" + AppUpdater.CurrentVersion + ", zero clipping)";
+            return true;
         }
 
         private void RunLink(string args)
@@ -3473,6 +3782,7 @@ namespace FreefallWindows
             _settings.CountdownSec = Math.Max(1, Math.Min(10, _countdownCombo.SelectedIndex + 1));
             _settings.PointerTolerance = _selectedTolerance;
             _settings.DriveConsent = _driveToggle.Checked;
+            if (_autoCheckUpdatesToggle != null) _settings.AutoCheckUpdates = _autoCheckUpdatesToggle.Checked;
 
             SecureConfig.SaveSettings(_settings);
             if (keysChanged || elKeyChanged) SecureConfig.SaveKeys(_keys);
@@ -6202,6 +6512,16 @@ namespace FreefallWindows
                 ActionKey = "tool:macros",
                 Keywords = "voice macro edit add settings",
                 Priority = 28
+            });
+            list.Add(new PaletteCommandItem
+            {
+                Id = "tool.updates",
+                Title = "Check for Updraft Updates",
+                Subtitle = "Check GitHub Releases for a newer version of Updraft",
+                Category = "App",
+                ActionKey = "tool:updates",
+                Keywords = "update upgrade version github release check new",
+                Priority = 27
             });
 
             return list;

@@ -25,6 +25,7 @@ $sources = @(
     'SafetyHooks.cs',
     'InputExecutor.cs',
     'BrainHost.cs',
+    'AppUpdater.cs',
     'ProtocolClient.cs',
     'FreefallControls.cs',
     'Dialogs.cs',

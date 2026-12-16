@@ -69,6 +69,7 @@ namespace FreefallWindows
         public string WakeWord = "updraft";
         public bool ShowMiniHud = false;
         public int FollowUpListenSec = 0; // 0 = off, 4 = stay listening 4s after Freefall answers
+        public bool AutoCheckUpdates = true;
     }
 
     public static class SecureConfig
@@ -191,6 +192,7 @@ namespace FreefallWindows
                         s.WakeWord = NormalizeWakeWord(ReadString(raw, "WakeWord", s.WakeWord));
                         s.ShowMiniHud = ReadBool(raw, "ShowMiniHud", s.ShowMiniHud);
                         s.FollowUpListenSec = Math.Max(0, Math.Min(30, ReadInt(raw, "FollowUpListenSec", s.FollowUpListenSec)));
+                        s.AutoCheckUpdates = ReadBool(raw, "AutoCheckUpdates", s.AutoCheckUpdates);
 
                         if (upgraded)
                         {
@@ -258,7 +260,8 @@ namespace FreefallWindows
                 { "WakeWordOnly", s.WakeWordOnly },
                 { "WakeWord", NormalizeWakeWord(s.WakeWord) },
                 { "ShowMiniHud", s.ShowMiniHud },
-                { "FollowUpListenSec", Math.Max(0, Math.Min(30, s.FollowUpListenSec)) }
+                { "FollowUpListenSec", Math.Max(0, Math.Min(30, s.FollowUpListenSec)) },
+                { "AutoCheckUpdates", s.AutoCheckUpdates }
             };
             File.WriteAllText(SettingsPath, Json.Serialize(dict), Encoding.UTF8);
         }

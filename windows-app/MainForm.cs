@@ -108,6 +108,11 @@ namespace FreefallWindows
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
 
         // Ask field + mic + talk hint (PopoverView.swift:93-134)
+        private readonly RoundedPanel _updateBanner;
+        private readonly Panel _updateBannerDot;
+        private readonly Label _updateBannerLabel;
+        private readonly FreefallButton _updateNowBtn;
+        private readonly FreefallButton _updateDismissBtn;
         private readonly RoundedPanel _askWrap;
         private readonly FreefallButton _micBtn;
         private readonly TextBox _promptBox;
@@ -183,6 +188,11 @@ namespace FreefallWindows
         private readonly ToolStripMenuItem _trayModeMenuItem;
         private readonly ToolStripMenuItem _trayHandsFreeItem;
         private readonly ToolStripMenuItem _trayMiniHudItem;
+        private readonly ToolStripMenuItem _trayCheckUpdatesItem;
+        private UpdateCheckResult _availableUpdate;
+        private bool _updateBannerShown;
+        private bool _updateBannerDismissed;
+        private bool _updateCheckInFlight;
 
         // Timers & state
         private MicRecorder _activeMic;
@@ -452,6 +462,86 @@ namespace FreefallWindows
             _modelStrip.Controls.Add(_modelPillBtn);
             _modelStrip.Controls.Add(_monitorPillBtn);
             _modelStrip.Controls.Add(_clearInkBtn);
+
+            // =================================================================
+            // 2b. Compact GitHub Update Banner (shown only when an update is available)
+            // =================================================================
+            _updateBanner = new RoundedPanel
+            {
+                Location = new Point(Pad, 90),
+                Size = new Size(InnerWidth, 32),
+                CornerRadius = 8,
+                FillColor = FreefallTheme.CanopySoft,
+                BorderColor = Color.FromArgb(FreefallTheme.IsLight ? 140 : 120, FreefallTheme.Canopy),
+                BorderWidth = 1f,
+                Visible = false
+            };
+            _updateBannerDot = new Panel
+            {
+                Location = new Point(10, 12),
+                Size = new Size(8, 8),
+                BackColor = FreefallTheme.CanopySoft
+            };
+            _updateBannerDot.Paint += (s, e) =>
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var br = new SolidBrush(FreefallTheme.Canopy))
+                    e.Graphics.FillEllipse(br, 1f, 1f, 6f, 6f);
+            };
+            _updateBannerLabel = new Label
+            {
+                Text = "Update available",
+                ForeColor = FreefallTheme.IsLight ? FreefallTheme.CanopyDeep : FreefallTheme.CanopyHi,
+                BackColor = FreefallTheme.CanopySoft,
+                Font = new Font("Segoe UI Semibold", 8.1f),
+                AutoSize = false,
+                AutoEllipsis = true,
+                UseMnemonic = false,
+                Location = new Point(22, 8),
+                Size = new Size(InnerWidth - 140, 17)
+            };
+            _updateNowBtn = new FreefallButton
+            {
+                Text = "Update Now",
+                Location = new Point(InnerWidth - 114, 4),
+                Size = new Size(86, 24),
+                CornerRadius = 6,
+                FillColor = FreefallTheme.Canopy,
+                TextColor = Color.White,
+                Font = new Font("Segoe UI Semibold", 7.8f)
+            };
+            _updateNowBtn.Click += delegate
+            {
+                if (_availableUpdate != null && _availableUpdate.UpdateAvailable)
+                {
+                    PromptAndInstallUpdate(_availableUpdate);
+                }
+            };
+            _toolTip.SetToolTip(_updateNowBtn, "Download update from GitHub and relaunch Updraft");
+
+            _updateDismissBtn = new FreefallButton
+            {
+                Icon = FreefallIconGlyph.Close,
+                IconSize = 9,
+                Location = new Point(InnerWidth - 25, 5),
+                Size = new Size(21, 22),
+                CornerRadius = 5,
+                FillColor = Color.Transparent,
+                TextColor = FreefallTheme.IsLight ? FreefallTheme.CanopyDeep : FreefallTheme.CanopyHi
+            };
+            _updateDismissBtn.Click += delegate
+            {
+                _updateBannerDismissed = true;
+                _updateBannerShown = false;
+                _updateBanner.Visible = false;
+                Relayout(positionOnScreen: false);
+            };
+            _toolTip.SetToolTip(_updateDismissBtn, "Dismiss update banner");
+
+            _updateBanner.Controls.Add(_updateBannerDot);
+            _updateBanner.Controls.Add(_updateBannerLabel);
+            _updateBanner.Controls.Add(_updateNowBtn);
+            _updateBanner.Controls.Add(_updateDismissBtn);
 
             // =================================================================
             // 3. Ask Field (40px tall) + Talk Hint (PopoverView.swift:93-134)
@@ -1039,6 +1129,7 @@ namespace FreefallWindows
             Controls.Add(_sendingDotPanel);
             Controls.Add(_sendingLabel);
             Controls.Add(_modelStrip);
+            Controls.Add(_updateBanner);
             Controls.Add(_askWrap);
             Controls.Add(_waveformMeter);
             Controls.Add(_talkHintRow);
@@ -1123,6 +1214,13 @@ namespace FreefallWindows
             _trayMenu.Items.Add("-");
             _trayMenu.Items.Add("History...", null, delegate { OpenHistory(null); });
             _trayMenu.Items.Add("Settings...", null, delegate { OpenSettings(0); });
+            _trayCheckUpdatesItem = new ToolStripMenuItem("Check for Updates...")
+            {
+                BackColor = FreefallTheme.SurfaceElevated,
+                ForeColor = FreefallTheme.Ink
+            };
+            _trayCheckUpdatesItem.Click += delegate { OnTrayCheckUpdatesClicked(); };
+            _trayMenu.Items.Add(_trayCheckUpdatesItem);
             _trayMenu.Items.Add("-");
             _trayMenu.Items.Add("Quit Updraft", null, delegate { QuitApp(); });
 
@@ -1290,6 +1388,10 @@ namespace FreefallWindows
                 _hooks.Start();
                 SyncHandsFreeRuntime();
                 RefreshLinkStatusAsync();
+                if (_settings.AutoCheckUpdates)
+                {
+                    ScheduleStartupUpdateCheck();
+                }
 
                 if (_wasFreshInstall && !_settings.Onboarded)
                 {
@@ -1471,6 +1573,16 @@ namespace FreefallWindows
             _clearInkBtn.TextColor = FreefallTheme.IsLight ? FreefallTheme.CanopyDeep : FreefallTheme.CanopyHi;
             _clearInkBtn.BorderColor = Color.FromArgb(110, FreefallTheme.Canopy);
 
+            _updateBanner.FillColor = FreefallTheme.CanopySoft;
+            _updateBanner.BorderColor = Color.FromArgb(FreefallTheme.IsLight ? 140 : 120, FreefallTheme.Canopy);
+            _updateBannerDot.BackColor = FreefallTheme.CanopySoft;
+            _updateBannerDot.Invalidate();
+            _updateBannerLabel.BackColor = FreefallTheme.CanopySoft;
+            _updateBannerLabel.ForeColor = FreefallTheme.IsLight ? FreefallTheme.CanopyDeep : FreefallTheme.CanopyHi;
+            _updateNowBtn.FillColor = FreefallTheme.Canopy;
+            _updateNowBtn.TextColor = Color.White;
+            _updateDismissBtn.TextColor = FreefallTheme.IsLight ? FreefallTheme.CanopyDeep : FreefallTheme.CanopyHi;
+
             _askWrap.FillColor = FreefallTheme.SurfaceSunken;
             _askWrap.BorderColor = _promptBox.Focused ? Color.FromArgb(165, FreefallTheme.Canopy) : FreefallTheme.Hairline;
             _promptBox.BackColor = FreefallTheme.SurfaceSunken;
@@ -1651,6 +1763,13 @@ namespace FreefallWindows
             LayoutModelStrip();
             _modelStrip.Location = new Point(Pad, y);
             y += _modelStrip.Height + 8;
+
+            // Optional sleek GitHub Update Banner (zero overlap with Ask box or Mode bar)
+            if (_updateBannerShown)
+            {
+                _updateBanner.Location = new Point(Pad, y);
+                y += _updateBanner.Height + 8;
+            }
 
             // 3. Ask field + optional waveform meter + talk hint
             _askWrap.Location = new Point(Pad, y);
@@ -3361,6 +3480,11 @@ namespace FreefallWindows
                 if (actionKey == "tool:undo")
                 {
                     TriggerOneClickUndoAsync();
+                    return;
+                }
+                if (actionKey == "tool:updates")
+                {
+                    CheckForUpdatesInteractiveAsync();
                     return;
                 }
             }
@@ -5144,11 +5268,18 @@ namespace FreefallWindows
         {
             bool runOnboarding = false;
             bool retryBrain = false;
+            UpdateCheckResult pendingUpdate = null;
             int prevDisplayId = _settings.CaptureDisplayId;
             using (var dlg = new SettingsDialog(_settings, _keys, _brain, initialTab, _currentBrainLabel))
             {
+                if (_availableUpdate != null)
+                {
+                    dlg.SetKnownUpdate(_availableUpdate);
+                }
                 dlg.RunOnboardingRequested += delegate { runOnboarding = true; dlg.Close(); };
                 dlg.RetryConnectionRequested += delegate { retryBrain = true; };
+                dlg.UpdateChecked += upd => { SafeUi(() => ApplyUpdateCheckResult(upd, forceShowBanner: false)); };
+                dlg.InstallUpdateRequested += upd => { pendingUpdate = upd; dlg.Close(); };
                 if (dlg.ShowDialog(this) == DialogResult.OK)
                 {
                     _keys = SecureConfig.LoadKeys();
@@ -5181,6 +5312,11 @@ namespace FreefallWindows
                     }
                 }
             }
+            if (pendingUpdate != null)
+            {
+                PromptAndInstallUpdate(pendingUpdate);
+                return;
+            }
             if (retryBrain)
             {
                 await StartBrainAndConnectAsync();
@@ -5189,6 +5325,213 @@ namespace FreefallWindows
             {
                 ShowOnboardingModal();
             }
+        }
+
+        // --- GitHub Auto-Updater ---
+        private void ScheduleStartupUpdateCheck()
+        {
+            Task.Run(async delegate
+            {
+                try
+                {
+                    await Task.Delay(4000);
+                    if (IsDisposed || _cleanedUp) return;
+                    UpdateCheckResult res = await AppUpdater.CheckForUpdatesAsync();
+                    if (IsDisposed || _cleanedUp || res == null || !res.Ok) return;
+                    SafeUi(() => ApplyUpdateCheckResult(res, forceShowBanner: false));
+                }
+                catch { }
+            });
+        }
+
+        public void ApplyUpdateCheckResult(UpdateCheckResult result, bool forceShowBanner = false)
+        {
+            if (IsDisposed || _cleanedUp || result == null || !result.Ok) return;
+            _availableUpdate = result;
+
+            if (result.UpdateAvailable)
+            {
+                string ver = string.IsNullOrWhiteSpace(result.LatestVersion) ? "new" : result.LatestVersion;
+                if (_trayCheckUpdatesItem != null)
+                {
+                    _trayCheckUpdatesItem.Text = "Update Available (v" + ver + ")...";
+                }
+                if (forceShowBanner)
+                {
+                    _updateBannerDismissed = false;
+                }
+                if (!_updateBannerDismissed)
+                {
+                    _updateBannerLabel.Text = "Update available: v" + ver;
+                    _updateBannerShown = true;
+                    _updateBanner.Visible = true;
+                    Relayout(positionOnScreen: false);
+                }
+            }
+            else
+            {
+                if (_trayCheckUpdatesItem != null)
+                {
+                    _trayCheckUpdatesItem.Text = "Check for Updates...";
+                }
+                if (_updateBannerShown)
+                {
+                    _updateBannerShown = false;
+                    _updateBanner.Visible = false;
+                    Relayout(positionOnScreen: false);
+                }
+            }
+        }
+
+        internal bool VerifyUpdateBannerLayout(out string detail)
+        {
+            if (_updateBanner == null || _updateBannerLabel == null || _updateNowBtn == null || _updateDismissBtn == null)
+            {
+                detail = "Update banner controls missing";
+                return false;
+            }
+            var sample = new UpdateCheckResult
+            {
+                Ok = true,
+                UpdateAvailable = true,
+                CurrentVersion = AppUpdater.CurrentVersion,
+                LatestVersion = "0.3.0",
+                ReleaseTitle = "Updraft v0.3.0",
+                ReleaseNotes = "1-click GitHub auto-updater",
+                DownloadUrl = "https://github.com/JSamia36/Updraft/releases/download/v0.3.0/Updraft-Windows-Setup.zip",
+                AssetName = "Updraft-Windows-Setup.zip",
+                AssetSizeBytes = 1500000
+            };
+            ApplyUpdateCheckResult(sample, forceShowBanner: true);
+            if (!_updateBannerShown ||
+                _updateBanner.Top < _modelStrip.Bottom ||
+                _updateBanner.Bottom >= _askWrap.Top ||
+                _updateBannerLabel.Right > _updateNowBtn.Left ||
+                _updateNowBtn.Right > _updateDismissBtn.Left ||
+                _updateDismissBtn.Right > _updateBanner.Width)
+            {
+                detail = string.Format(
+                    CultureInfo.InvariantCulture,
+                    "Update banner overlap or clipping (banner={0}, modelStrip={1}, askWrap={2})",
+                    _updateBanner.Bounds,
+                    _modelStrip.Bounds,
+                    _askWrap.Bounds
+                );
+                return false;
+            }
+            detail = "Update banner OK (" + _updateBanner.Bounds + ", zero overlap)";
+            return true;
+        }
+
+        private void OnTrayCheckUpdatesClicked()
+        {
+            if (_availableUpdate != null && _availableUpdate.UpdateAvailable)
+            {
+                PromptAndInstallUpdate(_availableUpdate);
+                return;
+            }
+            CheckForUpdatesInteractiveAsync();
+        }
+
+        private async void CheckForUpdatesInteractiveAsync()
+        {
+            if (_updateCheckInFlight || IsDisposed || _cleanedUp) return;
+            _updateCheckInFlight = true;
+            AddStatusNote("Checking GitHub for updates...");
+            try
+            {
+                UpdateCheckResult res = await AppUpdater.CheckForUpdatesAsync();
+                if (IsDisposed || _cleanedUp) return;
+
+                if (res == null || !res.Ok)
+                {
+                    string err = (res != null && !string.IsNullOrWhiteSpace(res.Error))
+                        ? res.Error
+                        : "Could not check GitHub for updates right now.";
+                    AddStatusNote("Update check failed.");
+                    MessageBox.Show(
+                        this,
+                        err + "\n\nYou can also check manually at:\n" + AppUpdater.ReleasesPageUrl,
+                        "Updraft Updates",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information
+                    );
+                    return;
+                }
+
+                ApplyUpdateCheckResult(res, forceShowBanner: true);
+                if (res.UpdateAvailable)
+                {
+                    AddStatusNote("Update available: v" + res.LatestVersion);
+                    PromptAndInstallUpdate(res);
+                }
+                else
+                {
+                    AddStatusNote("Updraft v" + AppUpdater.CurrentVersion + " is up to date.");
+                    MessageBox.Show(
+                        this,
+                        "You're up to date!\n\nInstalled: v" + AppUpdater.CurrentVersion +
+                        (!string.IsNullOrWhiteSpace(res.LatestVersion) ? ("\nLatest on GitHub: v" + res.LatestVersion) : ""),
+                        "Updraft Updates",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information
+                    );
+                }
+            }
+            finally
+            {
+                _updateCheckInFlight = false;
+            }
+        }
+
+        private void PromptAndInstallUpdate(UpdateCheckResult update)
+        {
+            if (update == null || !update.UpdateAvailable || IsDisposed || _cleanedUp) return;
+
+            string summary = AppUpdater.SummarizeReleaseNotes(update.ReleaseNotes, 140);
+            if (string.IsNullOrWhiteSpace(summary))
+            {
+                summary = !string.IsNullOrWhiteSpace(update.ReleaseTitle)
+                    ? update.ReleaseTitle
+                    : ("Updraft for Windows v" + update.LatestVersion);
+            }
+            string sizeNote = AppUpdater.FormatSizeMb(update.AssetSizeBytes);
+            string versionLine = "Current: v" + AppUpdater.CurrentVersion + "  \u2192  New: v" + update.LatestVersion +
+                (!string.IsNullOrEmpty(sizeNote) ? (" (" + sizeNote + ")") : "");
+
+            string msg =
+                versionLine + "\n\n" +
+                summary + "\n\n" +
+                "Your settings and API keys stay untouched.\n" +
+                "Updraft will close briefly, download the update from GitHub, and relaunch automatically.\n\n" +
+                "Update now?";
+
+            DialogResult choice = MessageBox.Show(
+                this,
+                msg,
+                "Update Updraft to v" + update.LatestVersion,
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question
+            );
+            if (choice != DialogResult.Yes) return;
+
+            string repoRoot = BrainHost.FindRepoRoot();
+            string launchErr;
+            bool started = AppUpdater.LaunchUpdateInstaller(update, repoRoot, Process.GetCurrentProcess().Id, out launchErr);
+            if (!started)
+            {
+                MessageBox.Show(
+                    this,
+                    "Could not launch the auto-updater:\n\n" + launchErr +
+                    "\n\nYou can download the latest release manually from:\n" + AppUpdater.ReleasesPageUrl,
+                    "Updraft Updates",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning
+                );
+                return;
+            }
+
+            QuitApp();
         }
 
         private void OpenHistory(string selectEntryId)

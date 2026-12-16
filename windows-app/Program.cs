@@ -1096,11 +1096,53 @@ namespace FreefallWindows
                             safeVoice.StopSpeaking();
                         }
 
+                        // Verify GitHub Auto-Updater (SemVer, trusted URL allowlist, release JSON parsing, defaults, and Dark/Light UI)
+                        string updaterErr;
+                        if (!AppUpdater.SelfTest(out updaterErr))
+                        {
+                            Console.Error.WriteLine("FAIL: AppUpdater.SelfTest failed: " + updaterErr);
+                            return 91;
+                        }
+                        var updDefaults = new AppSettings();
+                        if (!updDefaults.AutoCheckUpdates)
+                        {
+                            Console.Error.WriteLine("FAIL: AppSettings default AutoCheckUpdates should be true");
+                            return 92;
+                        }
+                        for (int uti = 0; uti < checkThemes.Length; uti++)
+                        {
+                            FreefallTheme.ApplyTheme(checkThemes[uti]);
+                            var aboutSettings = new AppSettings { Provider = "chatgpt:", Mode = "auto", ThemeMode = checkThemes[uti] };
+                            using (var aboutDlg = new SettingsDialog(aboutSettings, new Dictionary<string, string>(), null, 6, "Ready"))
+                            using (var aboutBmp = new Bitmap(aboutDlg.Width, aboutDlg.Height))
+                            {
+                                string aboutDetail;
+                                if (!aboutDlg.VerifyAboutTab(out aboutDetail))
+                                {
+                                    Console.Error.WriteLine("FAIL: Settings About tab check failed (" + checkThemes[uti] + "): " + aboutDetail);
+                                    return 93;
+                                }
+                                aboutDlg.DrawToBitmap(aboutBmp, new Rectangle(0, 0, aboutDlg.Width, aboutDlg.Height));
+                            }
+                            using (var bannerMain = new MainForm(aboutSettings))
+                            using (var bannerBmp = new Bitmap(bannerMain.Width, bannerMain.Height))
+                            {
+                                string bannerDetail;
+                                if (!bannerMain.VerifyUpdateBannerLayout(out bannerDetail))
+                                {
+                                    Console.Error.WriteLine("FAIL: MainForm update banner check failed (" + checkThemes[uti] + "): " + bannerDetail);
+                                    return 94;
+                                }
+                                bannerMain.DrawToBitmap(bannerBmp, new Rectangle(0, 0, bannerMain.Width, bannerMain.Height));
+                            }
+                        }
+                        FreefallTheme.ApplyTheme("dark");
+
                         Console.WriteLine(
                             "SELF-TEST OK: displays=" + displays.Count +
                             ", frame=" + frame.Width + "x" + frame.Height + " (" + frame.JpegBytes.Length + " B)" +
                             ", target=" + autoTarget +
-                            ", multimon-ui=ok, dpapi=ok, layered-alpha=ok, drop-flight=ok, epic-pen=ok, bubble-dismiss=ok, target-preview=ok, pause-resume=ok, follow-up=ok, voice-tab-dark-light=ok, action-effects=ok, handsfree-vad=ok, macros=ok, vk-pro=ok, typing-plan=ok, virt-coords=ok, auto-mode=ok, guide-steps=ok, icons=ok, ico=ok, sound-cues=ok, disclosure=ok, history=ok, slider=ok, darkfield=ok, waveform=ok, command-palette=ok, mini-hud=ok, wake-word=ok, cli-status=ok, single-instance=ok, dialogs=ok, mainform=380px, theme-light-dark=ok, acrylic=ok, app-launcher=ok, elevenlabs-tts=ok, taskbar-clearance=ok, overlay-nonfullscreen=ok, whiteboard=ok, done-answer=ok, remote-visibility=ok, guide-gate=enforced"
+                            ", multimon-ui=ok, dpapi=ok, layered-alpha=ok, drop-flight=ok, epic-pen=ok, bubble-dismiss=ok, target-preview=ok, pause-resume=ok, follow-up=ok, voice-tab-dark-light=ok, action-effects=ok, handsfree-vad=ok, macros=ok, vk-pro=ok, typing-plan=ok, virt-coords=ok, auto-mode=ok, guide-steps=ok, icons=ok, ico=ok, sound-cues=ok, disclosure=ok, history=ok, slider=ok, darkfield=ok, waveform=ok, command-palette=ok, mini-hud=ok, wake-word=ok, cli-status=ok, single-instance=ok, dialogs=ok, mainform=380px, theme-light-dark=ok, acrylic=ok, app-launcher=ok, elevenlabs-tts=ok, taskbar-clearance=ok, overlay-nonfullscreen=ok, whiteboard=ok, done-answer=ok, remote-visibility=ok, updater=ok, guide-gate=enforced"
                         );
                     }
                 }
