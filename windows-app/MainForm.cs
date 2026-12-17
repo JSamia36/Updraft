@@ -1527,12 +1527,12 @@ namespace FreefallWindows
                 if (eff != "drive" && eff != "dry-run") return;
                 bool isMouseMove = string.Equals(kind, "mouse_move", StringComparison.OrdinalIgnoreCase);
                 bool activeDriveInput = _client.IsExecutingDriveInput;
-                // Mouse movement only pauses while Updraft is actively executing Drive input (or within 1.2s grace);
-                // deliberate clicks/scrolls/keys pause whenever Updraft is Working or executing Drive input.
-                // Never pause during "Thinking" between turns (double-Esc remains an instant kill-switch anytime).
+                // Passive mouse movement never aborts read-only escalated Guide code investigations;
+                // in full Drive mode it requires a deliberate sweep while actively executing Drive input.
+                // Deliberate clicks/scrolls/keys and double-Esc always pause/stop immediately.
                 if (isMouseMove)
                 {
-                    if (activeDriveInput)
+                    if (activeDriveInput && !_taskWasEscalated)
                     {
                         SafeUi(() => TriggerUserTakeover(kind));
                     }

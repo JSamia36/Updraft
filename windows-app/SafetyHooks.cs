@@ -64,21 +64,26 @@ namespace FreefallWindows
 
         public int MoveThreshold
         {
-            get { return _tolerance == PointerTolerance.Sensitive ? 2 : 3; }
+            get
+            {
+                if (_tolerance == PointerTolerance.Assistive) return 12;
+                if (_tolerance == PointerTolerance.Standard) return 8;
+                return 5;
+            }
         }
 
         public double MoveWindowSec
         {
-            get { return _tolerance == PointerTolerance.Assistive ? 0.5 : 0.25; }
+            get { return _tolerance == PointerTolerance.Assistive ? 0.5 : 0.35; }
         }
 
         public double MinTravelPx
         {
             get
             {
-                if (_tolerance == PointerTolerance.Assistive) return 48.0;
-                if (_tolerance == PointerTolerance.Standard) return 24.0;
-                return 6.0;
+                if (_tolerance == PointerTolerance.Assistive) return 220.0;
+                if (_tolerance == PointerTolerance.Standard) return 140.0;
+                return 60.0;
             }
         }
 
@@ -651,7 +656,7 @@ namespace FreefallWindows
             if (SuppressTakeover) return true;
             var check = MouseInjectionCheck;
             if (check != null) return check();
-            return InputExecutor.IsMouseInjectingOrGrace(80);
+            return InputExecutor.IsMouseInjectingOrGrace(350);
         }
 
         private IntPtr KeyboardCallback(int nCode, IntPtr wParam, IntPtr lParam)
