@@ -5249,6 +5249,35 @@ namespace FreefallWindows
             });
         }
 
+        private Point? GetExplainCardAnchor()
+        {
+            if (_capturer != null && _capturer.LastCapturedDisplayId > 0)
+            {
+                try
+                {
+                    var displays = Win32.ListDisplaysWithApps();
+                    for (int i = 0; i < displays.Count; i++)
+                    {
+                        var d = displays[i];
+                        if (d != null && d.Id == _capturer.LastCapturedDisplayId && d.Width > 0 && d.Height > 0)
+                        {
+                            Screen capturedScr = Screen.FromPoint(new Point(d.X + d.Width / 2, d.Y + d.Height / 2));
+                            Screen formScr = Visible ? Screen.FromPoint(Location) : null;
+                            if (capturedScr != null &&
+                                (formScr == null || !string.Equals(capturedScr.DeviceName, formScr.DeviceName, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                Rectangle work = capturedScr.WorkingArea;
+                                return new Point(work.Right - 460, work.Bottom - 20);
+                            }
+                            break;
+                        }
+                    }
+                }
+                catch { }
+            }
+            return Visible ? (Point?)Location : null;
+        }
+
         private void OnGuideMarkReceived(ScreenMark mark, Point? focusPoint)
         {
             bool paintLiveNow;
@@ -5272,7 +5301,7 @@ namespace FreefallWindows
                     _overlay.Buddy.ClearBubble();
                     if (!_whiteboardSessionActive && cur != null && cur.Step != null && !string.IsNullOrWhiteSpace(cur.Step.SayText))
                     {
-                        _explainCard.ShowStep(cur, Location);
+                        _explainCard.ShowStep(cur, GetExplainCardAnchor());
                     }
                     RefreshClearInkVisibility();
                 });
@@ -5325,7 +5354,7 @@ namespace FreefallWindows
             }
             if (!string.IsNullOrWhiteSpace(snap.Step.SayText))
             {
-                _explainCard.ShowStep(snap, Location);
+                _explainCard.ShowStep(snap, GetExplainCardAnchor());
                 _sounds.PlayStep();
                 if (speak) _voice.Speak(snap.Step.SayText, interrupt: true);
             }
@@ -5491,7 +5520,7 @@ namespace FreefallWindows
                             // Clear old step's highlights cleanly and display only the new clarification step's marks
                             _overlay.ReplaceAiMarks(snap.Step.Marks, snap.StepBadgeText);
                             if (snap.Step.FocusPoint.HasValue) _overlay.Buddy.FlyTo(snap.Step.FocusPoint.Value, true);
-                            _explainCard.ShowStep(snap, Location);
+                            _explainCard.ShowStep(snap, GetExplainCardAnchor());
                             _sounds.PlayStep();
                             _voice.Speak(snap.Step.SayText, interrupt: true);
                             AddStatusNote("Clarify: " + (trimmedSay.Length > 64 ? trimmedSay.Substring(0, 64) + "..." : trimmedSay));
@@ -5499,7 +5528,7 @@ namespace FreefallWindows
                         else
                         {
                             // Queued clarification step 2..N: keep current step visible/speaking and only update step count
-                            _explainCard.ShowStep(snap, Location);
+                            _explainCard.ShowStep(snap, GetExplainCardAnchor());
                         }
                         RefreshClearInkVisibility();
                     });
@@ -5512,7 +5541,7 @@ namespace FreefallWindows
                     _overlay.Buddy.ClearBubble();
                     _explainCard.SetClarifyBusy(false);
                     _explainCard.SetClarifyExpanded(false);
-                    _explainCard.ShowAnswer(trimmedSay, Location, ShouldOfferFixAction(trimmedSay));
+                    _explainCard.ShowAnswer(trimmedSay, GetExplainCardAnchor(), ShouldOfferFixAction(trimmedSay));
                     _sounds.PlayStep();
                     _voice.Speak(trimmedSay, interrupt: true);
                     AddStatusNote("Clarify: " + (trimmedSay.Length > 64 ? trimmedSay.Substring(0, 64) + "..." : trimmedSay));
@@ -5520,7 +5549,7 @@ namespace FreefallWindows
                 return;
             }
 
-            if (EffectiveTurnMode == "guide")
+            if (EffectiveTurnMode == "guide" || _taskWasEscalated || _walkthrough.IsActive)
             {
                 bool speakNow;
                 var snap = _walkthrough.AddSay(text, out speakNow);
@@ -5530,6 +5559,7 @@ namespace FreefallWindows
                 {
                     _overlay.Buddy.DismissTranscriptBubble();
                     _overlay.Buddy.ClearBubble();
+                    Point? anchor = GetExplainCardAnchor();
                     if (speakNow)
                     {
                         if (snap.Step.Marks.Count > 0 && !string.IsNullOrEmpty(snap.StepBadgeText))
@@ -5537,7 +5567,7 @@ namespace FreefallWindows
                             _overlay.ReplaceAiMarks(snap.Step.Marks, snap.StepBadgeText);
                         }
                         if (snap.Step.FocusPoint.HasValue) _overlay.Buddy.FlyTo(snap.Step.FocusPoint.Value, true);
-                        _explainCard.ShowStep(snap, Location);
+                        _explainCard.ShowStep(snap, anchor);
                         _sounds.PlayStep();
                         _voice.Speak(snap.Step.SayText, interrupt: true);
                         AddStatusNote("Updraft: " + (text.Length > 64 ? text.Substring(0, 64) + "..." : text));
@@ -5548,7 +5578,7 @@ namespace FreefallWindows
                         {
                             _overlay.ReplaceAiMarks(snap.Step.Marks, snap.StepBadgeText);
                         }
-                        _explainCard.ShowStep(snap, Location);
+                        _explainCard.ShowStep(snap, anchor);
                     }
                     RefreshClearInkVisibility();
                 });
@@ -5561,7 +5591,7 @@ namespace FreefallWindows
                 {
                     _overlay.Buddy.DismissTranscriptBubble();
                     _overlay.Buddy.ClearBubble();
-                    _explainCard.ShowMessage(text, Location);
+                    _explainCard.ShowMessage(text, GetExplainCardAnchor());
                 }
                 else
                 {
@@ -5824,6 +5854,14 @@ namespace FreefallWindows
 
             AddStatusNote("Answer: " + (summary.Length > 96 ? summary.Substring(0, 96) + "..." : summary));
 
+            bool boardActive = (_whiteboard != null && !_whiteboard.IsDisposed && (_whiteboardSessionActive || _whiteboard.IsSessionActive));
+            // Never overwrite an active step-by-step walkthrough (including escalated Guide -> inspect -> teach turns)
+            // or speak a 1-line `done` summary over Step 1 of the walkthrough!
+            if (_walkthrough.IsActive || boardActive)
+            {
+                return;
+            }
+
             if (!alreadySpoken)
             {
                 _voice.Speak(summary, interrupt: false);
@@ -5831,22 +5869,22 @@ namespace FreefallWindows
                 _lastSpokenInTask = summary;
             }
 
-            bool boardActive = (_whiteboard != null && !_whiteboard.IsDisposed && (_whiteboardSessionActive || _whiteboard.IsSessionActive));
             bool showAnswerCard = _taskWasEscalated || (wasSilentBefore && summary.Length >= 28);
             bool offerFix = ShouldOfferFixAction(summary);
-            if (showAnswerCard && !boardActive)
+            Point? anchor = GetExplainCardAnchor();
+            if (showAnswerCard)
             {
                 _overlay.Buddy.DismissTranscriptBubble();
                 _overlay.Buddy.ClearBubble();
-                _explainCard.ShowAnswer(summary, Location, offerFix);
+                _explainCard.ShowAnswer(summary, anchor, offerFix);
             }
-            else if (!alreadySpoken && !_walkthrough.IsActive && !boardActive)
+            else if (!alreadySpoken)
             {
                 if (summary.Length > 60)
                 {
                     _overlay.Buddy.DismissTranscriptBubble();
                     _overlay.Buddy.ClearBubble();
-                    _explainCard.ShowAnswer(summary, Location, offerFix);
+                    _explainCard.ShowAnswer(summary, anchor, offerFix);
                 }
                 else
                 {
