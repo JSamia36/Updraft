@@ -114,10 +114,12 @@ Built specifically for Windows 10 and 11 with synchronized **Dark & Light themes
 
 ## Feature Highlights
 
-- **Smart Auto Mode (`Auto | Guide | Dry-run | Bg | Drive`) + Autonomous DevTools & 1-Click `Fix it`**
-  Ask a question and Updraft automatically answers, points, highlights, and walks you through step by step in **Guide** mode. Ask it to diagnose a layout or code bug and it opens DevTools, finds the exact CSS/code cause, speaks and displays a copyable **UPDRAFT ANSWER** card with a 1-click **`⚡ Fix it`** button, and remembers findings across turns.
+- **Smart Auto Mode (`Auto | Guide | Dry-run | Bg | Drive`) + Autonomous Scroll-and-Review & DevTools**
+  Ask a question and Updraft automatically answers, points, highlights, and walks you through step by step in **Guide** mode. Need to check off-screen code (e.g. a full-file security audit of `app.py`) or diagnose a CSS/layout bug? Auto mode automatically scrolls through the file or opens DevTools (`Ctrl+Shift+C`/`F12`), records findings per section without modifying your code, and displays a copyable **UPDRAFT ANSWER** card with a 1-click **`⚡ Fix it`** button.
+- **Native Windows Office Executive Redesign (Excel & Word in `< 1 s`)**
+  Reads your open Excel sheet (via read-only COM) and Word document (via fast time-bounded UIA `TextPattern`) on Turn 1, then applies non-destructive executive styling (`excel_redesign` / `word_polish`, also in **`Ctrl+K`** and MCP `freefall_office`) — deep-navy headers, zebra row banding, borders, smart AutoFit + Wrap Text, AutoFilter, Freeze Panes, Segoe UI typography, Title/Heading hierarchy, and styled Word tables with single-step `Ctrl+Z` undo.
 - **Interactive Chalkboard & Visual Tutor (`Ctrl+Shift+B`) + Saved Lessons**
-  Speech-paced animated chalk lessons on **Updraft Board** with step-by-step narration, auto-saved **Saved** board lesson history (reopenable from the Board header or **History → Saved Boards**), non-destructive **Clarify** sub-steps (`/`), real math **Function Graphing**, interactive **Quiz Mode**, multi-page history, adjustable speed (`Slow / 1× / Fast`), Chalk + Eraser co-drawing, **Copy Notes** (Markdown), and **Copy PNG**.
+  Speech-paced animated chalk lessons on **Updraft Board** with automatic Unicode math typography (`x²`, `√`, `≤`, `π`, `→`, `∞`), step-by-step narration, auto-saved **Saved** board lesson history, chained non-destructive **Clarify** sub-steps (`/`), exact AST math **Function Graphing**, interactive **Quiz Mode**, multi-page history, adjustable speed (`Slow / 1× / Fast`), Chalk + Eraser co-drawing, **Copy Notes** (Markdown), and **Copy PNG**.
 - **Snip-to-Ask (`Ctrl+Shift+S`), Watch & Notify, and Teach-a-Routine Macros**
   - **Snip-to-Ask (`Ctrl+Shift+S`):** Drag any screen area for lossless 1:1 native-resolution vision capture (ideal for tiny error logs, formulas, and spreadsheets).
   - **Watch & Notify:** Drag over a DaVinci render bar, build output, or download (*"watch this render"*) — monitors locally at 0 LLM calls and speaks + alerts you the moment it finishes.

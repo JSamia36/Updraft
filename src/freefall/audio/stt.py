@@ -140,9 +140,10 @@ SUPPORTED_WHISPER_MODELS = (
 )
 
 DEFAULT_INITIAL_PROMPT = (
-    "Freefall, DaVinci Resolve, timeline, playhead, blade, razor, ripple delete, trim, split clip, "
+    "Updraft, Freefall, DaVinci Resolve, timeline, playhead, blade, razor, ripple delete, trim, split clip, "
     "cross dissolve, keyframe, color wheels, serial node, Fairlight, Deliver, LUT, export, "
-    "VS Code, Antigravity, Codex, Claude, Python, TypeScript, scroll down, zoom in, next step, got it, "
+    "VS Code, Antigravity, Codex, Claude, Python, TypeScript, C#, DevTools, flexbox, subnetting, CIDR, "
+    "whiteboard, chalkboard, clarify, scroll down, zoom in, next step, got it, "
     "Excel, workbook, spreadsheet, formula, SUM, pivot table, Word, PowerPoint, Outlook, paste, new tab."
 )
 _WHISPER_PROMPT = DEFAULT_INITIAL_PROMPT
@@ -207,6 +208,13 @@ _TRANSCRIPT_FIXUPS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\btime[\s-]+line\b", re.IGNORECASE), "timeline"),
     (re.compile(r"\bvs[\s-]+code\b", re.IGNORECASE), "VS Code"),
     (re.compile(r"\btype[\s-]+script\b", re.IGNORECASE), "TypeScript"),
+    (re.compile(r"\bup[\s-]+draft\b", re.IGNORECASE), "Updraft"),
+    (re.compile(r"\bdev[\s-]+tools\b", re.IGNORECASE), "DevTools"),
+    (re.compile(r"\bflex[\s-]+box\b", re.IGNORECASE), "flexbox"),
+    (re.compile(r"\bsub[\s-]+netting\b", re.IGNORECASE), "subnetting"),
+    (re.compile(r"\bwhite[\s-]+board\b", re.IGNORECASE), "whiteboard"),
+    (re.compile(r"\bchalk[\s-]+board\b", re.IGNORECASE), "chalkboard"),
+    (re.compile(r"\b(?:c|sea)\s+sharp\b", re.IGNORECASE), "C#"),
     (re.compile(r"\bfree[\s-]+fall\b", re.IGNORECASE), "Freefall"),
     (re.compile(r"\bexcell\b", re.IGNORECASE), "Excel"),
     (re.compile(r"\bex[\s-]+cell\b", re.IGNORECASE), "Excel"),
@@ -234,7 +242,7 @@ _WAKE_PREFIX_STRIP_RE = re.compile(
     re.IGNORECASE,
 )
 _DEFAULT_WAKE_RE = re.compile(
-    r"""^[\s,.:;!\-\u2013\u2014"'(\[]*(?:(?:hey|okay|ok|o\.k\.?)[\s,.:;!\-\u2013\u2014]+)?free[\s-]*fall\b[\s,.:;!\-\u2013\u2014]*""",
+    r"""^[\s,.:;!\-\u2013\u2014"'(\[]*(?:(?:hey|okay|ok|o\.k\.?)[\s,.:;!\-\u2013\u2014]+)?(?:free[\s-]*fall|up[\s-]*draft)\b[\s,.:;!\-\u2013\u2014]*""",
     re.IGNORECASE,
 )
 
@@ -245,7 +253,7 @@ def _compile_wake_regex(wake_word: str) -> re.Pattern[str]:
     if not raw:
         return _DEFAULT_WAKE_RE
     compact = re.sub(r"[\s-]+", "", raw).lower()
-    if compact == "freefall":
+    if compact in ("freefall", "updraft"):
         return _DEFAULT_WAKE_RE
     tokens = [tok for tok in re.split(r"[\s-]+", raw) if tok]
     if not tokens:

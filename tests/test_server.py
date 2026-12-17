@@ -339,7 +339,14 @@ def test_sdk_tools():
             create_connected_server_and_client_session(build(s)) as c,
         ):
             tools = (await c.list_tools()).tools
-            assert len(tools) == 9 and all(
+            tool_names = {t.name for t in tools}
+            assert len(tools) >= 13 and {
+                "freefall_observe",
+                "freefall_annotate",
+                "freefall_guide",
+                "freefall_davinci",
+                "freefall_office",
+            } <= tool_names and all(
                 t.description and t.inputSchema for t in tools
             )
             assert (await c.call_tool("freefall_observe", {})).content[

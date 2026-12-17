@@ -46,6 +46,8 @@ WB_VERBS = {
     "wb_open", "wb_clarify", "wb_clear", "wb_text", "wb_ellipse", "wb_box", "wb_arrow", "wb_line", "wb_plot",
     "wb_graph",
 }
+OFFICE_VERBS = {"excel_redesign", "word_polish"}
+OFFICE_THEMES = frozenset({"navy", "slate", "forest"})
 WB_WIDTH = 1000
 WB_HEIGHT = 600
 WB_COLORS = frozenset({"cyan", "green", "yellow", "orange", "pink", "red", "blue", "white"})
@@ -58,7 +60,7 @@ VERBS = {
     "move", "click", "double", "drag", "scroll", "type", "paste", "press", "hold", "release",
     "wait", "inspect", "switch_display", "say", "done", "task", "note", "escalate_drive",
     "point", "focus", "open", "ink",
-} | INK_VERBS | WB_VERBS
+} | INK_VERBS | WB_VERBS | OFFICE_VERBS
 VERB_ALIASES = {
     "doubleclick": "double", "double_click": "double", "dblclick": "double",
     "rightclick": "click", "right_click": "click", "mouse_move": "move", "hover": "move",
@@ -69,7 +71,7 @@ VERB_ALIASES = {
 # Element commands (internal verbs; the wire line is `press #N`, `type #N "..."`,
 # `focus #N`). They act on an accessibility element by its id in the table.
 ELEMENT_VERBS = {"el_press", "el_type", "el_focus"}
-MUTATING = {"click", "double", "drag", "type", "paste", "press", "hold", "scroll", "open"} | ELEMENT_VERBS
+MUTATING = {"click", "double", "drag", "type", "paste", "press", "hold", "scroll", "open"} | ELEMENT_VERBS | OFFICE_VERBS
 POINTER = {"move", "click", "double", "drag", "scroll", "inspect"}
 # Guide mode shows, it never acts: `point X Y` (point_at), `point #N`
 # (el_point), ink and `wb_*` only draw on the client's overlay/blackboard.
@@ -767,6 +769,14 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
     if verb in WB_VERBS:
         return _wb_line(verb, rest, raw, index)
 
+    if verb in OFFICE_VERBS:
+        theme = rest.strip().strip('"').strip("'").lower() if rest else "navy"
+        if not theme:
+            theme = "navy"
+        if theme not in OFFICE_THEMES:
+            return bad(f"{verb} theme must be navy, slate, or forest")
+        return Command(verb, {"theme": theme}, f"{verb} {theme}", index)
+
     if verb in STRING_VERBS:
         quoted = len(rest) >= 2 and rest[0] in "\"'" and rest[-1] == rest[0]
         if not quoted and m.group(1)[0].isupper():
@@ -953,6 +963,8 @@ def format_command(cmd: Command) -> str:
         return f"arrow {a['x1']} {a['y1']} {a['x2']} {a['y2']}"
     if cmd.verb in {"wb_open", "wb_clarify"}:
         return f"{cmd.verb} {quote(a['text'])}"
+    if cmd.verb in OFFICE_VERBS:
+        return f"{cmd.verb} {a.get('theme', 'navy')}"
     if cmd.verb == "wb_clear":
         return "wb_clear"
     if cmd.verb == "wb_text":

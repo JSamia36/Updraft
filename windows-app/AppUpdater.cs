@@ -34,7 +34,7 @@ namespace FreefallWindows
     /// </summary>
     public static class AppUpdater
     {
-        public const string CurrentVersion = "0.5.10";
+        public const string CurrentVersion = "0.6.0";
         public const string GitHubRepo = "JSamia36/Updraft";
         public const string LatestReleaseApiUrl = "https://api.github.com/repos/JSamia36/Updraft/releases/latest";
         public const string ReleasesPageUrl = "https://github.com/JSamia36/Updraft/releases";
@@ -593,25 +593,25 @@ namespace FreefallWindows
 
             // 3. ParseReleaseJson checks (newer + older + malformed)
             const string sampleJson =
-                "{\"tag_name\":\"v0.6.0\",\"name\":\"Updraft v0.6.0\",\"body\":\"## What's New\\n- 1-click auto-updater\\n- Faster voice\",\"html_url\":\"https://github.com/JSamia36/Updraft/releases/tag/v0.6.0\"," +
+                "{\"tag_name\":\"v99.0.0\",\"name\":\"Updraft v99.0.0\",\"body\":\"## What's New\\n- 1-click auto-updater\\n- Faster voice\",\"html_url\":\"https://github.com/JSamia36/Updraft/releases/tag/v99.0.0\"," +
                 "\"assets\":[" +
-                "{\"name\":\"checksums.txt\",\"size\":256,\"browser_download_url\":\"https://github.com/JSamia36/Updraft/releases/download/v0.6.0/checksums.txt\"}," +
-                "{\"name\":\"Updraft-Windows-Setup.zip\",\"size\":1456789,\"browser_download_url\":\"https://github.com/JSamia36/Updraft/releases/download/v0.6.0/Updraft-Windows-Setup.zip\"}" +
+                "{\"name\":\"checksums.txt\",\"size\":256,\"browser_download_url\":\"https://github.com/JSamia36/Updraft/releases/download/v99.0.0/checksums.txt\"}," +
+                "{\"name\":\"Updraft-Windows-Setup.zip\",\"size\":1456789,\"browser_download_url\":\"https://github.com/JSamia36/Updraft/releases/download/v99.0.0/Updraft-Windows-Setup.zip\"}" +
                 "]}";
 
             UpdateCheckResult newer = ParseReleaseJson(sampleJson, CurrentVersion);
             if (!newer.Ok || !newer.UpdateAvailable ||
-                newer.LatestVersion != "0.6.0" ||
+                newer.LatestVersion != "99.0.0" ||
                 newer.CurrentVersion != CurrentVersion ||
                 newer.AssetName != "Updraft-Windows-Setup.zip" ||
                 newer.AssetSizeBytes != 1456789 ||
-                newer.DownloadUrl != "https://github.com/JSamia36/Updraft/releases/download/v0.6.0/Updraft-Windows-Setup.zip")
+                newer.DownloadUrl != "https://github.com/JSamia36/Updraft/releases/download/v99.0.0/Updraft-Windows-Setup.zip")
             {
                 error = "ParseReleaseJson newer-version check failed: " + newer.Error;
                 return false;
             }
 
-            UpdateCheckResult sameOrOlder = ParseReleaseJson(sampleJson, "0.6.0");
+            UpdateCheckResult sameOrOlder = ParseReleaseJson(sampleJson, "99.0.0");
             if (!sameOrOlder.Ok || sameOrOlder.UpdateAvailable)
             {
                 error = "ParseReleaseJson same-version check failed";

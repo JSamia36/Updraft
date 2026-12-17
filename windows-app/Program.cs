@@ -1528,6 +1528,21 @@ namespace FreefallWindows
                             Console.Error.WriteLine("FAIL: AppUpdater.CurrentVersion expected >= 0.5.0, got " + AppUpdater.CurrentVersion);
                             return 122;
                         }
+                        string prettyMath = WhiteboardForm.BeautifyMathTypography("x^2 + 2 * 3 <= sqrt(pi) -> infinity");
+                        if (prettyMath.IndexOf('\u00B2') < 0 || prettyMath.IndexOf('\u00D7') < 0 ||
+                            prettyMath.IndexOf('\u2264') < 0 || prettyMath.IndexOf('\u221A') < 0 ||
+                            prettyMath.IndexOf('\u03C0') < 0 || prettyMath.IndexOf('\u2192') < 0 ||
+                            prettyMath.IndexOf('\u221E') < 0)
+                        {
+                            Console.Error.WriteLine("FAIL: WhiteboardForm.BeautifyMathTypography mismatch: " + prettyMath);
+                            return 126;
+                        }
+                        string keptIp = WhiteboardForm.BeautifyMathTypography("65.109.92.5/21 SELECT *");
+                        if (keptIp != "65.109.92.5/21 SELECT *")
+                        {
+                            Console.Error.WriteLine("FAIL: WhiteboardForm.BeautifyMathTypography altered non-math text: " + keptIp);
+                            return 127;
+                        }
 
                         var sampleRoutines = new List<SavedRoutine>
                         {

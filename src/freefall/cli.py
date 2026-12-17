@@ -633,6 +633,42 @@ def collect_doctor_report(
         }
     )
 
+    mic_count = 0
+    mic_detail = ""
+    try:
+        import sounddevice as sd  # type: ignore
+
+        devs = sd.query_devices()
+        mic_count = sum(1 for d in devs if int(d.get("max_input_channels") or 0) > 0)
+        mic_detail = f"{mic_count} microphone input device(s) detected" if mic_count > 0 else "No microphone input device detected"
+    except Exception as exc:
+        mic_detail = f"Microphone probe unavailable ({type(exc).__name__})"
+    checks.append(
+        {
+            "name": "microphone",
+            "status": "ok" if mic_count > 0 else "warn",
+            "detail": mic_detail,
+            "fix": "" if mic_count > 0 else "Connect or enable a microphone in Windows Sound Settings > Privacy > Microphone.",
+        }
+    )
+
+    office_info: dict = {"ok": False, "available": False, "excel_running": False, "word_running": False, "detail": ""}
+    if sys.platform == "win32":
+        try:
+            from .integrations import office as office_bridge
+
+            office_info = office_bridge.probe()
+        except Exception as exc:
+            office_info["detail"] = f"Office bridge unavailable ({type(exc).__name__})"
+        checks.append(
+            {
+                "name": "office_bridge",
+                "status": "ok" if office_info.get("available") else "warn",
+                "detail": str(office_info.get("detail") or "pywin32 COM unavailable"),
+                "fix": "" if office_info.get("available") else "Re-run Setup Updraft.cmd to install pywin32 for instant Excel/Word redesign.",
+            }
+        )
+
     report = {
         "ok": not any(c["status"] == "error" for c in checks),
         "python": py_ver,
@@ -645,6 +681,8 @@ def collect_doctor_report(
             "edge_tts": edge_installed,
             "kokoro_offline": kokoro_available,
         },
+        "microphone_count": mic_count,
+        "office": office_info,
         "providers": {
             "codex_signed_in": codex_signed_in,
             "claude_cli": claude_signed_in,

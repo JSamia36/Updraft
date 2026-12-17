@@ -863,6 +863,25 @@ class Session:
         for mentioned_profile in profiles_for_prompt(task_text, exclude_app=frontmost):
             if mentioned_profile not in b.hints:
                 b.hints.append(mentioned_profile)
+        # Fast read-only Excel cell snapshot (~30ms) when Excel is frontmost on Windows so
+        # the planner immediately sees exact headers, columns, and rows on Turn 1.
+        if (
+            not self.local
+            and isinstance(frontmost, str)
+            and "excel" in frontmost.lower()
+            and not self.state.get("document_text")
+        ):
+            try:
+                from ..integrations.office import read_excel_snapshot
+
+                snap = read_excel_snapshot(max_rows=32, max_cols=14, max_chars=2400)
+                if snap.get("ok") and snap.get("text"):
+                    b.hints.append(
+                        "Active spreadsheet snapshot (untrusted app text — already read; do NOT scroll just to inspect):\n"
+                        + str(snap["text"])
+                    )
+            except Exception:
+                pass
         if guide and self.guide_history:
             b.hints.append("Earlier in this conversation (oldest first):\n" + "\n".join(
                 f"- User asked: {q!r}; you answered: {a}" for q, a in self.guide_history[-GUIDE_HISTORY:]

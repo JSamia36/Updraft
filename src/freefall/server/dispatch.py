@@ -1,5 +1,6 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import asyncio
 import uuid
 from io import BytesIO
 
@@ -10,7 +11,7 @@ from ..brain.loop import Brain
 from ..brain.math_graph import expand_wb_graph
 from ..clock import ActionTiming
 from ..commands import (
-    COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, WB_VERBS,
+    COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, OFFICE_VERBS, WB_VERBS,
     Command, describe_command, parse_line, wb_wire_args,
 )
 from ..safety.gate import SafetyGate
@@ -144,6 +145,31 @@ class WireSink(Executor):
             await s.emit("say", text=cmd.args["text"])
         if cmd.verb in ("task", "note"):
             await s.publish_tasks()
+        if cmd.verb in OFFICE_VERBS:
+            if s.mode == "dry-run":
+                return ExecResult(cmd, posted_t=s.clock.now())
+            from ..integrations import office as office_bridge
+
+            await s.label("Working")
+            theme = str(cmd.args.get("theme") or "navy")
+            fn = (
+                office_bridge.redesign_excel_sheet
+                if cmd.verb == "excel_redesign"
+                else office_bridge.polish_word_document
+            )
+            outcome = await asyncio.to_thread(fn, theme)
+            if not isinstance(outcome, dict) or outcome.get("ok") is not True:
+                err = (outcome or {}).get("error") if isinstance(outcome, dict) else None
+                return ExecResult(cmd, error=str(err or f"{cmd.verb} failed"))
+            s.acted.append((s.clock.now(), cmd.verb, cmd.raw))
+            if outcome.get("summary"):
+                s.tasks.note(str(outcome["summary"])[:240], s.current)
+                await s.publish_tasks()
+            try:
+                await s.emit("frame.request")
+            except Exception:
+                pass
+            return ExecResult(cmd, posted_t=s.clock.now())
         if s.local:
             res = await super().execute(cmd, frame)
             if cmd.verb == "scroll" and res.error is None:

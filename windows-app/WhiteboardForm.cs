@@ -7,6 +7,7 @@ using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Windows.Forms;
 
 namespace FreefallWindows
@@ -2917,18 +2918,80 @@ namespace FreefallWindows
             }
         }
 
+        private static readonly Regex MathSqrtRegex = new Regex(@"\bsqrt\s*\(", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex MathExpRegex = new Regex(@"(?<=[\w\)])\^(-?\d+|n)\b", RegexOptions.Compiled);
+        private static readonly Regex MathMulRegex = new Regex(@"(?<=\d)\s*\*\s*(?=\d)", RegexOptions.Compiled);
+        private static readonly Regex MathPiRegex = new Regex(@"\bpi\b", RegexOptions.Compiled);
+        private static readonly Regex MathThetaRegex = new Regex(@"\btheta\b", RegexOptions.Compiled);
+        private static readonly Regex MathSigmaRegex = new Regex(@"\bsigma\b", RegexOptions.Compiled);
+        private static readonly Regex MathMuRegex = new Regex(@"\bmu\b", RegexOptions.Compiled);
+        private static readonly Regex MathInfRegex = new Regex(@"\binfinity\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        private static string ToSuperscript(string exp)
+        {
+            if (string.IsNullOrEmpty(exp)) return exp;
+            var sb = new StringBuilder(exp.Length);
+            for (int i = 0; i < exp.Length; i++)
+            {
+                switch (exp[i])
+                {
+                    case '-': sb.Append('\u207B'); break;
+                    case '0': sb.Append('\u2070'); break;
+                    case '1': sb.Append('\u00B9'); break;
+                    case '2': sb.Append('\u00B2'); break;
+                    case '3': sb.Append('\u00B3'); break;
+                    case '4': sb.Append('\u2074'); break;
+                    case '5': sb.Append('\u2075'); break;
+                    case '6': sb.Append('\u2076'); break;
+                    case '7': sb.Append('\u2077'); break;
+                    case '8': sb.Append('\u2078'); break;
+                    case '9': sb.Append('\u2079'); break;
+                    case 'n': sb.Append('\u207F'); break;
+                    default: sb.Append(exp[i]); break;
+                }
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// Converts plain ASCII math notation (x^2, sqrt(x), <=, >=, !=, +-, ->, pi, theta, sigma, mu, infinity)
+        /// into crisp Unicode chalkboard typography without touching IP addresses, URLs, or normal prose.
+        /// </summary>
+        public static string BeautifyMathTypography(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            string s = raw;
+            s = s.Replace("<=>", "\u21D4")
+                 .Replace("<=", "\u2264")
+                 .Replace(">=", "\u2265")
+                 .Replace("!=", "\u2260")
+                 .Replace("+-", "\u00B1")
+                 .Replace("->", "\u2192")
+                 .Replace("<-", "\u2190");
+            s = MathSqrtRegex.Replace(s, "\u221A(");
+            s = MathExpRegex.Replace(s, m => ToSuperscript(m.Groups[1].Value));
+            s = MathMulRegex.Replace(s, " \u00D7 ");
+            s = MathPiRegex.Replace(s, "\u03C0");
+            s = MathThetaRegex.Replace(s, "\u03B8");
+            s = MathSigmaRegex.Replace(s, "\u03C3");
+            s = MathMuRegex.Replace(s, "\u03BC");
+            s = MathInfRegex.Replace(s, "\u221E");
+            return s;
+        }
+
         private void RenderCenteredLabel(Graphics g, RectangleF vp, float scale, float vx, float vy, string text, Color color, string sizeName, double prog, float maxW)
         {
             float fontPt = FontPtForSize(sizeName, scale);
             FontStyle style = (sizeName == "xl" || sizeName == "lg") ? FontStyle.Bold : FontStyle.Regular;
-            string shown = RevealText(text, prog);
+            string pretty = BeautifyMathTypography(text);
+            string shown = RevealText(pretty, prog);
             if (string.IsNullOrEmpty(shown)) return;
 
             PointF center = VirtualToCanvas(new PointF(vx, vy), vp);
             using (var font = new Font(_handFontFamily, fontPt, style, GraphicsUnit.Pixel))
             using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, HotkeyPrefix = HotkeyPrefix.None })
             {
-                SizeF measured = g.MeasureString(text, font, (int)Math.Max(40f, maxW), sf);
+                SizeF measured = g.MeasureString(pretty, font, (int)Math.Max(40f, maxW), sf);
                 float boxW = Math.Min(maxW, Math.Max(measured.Width + 8f, 40f));
                 float boxH = measured.Height + 6f;
                 float left = Math.Max(vp.Left + 8f, Math.Min(vp.Right - boxW - 8f, center.X - boxW * 0.5f));
@@ -2941,7 +3004,8 @@ namespace FreefallWindows
         private void RenderChalkText(Graphics g, RectangleF vp, float scale, float vx, float vy, string text, Color color, string sizeName, double prog, float maxWidthPx, StringAlignment align)
         {
             if (string.IsNullOrEmpty(text)) return;
-            string shown = RevealText(text, prog);
+            string pretty = BeautifyMathTypography(text);
+            string shown = RevealText(pretty, prog);
             if (string.IsNullOrEmpty(shown)) return;
 
             float fontPt = FontPtForSize(sizeName, scale);

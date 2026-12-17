@@ -261,6 +261,26 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
             kwargs["frame"] = frame
         return await asyncio.to_thread(davinci_action, action, **kwargs)
 
+    @m.tool()
+    async def freefall_office(
+        action: Literal["status", "read_excel", "redesign_excel", "polish_word"] = "status",
+        theme: Literal["navy", "slate", "forest"] = "navy",
+    ) -> dict:
+        """Inspect or apply non-destructive executive formatting to the currently open Microsoft Excel
+        or Word window on Windows via COM (status, read_excel, redesign_excel, polish_word). Preserves
+        100% of values/text and never overwrites files on disk."""
+        from ..integrations import office as office_bridge
+
+        if action == "status":
+            return await asyncio.to_thread(office_bridge.probe)
+        if action == "read_excel":
+            return await asyncio.to_thread(office_bridge.read_excel_snapshot)
+        if action == "redesign_excel":
+            return await asyncio.to_thread(office_bridge.redesign_excel_sheet, theme)
+        if action == "polish_word":
+            return await asyncio.to_thread(office_bridge.polish_word_document, theme)
+        raise ValueError("unknown office action")
+
     return m
 
 

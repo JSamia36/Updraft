@@ -263,6 +263,42 @@ WORKFLOW_PRESETS: tuple[WorkflowPreset, ...] = (
             re.I,
         ),
     ),
+    WorkflowPreset(
+        id="redesign_excel_sheet",
+        trigger="redesign excel sheet",
+        title="Executive Excel Sheet Redesign",
+        apps=("excel",),
+        hint=(
+            "Workflow preset (Executive Excel Redesign): "
+            "1) Emit excel_redesign navy (or slate/forest if requested) to instantly style the active Excel sheet "
+            "with navy bold headers, zebra row banding, subtle borders, smart AutoFit columns/rows, Wrap Text, AutoFilter, and Freeze Panes. "
+            "2) Verify the refreshed screenshot and emit say \"Redesigned the spreadsheet.\" before done \"Redesigned Excel sheet\"."
+        ),
+        pattern=re.compile(
+            r"\b(?:redesign|reformat|clean\s+up|polish|beautify|make\s+.+\s+nicer|easier\s+to\s+read)\b"
+            r"[^.?!]*\b(?:excel|spreadsheet|sheet|workbook|table)\b"
+            r"|\b(?:excel|spreadsheet|sheet|workbook)\b[^.?!]*\b(?:hard\s+to\s+read|easier\s+to\s+read|redesign|nicer|prettier|cleaner|polish)\b",
+            re.I,
+        ),
+    ),
+    WorkflowPreset(
+        id="polish_word_document",
+        trigger="polish word document",
+        title="Executive Word Document Polish",
+        apps=("winword", "word"),
+        hint=(
+            "Workflow preset (Executive Word Polish): "
+            "1) If the user also asked to add/fill out content, write the tailored sections first using Active document text (press ctrl+end -> ctrl+alt+2 -> heading -> ctrl+shift+n -> paste). "
+            "2) Emit word_polish navy (or slate/forest) to apply instant executive typography, clean margins, Title/Heading hierarchy, and styled tables with single-step Ctrl+Z undo. "
+            "3) Inspect the updated screenshot and emit say before done."
+        ),
+        pattern=re.compile(
+            r"\b(?:polish|redesign|beautify|make\s+.+\s+look\s+nicer|improve\s+the\s+design)\b"
+            r"[^.?!]*\b(?:word|document|doc|report|plan)\b"
+            r"|\bfill\s+out\b[^.?!]*\b(?:document|doc|report|plan)\b",
+            re.I,
+        ),
+    ),
 )
 
 _SPACE_RE = re.compile(r"\s+")

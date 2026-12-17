@@ -6760,6 +6760,8 @@ namespace FreefallWindows
                                  appLow.IndexOf("brave", StringComparison.Ordinal) >= 0 ||
                                  appLow.IndexOf("arc", StringComparison.Ordinal) >= 0;
             bool activeExcel = appLow.IndexOf("excel", StringComparison.Ordinal) >= 0;
+            bool activeWord = appLow.IndexOf("winword", StringComparison.Ordinal) >= 0 ||
+                              appLow == "word";
             bool activeResolve = appLow.IndexOf("resolve", StringComparison.Ordinal) >= 0 ||
                                  appLow.IndexOf("davinci", StringComparison.Ordinal) >= 0;
             bool activeCode = appLow.IndexOf("code", StringComparison.Ordinal) >= 0 ||
@@ -6769,6 +6771,7 @@ namespace FreefallWindows
 
             bool hasOpenBrowser = activeBrowser;
             bool hasOpenExcel = activeExcel;
+            bool hasOpenWord = activeWord;
             bool hasOpenResolve = activeResolve;
             bool hasOpenCode = activeCode;
             if (openApps != null)
@@ -6778,6 +6781,7 @@ namespace FreefallWindows
                     string oa = (openApps[i] ?? "").ToLowerInvariant();
                     if (oa.IndexOf("chrome", StringComparison.Ordinal) >= 0 || oa.IndexOf("msedge", StringComparison.Ordinal) >= 0 || oa.IndexOf("firefox", StringComparison.Ordinal) >= 0) hasOpenBrowser = true;
                     if (oa.IndexOf("excel", StringComparison.Ordinal) >= 0) hasOpenExcel = true;
+                    if (oa.IndexOf("winword", StringComparison.Ordinal) >= 0) hasOpenWord = true;
                     if (oa.IndexOf("resolve", StringComparison.Ordinal) >= 0) hasOpenResolve = true;
                     if (oa.IndexOf("code", StringComparison.Ordinal) >= 0 || oa.IndexOf("antigravity", StringComparison.Ordinal) >= 0 || oa.IndexOf("cursor", StringComparison.Ordinal) >= 0) hasOpenCode = true;
                 }
@@ -6785,6 +6789,7 @@ namespace FreefallWindows
 
             int browserPri = activeBrowser ? 100 : (hasOpenBrowser ? 65 : 35);
             int excelPri = activeExcel ? 100 : (hasOpenExcel ? 65 : 35);
+            int wordPri = activeWord ? 100 : (hasOpenWord ? 65 : 35);
             int resolvePri = activeResolve ? 100 : (hasOpenResolve ? 65 : 35);
             int codePri = activeCode ? 100 : (hasOpenCode ? 65 : 35);
 
@@ -6813,6 +6818,17 @@ namespace FreefallWindows
             });
 
             // Excel workflows
+            list.Add(new PaletteCommandItem
+            {
+                Id = "excel.redesign",
+                Title = "Executive redesign of this spreadsheet",
+                Subtitle = "Navy headers, zebra banding, borders, AutoFit, Wrap Text, filters & Freeze Panes in <1s",
+                Category = "Excel",
+                Prompt = "Redesign this Excel spreadsheet with the executive navy theme so it is clean and easy to read",
+                TargetMode = "drive",
+                Keywords = "redesign format style pretty executive table navy zebra autofit excel spreadsheet sheet",
+                Priority = excelPri + 6
+            });
             list.Add(new PaletteCommandItem
             {
                 Id = "excel.summary",
@@ -6856,6 +6872,30 @@ namespace FreefallWindows
                 TargetMode = "drive",
                 Keywords = "total formula autosum spreadsheet excel",
                 Priority = excelPri + 1
+            });
+
+            // Word workflows
+            list.Add(new PaletteCommandItem
+            {
+                Id = "word.polish",
+                Title = "Executive polish this Word document",
+                Subtitle = "Upgrade typography, margins, Title/Heading hierarchy & tables (1-step Ctrl+Z undo)",
+                Category = "Word",
+                Prompt = "Polish the design, typography, headings, margins, and tables of this Word document",
+                TargetMode = "drive",
+                Keywords = "word document polish redesign format style headings typography margins tables",
+                Priority = wordPri + 5
+            });
+            list.Add(new PaletteCommandItem
+            {
+                Id = "word.expand",
+                Title = "Fill out & polish this Word document",
+                Subtitle = "Add tailored missing sections matching your topic and apply executive styling",
+                Category = "Word",
+                Prompt = "Fill out the incomplete sections of this Word document faithfully and polish its overall design",
+                TargetMode = "drive",
+                Keywords = "word document fill out write expand sections polish redesign",
+                Priority = wordPri + 4
             });
 
             // DaVinci Resolve workflows

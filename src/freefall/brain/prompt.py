@@ -35,6 +35,8 @@ wait MS                   (max 10000)
 open "App Name"           (launch or bring forward an app, or open a folder)
 inspect X Y W H           (zoom into a region; you get it next turn)
 switch_display N          (switch capture to Monitor N, or 0 for all monitors combined; you get its fresh screenshot next turn)
+excel_redesign [navy|slate|forest]   (Windows Excel: instant executive redesign of the active sheet — styled header, zebra banding, borders, AutoFit, Wrap Text, AutoFilter, Freeze Panes; preserves 100% of data)
+word_polish [navy|slate|forest]      (Windows Word: instant executive polish of the active document — Segoe UI typography, clean margins, Title/Heading hierarchy, styled tables, single-step Ctrl+Z undo; preserves 100% of text)
 say "short reply"         (spoken/printed to the user, keep it brief)
 note "text"               (remember something for later turns)
 task add "..." | task activate ID | task done ID
