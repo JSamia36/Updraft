@@ -2285,6 +2285,7 @@ namespace FreefallWindows
             _clarifyFromBoard = false;
             _clarifyFromGuideCard = false;
             _boardClarifyMicActive = false;
+            _walkthrough.DisarmClarificationInsert();
             SafeUi(() =>
             {
                 if (_whiteboard != null && !_whiteboard.IsDisposed)
@@ -4842,6 +4843,11 @@ namespace FreefallWindows
                 _clarifyTurnActive = true;
                 _clarifyFromBoard = false;
                 _clarifyFromGuideCard = true;
+                _walkthrough.ArmClarificationInsert();
+                if (_client.CaptureDisplayId == 0 && _capturer.LastCapturedDisplayId > 0)
+                {
+                    _capturer.PinDisplayForNextFrames(_capturer.LastCapturedDisplayId, 15.0);
+                }
                 _explainCard.SetClarifyBusy(true);
                 _pendingWalkthroughResetOnNewTask = false;
             }
@@ -5246,16 +5252,24 @@ namespace FreefallWindows
         private void OnGuideMarkReceived(ScreenMark mark, Point? focusPoint)
         {
             bool paintLiveNow;
-            _walkthrough.AddMark(mark, focusPoint, out paintLiveNow);
+            bool replaceExistingMarks;
+            _walkthrough.AddMark(mark, focusPoint, out paintLiveNow, out replaceExistingMarks);
             if (paintLiveNow)
             {
                 if (focusPoint.HasValue) _overlay.Buddy.FlyTo(focusPoint.Value, true);
-                _overlay.AddMark(mark);
+                var cur = _walkthrough.CurrentSnapshot();
+                if (replaceExistingMarks && cur != null && cur.Step != null)
+                {
+                    _overlay.ReplaceAiMarks(cur.Step.Marks, cur.StepBadgeText);
+                }
+                else
+                {
+                    _overlay.AddMark(mark);
+                }
                 SafeUi(() =>
                 {
                     _overlay.Buddy.DismissTranscriptBubble();
                     _overlay.Buddy.ClearBubble();
-                    var cur = _walkthrough.CurrentSnapshot();
                     if (!_whiteboardSessionActive && cur != null && cur.Step != null && !string.IsNullOrWhiteSpace(cur.Step.SayText))
                     {
                         _explainCard.ShowStep(cur, Location);
@@ -5460,30 +5474,45 @@ namespace FreefallWindows
 
             if (_clarifyFromGuideCard && _explainCard != null && !_explainCard.IsDisposed)
             {
-                var curWalk = _walkthrough.IsActive ? _walkthrough.CurrentSnapshot() : null;
+                if (_walkthrough.IsActive || _walkthrough.IsAwaitingClarification)
+                {
+                    bool speakNow;
+                    var snap = _walkthrough.AddSay(trimmedSay, out speakNow);
+                    if (snap == null) return;
+                    SyncWalkthroughState(true);
+                    SafeUi(() =>
+                    {
+                        _overlay.Buddy.DismissTranscriptBubble();
+                        _overlay.Buddy.ClearBubble();
+                        _explainCard.SetClarifyBusy(false);
+                        _explainCard.SetClarifyExpanded(false);
+                        if (speakNow)
+                        {
+                            // Clear old step's highlights cleanly and display only the new clarification step's marks
+                            _overlay.ReplaceAiMarks(snap.Step.Marks, snap.StepBadgeText);
+                            if (snap.Step.FocusPoint.HasValue) _overlay.Buddy.FlyTo(snap.Step.FocusPoint.Value, true);
+                            _explainCard.ShowStep(snap, Location);
+                            _sounds.PlayStep();
+                            _voice.Speak(snap.Step.SayText, interrupt: true);
+                            AddStatusNote("Clarify: " + (trimmedSay.Length > 64 ? trimmedSay.Substring(0, 64) + "..." : trimmedSay));
+                        }
+                        else
+                        {
+                            // Queued clarification step 2..N: keep current step visible/speaking and only update step count
+                            _explainCard.ShowStep(snap, Location);
+                        }
+                        RefreshClearInkVisibility();
+                    });
+                    return;
+                }
+
                 SafeUi(() =>
                 {
                     _overlay.Buddy.DismissTranscriptBubble();
                     _overlay.Buddy.ClearBubble();
                     _explainCard.SetClarifyBusy(false);
                     _explainCard.SetClarifyExpanded(false);
-                    if (curWalk != null && curWalk.Step != null)
-                    {
-                        var clarStep = new GuideStep { SayText = trimmedSay, FocusPoint = curWalk.Step.FocusPoint };
-                        if (curWalk.Step.Marks != null) clarStep.Marks.AddRange(curWalk.Step.Marks);
-                        var clarSnap = new GuideViewSnapshot
-                        {
-                            Index = curWalk.Index,
-                            Total = curWalk.Total,
-                            Step = clarStep,
-                            AllStepsText = curWalk.AllStepsText
-                        };
-                        _explainCard.ShowStep(clarSnap, Location);
-                    }
-                    else
-                    {
-                        _explainCard.ShowAnswer(trimmedSay, Location, ShouldOfferFixAction(trimmedSay));
-                    }
+                    _explainCard.ShowAnswer(trimmedSay, Location, ShouldOfferFixAction(trimmedSay));
                     _sounds.PlayStep();
                     _voice.Speak(trimmedSay, interrupt: true);
                     AddStatusNote("Clarify: " + (trimmedSay.Length > 64 ? trimmedSay.Substring(0, 64) + "..." : trimmedSay));

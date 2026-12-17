@@ -1568,6 +1568,49 @@ namespace FreefallWindows
                             }
                         }
 
+                        // Regression test: multi-step Guide clarification replaces old marks, updates step count,
+                        // speaks/shows Clarify Step 1 without interrupting, and queues Clarify Steps 2..N cleanly!
+                        var gwClar = new GuideWalkthrough();
+                        bool gwSpeak;
+                        gwClar.AddSay("Original step 1", out gwSpeak);
+                        gwClar.AddSay("Original step 2", out gwSpeak);
+                        gwClar.NextStep(); // now on Step 2/2
+                        bool gwPaint, gwReplace;
+                        gwClar.AddMark(new ScreenMark { Kind = MarkKind.Highlight, Rect = new Rectangle(10, 10, 50, 15) }, null, out gwPaint, out gwReplace);
+
+                        gwClar.ArmClarificationInsert();
+                        var cSnap1 = gwClar.AddSay("Clarify step 1", out gwSpeak);
+                        if (!gwSpeak || cSnap1 == null || cSnap1.Index != 2 || cSnap1.Total != 3 || cSnap1.Step.SayText != "Clarify step 1")
+                        {
+                            Console.Error.WriteLine("FAIL: GuideWalkthrough clarify step 1 did not activate cleanly");
+                            return 130;
+                        }
+                        gwClar.AddMark(new ScreenMark { Kind = MarkKind.Point, P1 = new Point(225, 43), Label = "FK" }, new Point(225, 43), out gwPaint, out gwReplace);
+                        if (!gwPaint || !gwReplace)
+                        {
+                            Console.Error.WriteLine("FAIL: GuideWalkthrough clarify step 1 mark did not request replaceExistingMarks");
+                            return 131;
+                        }
+                        var cSnap2 = gwClar.AddSay("Clarify step 2", out gwSpeak);
+                        if (gwSpeak || cSnap2 == null || cSnap2.Index != 2 || cSnap2.Total != 4 || cSnap2.Step.SayText != "Clarify step 1")
+                        {
+                            Console.Error.WriteLine("FAIL: GuideWalkthrough clarify step 2 interrupted active clarify step 1");
+                            return 132;
+                        }
+                        gwClar.AddMark(new ScreenMark { Kind = MarkKind.Highlight, Rect = new Rectangle(277, 451, 326, 29) }, null, out gwPaint, out gwReplace);
+                        if (gwPaint)
+                        {
+                            Console.Error.WriteLine("FAIL: GuideWalkthrough clarify step 2 mark painted live on top of step 1!");
+                            return 133;
+                        }
+                        gwClar.DisarmClarificationInsert();
+                        var nextClar = gwClar.NextStep();
+                        if (nextClar == null || nextClar.Step.SayText != "Clarify step 2" || nextClar.Step.Marks.Count != 1)
+                        {
+                            Console.Error.WriteLine("FAIL: GuideWalkthrough NextStep did not advance to queued clarify step 2");
+                            return 134;
+                        }
+
                         var sampleRoutines = new List<SavedRoutine>
                         {
                             new SavedRoutine

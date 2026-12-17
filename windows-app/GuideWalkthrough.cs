@@ -131,12 +131,20 @@ namespace FreefallWindows
         private readonly List<GuideStep> _steps = new List<GuideStep>();
         private int _currentIndex = -1;
         private bool _expectNewStepOnNextMark = false;
+        private bool _awaitingClarification = false;
+        private bool _clarificationInserted = false;
+        private int _clarificationInsertIndex = -1;
 
         public event Action Dismissed;
 
         public bool IsActive
         {
             get { lock (_lock) return _currentIndex >= 0 && _currentIndex < _steps.Count; }
+        }
+
+        public bool IsAwaitingClarification
+        {
+            get { lock (_lock) return _awaitingClarification; }
         }
 
         public int StepCount
@@ -156,6 +164,44 @@ namespace FreefallWindows
                 _steps.Clear();
                 _currentIndex = -1;
                 _expectNewStepOnNextMark = false;
+                _awaitingClarification = false;
+                _clarificationInserted = false;
+                _clarificationInsertIndex = -1;
+            }
+        }
+
+        /// <summary>
+        /// Arms non-destructive clarification insertion right after the currently viewed step.
+        /// The first clarification step becomes active immediately (clearing old overlay marks),
+        /// while subsequent clarification steps queue cleanly right behind it without interrupting speech
+        /// or piling highlights onto the previous step.
+        /// </summary>
+        public void ArmClarificationInsert()
+        {
+            lock (_lock)
+            {
+                _awaitingClarification = true;
+                _clarificationInserted = false;
+                _expectNewStepOnNextMark = false;
+                if (_currentIndex >= 0 && _currentIndex < _steps.Count)
+                {
+                    _clarificationInsertIndex = _currentIndex + 1;
+                }
+                else
+                {
+                    _clarificationInsertIndex = _steps.Count;
+                }
+            }
+        }
+
+        public void DisarmClarificationInsert()
+        {
+            lock (_lock)
+            {
+                _awaitingClarification = false;
+                _clarificationInserted = false;
+                _clarificationInsertIndex = -1;
+                _expectNewStepOnNextMark = false;
             }
         }
 
@@ -168,6 +214,9 @@ namespace FreefallWindows
                 _steps.Clear();
                 _currentIndex = -1;
                 _expectNewStepOnNextMark = false;
+                _awaitingClarification = false;
+                _clarificationInserted = false;
+                _clarificationInsertIndex = -1;
             }
             if (wasActive)
             {
@@ -189,6 +238,9 @@ namespace FreefallWindows
                 _steps.Clear();
                 _currentIndex = -1;
                 _expectNewStepOnNextMark = false;
+                _awaitingClarification = false;
+                _clarificationInserted = false;
+                _clarificationInsertIndex = -1;
             }
             var ev = Dismissed;
             if (ev != null) ev();
@@ -198,7 +250,7 @@ namespace FreefallWindows
         /// <summary>
         /// Records an incoming Guide `say` line.
         /// Returns a snapshot to display/update:
-        /// - speakNow = true when this text belongs to the currently visible step (e.g. Step 1).
+        /// - speakNow = true when this text belongs to the currently visible step (e.g. Step 1 or first clarification step).
         /// - speakNow = false when this text queued a later step (only the step counter/button updates).
         /// </summary>
         public GuideViewSnapshot AddSay(string text, out bool speakNow)
@@ -209,6 +261,41 @@ namespace FreefallWindows
 
             lock (_lock)
             {
+                if (_awaitingClarification)
+                {
+                    if (!_clarificationInserted)
+                    {
+                        int insertAt = Math.Max(0, Math.Min(_steps.Count, _clarificationInsertIndex));
+                        _steps.Insert(insertAt, new GuideStep { SayText = clean });
+                        _clarificationInsertIndex = insertAt;
+                        _clarificationInserted = true;
+                        _currentIndex = insertAt;
+                        _expectNewStepOnNextMark = false;
+                        speakNow = true;
+                        return BuildSnapshotLocked();
+                    }
+
+                    int curClarIdx = Math.Max(0, Math.Min(_steps.Count - 1, _clarificationInsertIndex));
+                    var curClar = _steps[curClarIdx];
+                    if (string.IsNullOrEmpty(curClar.SayText))
+                    {
+                        // Visual mark arrived first for this clarification step -> attach its text.
+                        curClar.SayText = clean;
+                        _expectNewStepOnNextMark = false;
+                        speakNow = (_currentIndex == curClarIdx);
+                        return BuildSnapshotLocked();
+                    }
+
+                    // Queue subsequent clarification step immediately after the latest inserted clarification step
+                    // without switching away from the step the user is currently reading/hearing.
+                    int nextAt = Math.Max(0, Math.Min(_steps.Count, curClarIdx + 1));
+                    _steps.Insert(nextAt, new GuideStep { SayText = clean });
+                    _clarificationInsertIndex = nextAt;
+                    _expectNewStepOnNextMark = false;
+                    speakNow = false;
+                    return BuildSnapshotLocked();
+                }
+
                 if (_steps.Count == 0)
                 {
                     _steps.Add(new GuideStep { SayText = clean });
@@ -252,12 +339,59 @@ namespace FreefallWindows
         /// </summary>
         public bool AddMark(ScreenMark mark, Point? focusPoint, out bool paintLiveNow)
         {
+            bool ignoredReplace;
+            return AddMark(mark, focusPoint, out paintLiveNow, out ignoredReplace);
+        }
+
+        /// <summary>
+        /// Records an incoming Guide visual mark (`highlight`, `circle`, `arrow`, `point`).
+        /// Sets replaceExistingMarks = true when this mark begins a newly active step (e.g. a clarification step)
+        /// so stale highlights from the prior step are replaced rather than piled underneath.
+        /// </summary>
+        public bool AddMark(ScreenMark mark, Point? focusPoint, out bool paintLiveNow, out bool replaceExistingMarks)
+        {
             paintLiveNow = false;
+            replaceExistingMarks = false;
             if (mark == null) return false;
             mark.FromUser = false;
 
             lock (_lock)
             {
+                if (_awaitingClarification)
+                {
+                    if (!_clarificationInserted)
+                    {
+                        int insertAt = Math.Max(0, Math.Min(_steps.Count, _clarificationInsertIndex));
+                        _steps.Insert(insertAt, new GuideStep());
+                        _clarificationInsertIndex = insertAt;
+                        _clarificationInserted = true;
+                        _currentIndex = insertAt;
+                        _expectNewStepOnNextMark = false;
+                        replaceExistingMarks = true;
+                    }
+                    else if (_expectNewStepOnNextMark)
+                    {
+                        int nextAt = Math.Max(0, Math.Min(_steps.Count, _clarificationInsertIndex + 1));
+                        _steps.Insert(nextAt, new GuideStep());
+                        _clarificationInsertIndex = nextAt;
+                        _expectNewStepOnNextMark = false;
+                    }
+
+                    int cIdx = Math.Max(0, Math.Min(_steps.Count - 1, _clarificationInsertIndex));
+                    var cTarget = _steps[cIdx];
+                    cTarget.Marks.Add(mark);
+                    if (focusPoint.HasValue && !cTarget.FocusPoint.HasValue)
+                    {
+                        cTarget.FocusPoint = focusPoint;
+                    }
+                    paintLiveNow = (_currentIndex == cIdx);
+                    if (paintLiveNow && cTarget.Marks.Count == 1)
+                    {
+                        replaceExistingMarks = true;
+                    }
+                    return true;
+                }
+
                 if (_steps.Count == 0 || _expectNewStepOnNextMark)
                 {
                     _steps.Add(new GuideStep());
