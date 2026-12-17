@@ -414,7 +414,18 @@ namespace FreefallWindows
                     _neuralTts.Stop();
                     _elevenLabs.Stop();
                 }
-                EnqueueOpenAiSpeak(clean, interrupt);
+                List<string> oaiSentences = SplitIntoSentences(clean);
+                if (oaiSentences.Count >= 2)
+                {
+                    for (int si = 0; si < oaiSentences.Count; si++)
+                    {
+                        EnqueueOpenAiSpeak(oaiSentences[si], interrupt && si == 0);
+                    }
+                }
+                else
+                {
+                    EnqueueOpenAiSpeak(clean, interrupt);
+                }
                 return;
             }
             if (interrupt)

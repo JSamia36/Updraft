@@ -11,7 +11,8 @@ from ..brain.loop import Brain
 from ..brain.math_graph import expand_wb_graph
 from ..clock import ActionTiming
 from ..commands import (
-    COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, OFFICE_VERBS, WB_VERBS,
+    BROWSER_CDP_VERBS, CODE_PATCH_VERBS, COORD_VERBS, DAVINCI_VERBS, ELEMENT_REF_VERBS,
+    GUIDE_VERBS, MUTATING, OFFICE_VERBS, WB_VERBS,
     Command, describe_command, parse_line, wb_wire_args,
 )
 from ..safety.gate import SafetyGate
@@ -80,6 +81,22 @@ class WireGate(SafetyGate):
     async def ask(self, cmd, verdict):
         s = self.s
         key = uuid.uuid4().hex
+        summary = describe_command(cmd) + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else "")
+        if cmd.verb == "code_patch":
+            from ..integrations.code_patch import preview_patch
+
+            prev = await asyncio.to_thread(
+                preview_patch,
+                cmd.args["path"],
+                cmd.args["find"],
+                cmd.args["replace"],
+            )
+            if not prev.get("ok"):
+                return False
+            summary = (
+                f"PATCH_DIFF:{prev['file_name']} (+{prev['lines_added']}/-{prev['lines_removed']} lines)\n"
+                + str(prev.get("diff") or "")[:3200]
+            )
         await s.label("Waiting for you")
         approved = await s.request(
             key,
@@ -87,7 +104,7 @@ class WireGate(SafetyGate):
             60,
             confirm_id=key,
             cmd_id=s.cmd_id,
-            summary=describe_command(cmd) + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
+            summary=summary,
             countdown_s=60,
         )
         await s.label("Working")
@@ -151,16 +168,107 @@ class WireSink(Executor):
             from ..integrations import office as office_bridge
 
             await s.label("Working")
-            theme = str(cmd.args.get("theme") or "navy")
-            fn = (
-                office_bridge.redesign_excel_sheet
-                if cmd.verb == "excel_redesign"
-                else office_bridge.polish_word_document
-            )
-            outcome = await asyncio.to_thread(fn, theme)
+            if cmd.verb == "excel_redesign":
+                outcome = await asyncio.to_thread(office_bridge.redesign_excel_sheet, str(cmd.args.get("theme") or "navy"))
+            elif cmd.verb == "excel_add_totals":
+                outcome = await asyncio.to_thread(office_bridge.excel_add_totals, str(cmd.args.get("label") or "Total"))
+            elif cmd.verb == "excel_clean_data":
+                outcome = await asyncio.to_thread(office_bridge.excel_clean_data)
+            elif cmd.verb == "excel_add_chart":
+                outcome = await asyncio.to_thread(
+                    office_bridge.excel_add_chart,
+                    str(cmd.args.get("chart_type") or "column"),
+                    str(cmd.args.get("title") or ""),
+                )
+            elif cmd.verb == "word_polish":
+                outcome = await asyncio.to_thread(office_bridge.polish_word_document, str(cmd.args.get("theme") or "navy"))
+            elif cmd.verb == "word_insert_section":
+                outcome = await asyncio.to_thread(
+                    office_bridge.word_insert_section,
+                    str(cmd.args.get("heading") or ""),
+                    str(cmd.args.get("body") or ""),
+                    str(cmd.args.get("position") or "end"),
+                )
+            elif cmd.verb == "word_add_toc":
+                outcome = await asyncio.to_thread(office_bridge.word_add_toc)
+            else:  # ppt_polish
+                outcome = await asyncio.to_thread(office_bridge.polish_ppt_deck, str(cmd.args.get("theme") or "navy"))
             if not isinstance(outcome, dict) or outcome.get("ok") is not True:
                 err = (outcome or {}).get("error") if isinstance(outcome, dict) else None
                 return ExecResult(cmd, error=str(err or f"{cmd.verb} failed"))
+            s.acted.append((s.clock.now(), cmd.verb, cmd.raw))
+            if outcome.get("summary"):
+                s.tasks.note(str(outcome["summary"])[:240], s.current)
+                await s.publish_tasks()
+            try:
+                await s.emit("frame.request")
+            except Exception:
+                pass
+            return ExecResult(cmd, posted_t=s.clock.now())
+        if cmd.verb in DAVINCI_VERBS:
+            if s.mode == "dry-run":
+                return ExecResult(cmd, posted_t=s.clock.now())
+            from ..integrations import davinci as dv_bridge
+
+            await s.label("Working")
+            if cmd.verb == "davinci_captions":
+                outcome = await asyncio.to_thread(
+                    dv_bridge.generate_subtitles_srt,
+                    cmd.args.get("media_path") or None,
+                )
+            elif cmd.verb == "davinci_silences":
+                outcome = await asyncio.to_thread(
+                    dv_bridge.mark_silences_in_resolve,
+                    cmd.args.get("media_path") or None,
+                )
+            elif cmd.verb == "davinci_punch_in":
+                outcome = await asyncio.to_thread(
+                    dv_bridge.punch_in_clip,
+                    float(cmd.args.get("zoom_percent", 15.0)),
+                )
+            else:  # davinci_marker
+                outcome = await asyncio.to_thread(
+                    dv_bridge.add_marker,
+                    str(cmd.args.get("color") or "Blue"),
+                    str(cmd.args.get("name") or "Marker"),
+                    str(cmd.args.get("note") or ""),
+                )
+            if not isinstance(outcome, dict) or outcome.get("ok") is not True:
+                err = (outcome or {}).get("error") or (outcome or {}).get("reason") if isinstance(outcome, dict) else None
+                return ExecResult(cmd, error=str(err or f"{cmd.verb} failed"))
+            s.acted.append((s.clock.now(), cmd.verb, cmd.raw))
+            if outcome.get("summary"):
+                s.tasks.note(str(outcome["summary"])[:240], s.current)
+                await s.publish_tasks()
+            return ExecResult(cmd, posted_t=s.clock.now())
+        if cmd.verb in BROWSER_CDP_VERBS:
+            from ..integrations.browser_cdp import inspect_page_cdp_async
+
+            outcome = await inspect_page_cdp_async(str(cmd.args.get("query") or ""))
+            if not isinstance(outcome, dict) or outcome.get("ok") is not True:
+                err = (outcome or {}).get("error") if isinstance(outcome, dict) else None
+                s.tasks.note(f"CDP inspect unavailable: {str(err or 'not enabled')[:200]}", s.current)
+                await s.publish_tasks()
+                return ExecResult(cmd, posted_t=s.clock.now())
+            if outcome.get("summary"):
+                s.tasks.note(str(outcome["summary"])[:480], s.current)
+                await s.publish_tasks()
+            return ExecResult(cmd, posted_t=s.clock.now())
+        if cmd.verb in CODE_PATCH_VERBS:
+            if s.mode == "dry-run":
+                return ExecResult(cmd, posted_t=s.clock.now())
+            from ..integrations.code_patch import apply_patch
+
+            await s.label("Working")
+            outcome = await asyncio.to_thread(
+                apply_patch,
+                cmd.args["path"],
+                cmd.args["find"],
+                cmd.args["replace"],
+            )
+            if not isinstance(outcome, dict) or outcome.get("ok") is not True:
+                err = (outcome or {}).get("error") if isinstance(outcome, dict) else None
+                return ExecResult(cmd, error=str(err or "code_patch failed"))
             s.acted.append((s.clock.now(), cmd.verb, cmd.raw))
             if outcome.get("summary"):
                 s.tasks.note(str(outcome["summary"])[:240], s.current)

@@ -6831,6 +6831,39 @@ namespace FreefallWindows
             });
             list.Add(new PaletteCommandItem
             {
+                Id = "excel.totals",
+                Title = "Add executive Totals row (=SUM)",
+                Subtitle = "Appends a bold Total row with live =SUM(...) formulas for all numeric columns (<1s)",
+                Category = "Excel",
+                Prompt = "Add a totals row to this Excel spreadsheet",
+                TargetMode = "drive",
+                Keywords = "totals total sum formula row excel spreadsheet",
+                Priority = excelPri + 5
+            });
+            list.Add(new PaletteCommandItem
+            {
+                Id = "excel.clean",
+                Title = "Clean & deduplicate spreadsheet data",
+                Subtitle = "Trims excess spaces, converts text currency/percents to numbers, removes duplicate rows",
+                Category = "Excel",
+                Prompt = "Clean up this Excel spreadsheet data",
+                TargetMode = "drive",
+                Keywords = "clean dedupe duplicates trim currency percent excel spreadsheet",
+                Priority = excelPri + 5
+            });
+            list.Add(new PaletteCommandItem
+            {
+                Id = "excel.chart",
+                Title = "Insert column chart from active table",
+                Subtitle = "Adds a clean embedded column chart beside the spreadsheet data (<1s)",
+                Category = "Excel",
+                Prompt = "Add a column chart to this Excel spreadsheet",
+                TargetMode = "drive",
+                Keywords = "chart graph column bar line pie plot excel spreadsheet",
+                Priority = excelPri + 4
+            });
+            list.Add(new PaletteCommandItem
+            {
                 Id = "excel.summary",
                 Title = "Build a summary table with formulas",
                 Subtitle = "Create a clean summary table using SUM / AVERAGE formulas",
@@ -6896,6 +6929,81 @@ namespace FreefallWindows
                 TargetMode = "drive",
                 Keywords = "word document fill out write expand sections polish redesign",
                 Priority = wordPri + 4
+            });
+            list.Add(new PaletteCommandItem
+            {
+                Id = "word.toc",
+                Title = "Insert automatic Table of Contents",
+                Subtitle = "Adds a clickable Word Table of Contents for Headings 1–3 (1-step Ctrl+Z undo)",
+                Category = "Word",
+                Prompt = "Add a table of contents to this Word document",
+                TargetMode = "drive",
+                Keywords = "word toc table of contents headings outline",
+                Priority = wordPri + 3
+            });
+
+            // PowerPoint workflows
+            int pptPri = appLow.Contains("powerpnt") || appLow.Contains("powerpoint") ? 88 : 54;
+            list.Add(new PaletteCommandItem
+            {
+                Id = "ppt.polish",
+                Title = "Executive polish this PowerPoint deck",
+                Subtitle = "Unifies Segoe UI fonts, title colors, slide numbers & tables across all slides (<1s)",
+                Category = "PowerPoint",
+                Prompt = "Polish this PowerPoint presentation",
+                TargetMode = "drive",
+                Keywords = "powerpoint ppt slides deck polish format theme executive",
+                Priority = pptPri + 5
+            });
+
+            // DaVinci Resolve AI/API workflows
+            int dvPri = appLow.Contains("resolve") || appLow.Contains("davinci") ? 90 : 52;
+            list.Add(new PaletteCommandItem
+            {
+                Id = "davinci.captions",
+                Title = "DaVinci: Generate local auto-captions (.srt)",
+                Subtitle = "Transcribes active clip locally with Whisper and imports .srt into Media Pool",
+                Category = "DaVinci Resolve",
+                Prompt = "Generate auto captions in DaVinci Resolve",
+                TargetMode = "drive",
+                Keywords = "davinci resolve captions subtitles srt whisper transcribe video",
+                Priority = dvPri + 5
+            });
+            list.Add(new PaletteCommandItem
+            {
+                Id = "davinci.silences",
+                Title = "DaVinci: Detect & mark silent pauses",
+                Subtitle = "Scans clip audio locally for dead air and drops red jumpcut markers on the timeline",
+                Category = "DaVinci Resolve",
+                Prompt = "Detect silences in DaVinci Resolve",
+                TargetMode = "drive",
+                Keywords = "davinci resolve silence dead air jumpcut pauses markers video",
+                Priority = dvPri + 4
+            });
+            list.Add(new PaletteCommandItem
+            {
+                Id = "davinci.punchin",
+                Title = "DaVinci: Punch-in zoom +15% on current clip",
+                Subtitle = "Applies a crisp 1.15x zoom punch-in directly via the Resolve API",
+                Category = "DaVinci Resolve",
+                Prompt = "Punch in 15% on this clip in DaVinci Resolve",
+                TargetMode = "drive",
+                Keywords = "davinci resolve zoom punch in scale crop video",
+                Priority = dvPri + 3
+            });
+
+            // Live Browser CDP inspection
+            int webPri = appLow.Contains("chrome") || appLow.Contains("edge") || appLow.Contains("msedge") ? 86 : 50;
+            list.Add(new PaletteCommandItem
+            {
+                Id = "browser.cdp",
+                Title = "Inspect live CSS layout & console errors",
+                Subtitle = "Reads computed flexbox/grid rules directly via Chrome/Edge CDP or DevTools",
+                Category = "Browser",
+                Prompt = "Inspect the live page layout, computed CSS flexbox/grid rules, and any console errors",
+                TargetMode = "guide",
+                Keywords = "browser chrome edge devtools css flexbox grid dom console inspect cdp",
+                Priority = webPri + 4
             });
 
             // DaVinci Resolve workflows
@@ -9558,6 +9666,155 @@ namespace FreefallWindows
                 try { _windowIcon.Dispose(); } catch { }
             }
             base.Dispose(disposing);
+        }
+    }
+
+    // 14. CodePatchDiffDialog — visual green/red unified diff preview before applying file-level code fixes
+    public sealed class CodePatchDiffDialog : Form
+    {
+        public event Action<bool> Decided;
+        private readonly DateTime _shownUtc = DateTime.UtcNow;
+        private bool _decided;
+
+        public double ElapsedWaitSeconds
+        {
+            get { return Math.Max(0.0, (DateTime.UtcNow - _shownUtc).TotalSeconds); }
+        }
+
+        public CodePatchDiffDialog(ConfirmPromptEvent req)
+        {
+            string raw = (req != null ? req.Summary : "") ?? "";
+            string headerLine = "Apply Code Fix";
+            string diffBody = raw;
+            if (raw.StartsWith("PATCH_DIFF:", StringComparison.Ordinal))
+            {
+                int nl = raw.IndexOf('\n');
+                if (nl > 0)
+                {
+                    headerLine = "Apply Code Fix \u2014 " + raw.Substring("PATCH_DIFF:".Length, nl - "PATCH_DIFF:".Length).Trim();
+                    diffBody = raw.Substring(nl + 1);
+                }
+                else
+                {
+                    headerLine = "Apply Code Fix \u2014 " + raw.Substring("PATCH_DIFF:".Length).Trim();
+                    diffBody = "";
+                }
+            }
+
+            Text = headerLine;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            TopMost = true;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            Size = new Size(700, 480);
+            BackColor = Color.FromArgb(18, 22, 30);
+            ForeColor = Color.FromArgb(232, 238, 246);
+            Font = new Font("Segoe UI", 9.5f);
+
+            var titleLbl = new Label
+            {
+                Text = headerLine,
+                Font = new Font("Segoe UI Semibold", 11.5f),
+                ForeColor = Color.FromArgb(94, 212, 255),
+                AutoSize = false,
+                Bounds = new Rectangle(16, 14, 650, 26)
+            };
+            var subLbl = new Label
+            {
+                Text = "Review the exact unified diff below. A timestamped backup is saved automatically before patching.",
+                Font = new Font("Segoe UI", 8.8f),
+                ForeColor = Color.FromArgb(164, 176, 194),
+                AutoSize = false,
+                Bounds = new Rectangle(16, 40, 650, 20)
+            };
+
+            var rtb = new RichTextBox
+            {
+                ReadOnly = true,
+                BorderStyle = BorderStyle.FixedSingle,
+                BackColor = Color.FromArgb(12, 16, 22),
+                ForeColor = Color.FromArgb(220, 228, 240),
+                Font = new Font("Consolas", 9.5f),
+                WordWrap = false,
+                ScrollBars = RichTextBoxScrollBars.Both,
+                Bounds = new Rectangle(16, 68, 652, 316)
+            };
+            PopulateDiffColors(rtb, diffBody);
+
+            var cancelBtn = new Button
+            {
+                Text = "Cancel",
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(38, 46, 58),
+                ForeColor = Color.FromArgb(226, 232, 240),
+                Bounds = new Rectangle(466, 396, 94, 34),
+                Cursor = Cursors.Hand
+            };
+            cancelBtn.FlatAppearance.BorderColor = Color.FromArgb(72, 84, 102);
+            cancelBtn.Click += delegate { Finish(false); };
+
+            var applyBtn = new Button
+            {
+                Text = "Apply Fix",
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(28, 128, 72),
+                ForeColor = Color.White,
+                Font = new Font("Segoe UI Semibold", 9.5f),
+                Bounds = new Rectangle(570, 396, 98, 34),
+                Cursor = Cursors.Hand
+            };
+            applyBtn.FlatAppearance.BorderColor = Color.FromArgb(46, 168, 98);
+            applyBtn.Click += delegate { Finish(true); };
+
+            Controls.Add(titleLbl);
+            Controls.Add(subLbl);
+            Controls.Add(rtb);
+            Controls.Add(cancelBtn);
+            Controls.Add(applyBtn);
+
+            AcceptButton = applyBtn;
+            CancelButton = cancelBtn;
+            FormClosing += delegate { if (!_decided) Finish(false); };
+        }
+
+        private static void PopulateDiffColors(RichTextBox rtb, string diff)
+        {
+            if (rtb == null || string.IsNullOrEmpty(diff)) return;
+            string[] lines = diff.Replace("\r\n", "\n").Split('\n');
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string ln = lines[i];
+                Color fg = Color.FromArgb(215, 224, 236);
+                if (ln.StartsWith("+++", StringComparison.Ordinal) || ln.StartsWith("---", StringComparison.Ordinal))
+                    fg = Color.FromArgb(148, 163, 184);
+                else if (ln.StartsWith("@@", StringComparison.Ordinal))
+                    fg = Color.FromArgb(94, 212, 255);
+                else if (ln.StartsWith("+", StringComparison.Ordinal))
+                    fg = Color.FromArgb(110, 231, 155);
+                else if (ln.StartsWith("-", StringComparison.Ordinal))
+                    fg = Color.FromArgb(252, 134, 134);
+
+                rtb.SelectionStart = rtb.TextLength;
+                rtb.SelectionLength = 0;
+                rtb.SelectionColor = fg;
+                rtb.AppendText(ln + (i + 1 < lines.Length ? Environment.NewLine : ""));
+            }
+            rtb.SelectionStart = 0;
+            rtb.ScrollToCaret();
+        }
+
+        private void Finish(bool approved)
+        {
+            if (_decided) return;
+            _decided = true;
+            var ev = Decided;
+            if (ev != null)
+            {
+                try { ev(approved); } catch { }
+            }
+            try { Close(); } catch { }
         }
     }
 }

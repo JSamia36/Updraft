@@ -28,7 +28,16 @@ import time
 from dataclasses import dataclass
 from typing import Awaitable, Callable
 
-from ..commands import OFFICE_VERBS, WB_VERBS, Command, describe_command, element_text
+from ..commands import (
+    BROWSER_CDP_VERBS,
+    CODE_PATCH_VERBS,
+    DAVINCI_VERBS,
+    OFFICE_VERBS,
+    WB_VERBS,
+    Command,
+    describe_command,
+    element_text,
+)
 from ..decide import base as q
 from ..decide.base import Answer, Decider
 from ..decide.local import LocalDecider
@@ -169,7 +178,15 @@ class SafetyGate:
         self.held: set[str] = set()
 
     def rule_check(self, cmd: Command) -> Verdict | None:
-        if cmd.verb == "escalate_drive" or cmd.verb in WB_VERBS or cmd.verb in OFFICE_VERBS:
+        if cmd.verb in CODE_PATCH_VERBS:
+            return Verdict("confirm", f"apply code patch to {cmd.args.get('path', 'file')}")
+        if (
+            cmd.verb == "escalate_drive"
+            or cmd.verb in WB_VERBS
+            or cmd.verb in OFFICE_VERBS
+            or cmd.verb in DAVINCI_VERBS
+            or cmd.verb in BROWSER_CDP_VERBS
+        ):
             return Verdict("allow")
         if cmd.verb in TEXT_VERBS or cmd.verb in PASTE_VERBS:
             text = cmd.args["text"]

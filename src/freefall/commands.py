@@ -46,8 +46,21 @@ WB_VERBS = {
     "wb_open", "wb_clarify", "wb_clear", "wb_text", "wb_ellipse", "wb_box", "wb_arrow", "wb_line", "wb_plot",
     "wb_graph",
 }
-OFFICE_VERBS = {"excel_redesign", "word_polish"}
+OFFICE_VERBS = {
+    "excel_redesign",
+    "excel_add_totals",
+    "excel_clean_data",
+    "excel_add_chart",
+    "word_polish",
+    "word_insert_section",
+    "word_add_toc",
+    "ppt_polish",
+}
 OFFICE_THEMES = frozenset({"navy", "slate", "forest"})
+EXCEL_CHART_TYPES = frozenset({"column", "bar", "line", "pie"})
+DAVINCI_VERBS = {"davinci_captions", "davinci_silences", "davinci_marker", "davinci_punch_in"}
+BROWSER_CDP_VERBS = {"browser_inspect"}
+CODE_PATCH_VERBS = {"code_patch"}
 WB_WIDTH = 1000
 WB_HEIGHT = 600
 WB_COLORS = frozenset({"cyan", "green", "yellow", "orange", "pink", "red", "blue", "white"})
@@ -60,7 +73,7 @@ VERBS = {
     "move", "click", "double", "drag", "scroll", "type", "paste", "press", "hold", "release",
     "wait", "inspect", "switch_display", "say", "done", "task", "note", "escalate_drive",
     "point", "focus", "open", "ink",
-} | INK_VERBS | WB_VERBS | OFFICE_VERBS
+} | INK_VERBS | WB_VERBS | OFFICE_VERBS | DAVINCI_VERBS | BROWSER_CDP_VERBS | CODE_PATCH_VERBS
 VERB_ALIASES = {
     "doubleclick": "double", "double_click": "double", "dblclick": "double",
     "rightclick": "click", "right_click": "click", "mouse_move": "move", "hover": "move",
@@ -71,7 +84,13 @@ VERB_ALIASES = {
 # Element commands (internal verbs; the wire line is `press #N`, `type #N "..."`,
 # `focus #N`). They act on an accessibility element by its id in the table.
 ELEMENT_VERBS = {"el_press", "el_type", "el_focus"}
-MUTATING = {"click", "double", "drag", "type", "paste", "press", "hold", "scroll", "open"} | ELEMENT_VERBS | OFFICE_VERBS
+MUTATING = (
+    {"click", "double", "drag", "type", "paste", "press", "hold", "scroll", "open"}
+    | ELEMENT_VERBS
+    | OFFICE_VERBS
+    | DAVINCI_VERBS
+    | CODE_PATCH_VERBS
+)
 POINTER = {"move", "click", "double", "drag", "scroll", "inspect"}
 # Guide mode shows, it never acts: `point X Y` (point_at), `point #N`
 # (el_point), ink and `wb_*` only draw on the client's overlay/blackboard.
@@ -83,7 +102,7 @@ COORD_VERBS = POINTER | {"point_at", "circle", "arrow", "highlight"}
 # Everything Guide mode lets through. Anything else (including `open`) is
 # refused in code (brain and client), so a verb added later is refused until
 # it is listed here.
-GUIDE_VERBS = {"say", "done", "note", "task", "wait", "inspect", "switch_display"} | SHOW_VERBS
+GUIDE_VERBS = {"say", "done", "note", "task", "wait", "inspect", "switch_display"} | SHOW_VERBS | BROWSER_CDP_VERBS
 STRING_VERBS = {"type", "paste", "say", "done", "note", "escalate_drive", "point", "open"}
 MAX_WAIT_MS = 10_000
 MAX_DISPLAY_ID = 16
@@ -770,12 +789,126 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
         return _wb_line(verb, rest, raw, index)
 
     if verb in OFFICE_VERBS:
-        theme = rest.strip().strip('"').strip("'").lower() if rest else "navy"
-        if not theme:
-            theme = "navy"
-        if theme not in OFFICE_THEMES:
-            return bad(f"{verb} theme must be navy, slate, or forest")
-        return Command(verb, {"theme": theme}, f"{verb} {theme}", index)
+        if verb in {"excel_redesign", "word_polish", "ppt_polish"}:
+            theme = rest.strip().strip('"').strip("'").lower() if rest else "navy"
+            if not theme:
+                theme = "navy"
+            if theme not in OFFICE_THEMES:
+                return bad(f"{verb} theme must be navy, slate, or forest")
+            return Command(verb, {"theme": theme}, f"{verb} {theme}", index)
+        if verb in {"excel_clean_data", "word_add_toc"}:
+            if rest.strip():
+                return bad(f"{verb} takes no arguments")
+            return Command(verb, {}, verb, index)
+        if verb == "excel_add_totals":
+            if not rest.strip():
+                return Command(verb, {"label": "Total"}, verb, index)
+            toks = _tokenize_wb(rest)
+            if toks is None or len(toks) > 1:
+                return bad('excel_add_totals takes an optional quoted label: excel_add_totals ["Total"]')
+            lbl = toks[0][0].strip() or "Total"
+            return Command(verb, {"label": lbl}, f"excel_add_totals {quote(lbl)}", index)
+        if verb == "excel_add_chart":
+            toks = _tokenize_wb(rest) if rest.strip() else []
+            if toks is None:
+                return bad("unterminated quoted string")
+            ctype = "column"
+            title = ""
+            if len(toks) >= 1 and not toks[0][1]:
+                cand = toks[0][0].lower()
+                if cand not in EXCEL_CHART_TYPES:
+                    return bad("excel_add_chart type must be column, bar, line, or pie")
+                ctype = cand
+                if len(toks) >= 2:
+                    title = toks[1][0].strip()
+            elif len(toks) == 1 and toks[0][1]:
+                title = toks[0][0].strip()
+            elif len(toks) > 2:
+                return bad('excel_add_chart takes [column|bar|line|pie] ["Title"]')
+            raw_fmt = f"excel_add_chart {ctype}" + (f" {quote(title)}" if title else "")
+            return Command(verb, {"chart_type": ctype, "title": title}, raw_fmt, index)
+        if verb == "word_insert_section":
+            toks = _tokenize_wb(rest)
+            if toks is None or len(toks) < 2 or not toks[0][1] or not toks[1][1]:
+                return bad('word_insert_section needs "Heading" "Body text" [start|end]')
+            heading = toks[0][0].strip()
+            body = toks[1][0]
+            pos = "end"
+            if len(toks) >= 3:
+                p = toks[2][0].strip().lower()
+                if p not in {"start", "end"}:
+                    return bad("word_insert_section position must be start or end")
+                pos = p
+            if not heading and not body.strip():
+                return bad("word_insert_section needs heading or body")
+            if len(body) > MAX_PASTE_CHARS:
+                return bad(f"word_insert_section body longer than {MAX_PASTE_CHARS} chars")
+            raw_fmt = f"word_insert_section {quote(heading)} {quote(body)}" + (f" {pos}" if pos != "end" else "")
+            return Command(verb, {"heading": heading, "body": body, "position": pos}, raw_fmt, index)
+
+    if verb in DAVINCI_VERBS:
+        if verb in {"davinci_captions", "davinci_silences"}:
+            toks = _tokenize_wb(rest) if rest.strip() else []
+            if toks is None:
+                return bad("unterminated quoted string")
+            media_path = toks[0][0].strip() if toks else ""
+            raw_fmt = f"{verb} {quote(media_path)}" if media_path else verb
+            return Command(verb, {"media_path": media_path}, raw_fmt, index)
+        if verb == "davinci_punch_in":
+            pct = 15.0
+            if rest.strip():
+                try:
+                    pct = float(rest.strip().rstrip("%"))
+                except ValueError:
+                    return bad("davinci_punch_in needs a percentage number (e.g. davinci_punch_in 15)")
+            if not -50.0 <= pct <= 150.0:
+                return bad("davinci_punch_in percentage must be between -50 and 150")
+            pct_str = str(int(pct)) if float(pct).is_integer() else f"{pct:g}"
+            return Command(verb, {"zoom_percent": pct}, f"davinci_punch_in {pct_str}", index)
+        if verb == "davinci_marker":
+            toks = _tokenize_wb(rest) if rest.strip() else []
+            if toks is None:
+                return bad("unterminated quoted string")
+            color = "Blue"
+            name = "Marker"
+            note = ""
+            if len(toks) >= 1 and not toks[0][1]:
+                color = toks[0][0].strip() or "Blue"
+                if len(toks) >= 2:
+                    name = toks[1][0].strip() or "Marker"
+                if len(toks) >= 3:
+                    note = toks[2][0].strip()
+            elif len(toks) >= 1 and toks[0][1]:
+                name = toks[0][0].strip() or "Marker"
+                if len(toks) >= 2:
+                    note = toks[1][0].strip()
+            raw_fmt = f"davinci_marker {color} {quote(name)}" + (f" {quote(note)}" if note else "")
+            return Command(verb, {"color": color, "name": name, "note": note}, raw_fmt, index)
+
+    if verb in BROWSER_CDP_VERBS:
+        query = ""
+        if rest.strip():
+            if _unterminated_quote(rest):
+                return bad("unterminated quoted string")
+            query = _unquote(rest).strip()
+        raw_fmt = f"browser_inspect {quote(query)}" if query else "browser_inspect"
+        return Command(verb, {"query": query}, raw_fmt, index)
+
+    if verb in CODE_PATCH_VERBS:
+        toks = _tokenize_wb(rest)
+        if toks is None or len(toks) != 3 or not (toks[0][1] and toks[1][1] and toks[2][1]):
+            return bad('code_patch needs "relative/path" "find_text" "replace_text"')
+        path_s, find_s, repl_s = toks[0][0].strip(), toks[1][0], toks[2][0]
+        if not path_s or not find_s:
+            return bad("code_patch path and find_text cannot be empty")
+        if len(find_s) > MAX_PASTE_CHARS or len(repl_s) > MAX_PASTE_CHARS:
+            return bad(f"code_patch snippets must be at most {MAX_PASTE_CHARS} chars")
+        return Command(
+            verb,
+            {"path": path_s, "find": find_s, "replace": repl_s},
+            f"code_patch {quote(path_s)} {quote(find_s)} {quote(repl_s)}",
+            index,
+        )
 
     if verb in STRING_VERBS:
         quoted = len(rest) >= 2 and rest[0] in "\"'" and rest[-1] == rest[0]

@@ -202,6 +202,8 @@ namespace FreefallWindows
         private readonly TextBox _logBox;
         private readonly ContextMenuStrip _trayMenu;
         private readonly ToolStripMenuItem _trayModeMenuItem;
+        private readonly ToolStripMenuItem _trayMonitorMenuItem;
+        private readonly ToolStripMenuItem _trayStartWithWindowsItem;
         private readonly ToolStripMenuItem _trayHandsFreeItem;
         private readonly ToolStripMenuItem _trayMiniHudItem;
         private readonly ToolStripMenuItem _trayWatchItem;
@@ -1262,6 +1264,7 @@ namespace FreefallWindows
                 ShowCheckMargin = true
             };
             _trayMenu.Items.Add("Open Updraft", null, delegate { TogglePopoverVisibility(); });
+            _trayMenu.Items.Add("Quick Actions (Ctrl+K)...", null, delegate { OpenQuickActionsMenu(); });
             _trayMenu.Items.Add("-");
 
             _trayModeMenuItem = new ToolStripMenuItem("Mode")
@@ -1290,6 +1293,22 @@ namespace FreefallWindows
                 _trayModeMenuItem.DropDownItems.Add(mi);
             }
             _trayMenu.Items.Add(_trayModeMenuItem);
+
+            _trayMonitorMenuItem = new ToolStripMenuItem("Monitor")
+            {
+                BackColor = FreefallTheme.SurfaceElevated,
+                ForeColor = FreefallTheme.Ink
+            };
+            var monDropDown = _trayMonitorMenuItem.DropDown as ToolStripDropDownMenu;
+            if (monDropDown != null)
+            {
+                monDropDown.ShowImageMargin = false;
+                monDropDown.ShowCheckMargin = true;
+                monDropDown.BackColor = FreefallTheme.SurfaceElevated;
+                monDropDown.ForeColor = FreefallTheme.Ink;
+            }
+            _trayMonitorMenuItem.DropDownOpening += delegate { RebuildTrayMonitorSubmenu(); };
+            _trayMenu.Items.Add(_trayMonitorMenuItem);
 
             _trayHandsFreeItem = new ToolStripMenuItem("Hands-Free Voice (Ctrl+Shift+M)")
             {
@@ -1351,6 +1370,19 @@ namespace FreefallWindows
             };
             _trayCheckUpdatesItem.Click += delegate { OnTrayCheckUpdatesClicked(); };
             _trayMenu.Items.Add(_trayCheckUpdatesItem);
+
+            _trayStartWithWindowsItem = new ToolStripMenuItem("Start with Windows")
+            {
+                Checked = IsStartWithWindowsEnabled(),
+                BackColor = FreefallTheme.SurfaceElevated,
+                ForeColor = FreefallTheme.Ink
+            };
+            _trayStartWithWindowsItem.Click += delegate { ToggleStartWithWindows(); };
+            _trayMenu.Items.Add(_trayStartWithWindowsItem);
+            _trayMenu.Opening += delegate
+            {
+                try { _trayStartWithWindowsItem.Checked = IsStartWithWindowsEnabled(); } catch { }
+            };
             _trayMenu.Items.Add("-");
             _trayMenu.Items.Add("Quit Updraft", null, delegate { QuitApp(); });
 
@@ -5916,11 +5948,117 @@ namespace FreefallWindows
             });
         }
 
+        private static bool IsStartWithWindowsEnabled()
+        {
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", false))
+                {
+                    if (key == null) return false;
+                    object val = key.GetValue("Updraft");
+                    return val != null && !string.IsNullOrWhiteSpace(val.ToString());
+                }
+            }
+            catch { return false; }
+        }
+
+        private void ToggleStartWithWindows()
+        {
+            bool enable = !IsStartWithWindowsEnabled();
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
+                {
+                    if (key != null)
+                    {
+                        if (enable)
+                        {
+                            string exePath = Application.ExecutablePath;
+                            key.SetValue("Updraft", "\"" + exePath + "\"");
+                        }
+                        else
+                        {
+                            key.DeleteValue("Updraft", false);
+                        }
+                    }
+                }
+                _trayStartWithWindowsItem.Checked = IsStartWithWindowsEnabled();
+                AddStatusNote(enable ? "Start with Windows enabled" : "Start with Windows disabled");
+            }
+            catch (Exception ex)
+            {
+                AppendLog("[startup toggle error] " + ex.Message);
+            }
+        }
+
+        private void RebuildTrayMonitorSubmenu()
+        {
+            if (_trayMonitorMenuItem == null) return;
+            _trayMonitorMenuItem.DropDownItems.Clear();
+
+            var autoItem = new ToolStripMenuItem("Auto (Smart)")
+            {
+                Checked = (_settings.CaptureDisplayId == 0),
+                BackColor = FreefallTheme.SurfaceElevated,
+                ForeColor = FreefallTheme.Ink
+            };
+            autoItem.Click += delegate { SelectCaptureDisplayAsync(0); };
+            _trayMonitorMenuItem.DropDownItems.Add(autoItem);
+
+            var allItem = new ToolStripMenuItem("All Monitors")
+            {
+                Checked = (_settings.CaptureDisplayId == -1),
+                BackColor = FreefallTheme.SurfaceElevated,
+                ForeColor = FreefallTheme.Ink
+            };
+            allItem.Click += delegate { SelectCaptureDisplayAsync(-1); };
+            _trayMonitorMenuItem.DropDownItems.Add(allItem);
+
+            List<DisplayAppSummary> displays;
+            try { displays = Win32.ListDisplaysWithApps(); }
+            catch { displays = new List<DisplayAppSummary>(); }
+
+            if (displays.Count > 0)
+            {
+                _trayMonitorMenuItem.DropDownItems.Add("-");
+                for (int i = 0; i < displays.Count; i++)
+                {
+                    DisplayAppSummary d = displays[i];
+                    if (d == null) continue;
+                    int targetId = d.Id;
+                    string pos = string.IsNullOrWhiteSpace(d.PositionTag) ? "" : (" \u00B7 " + d.PositionTag.Trim());
+                    var monItem = new ToolStripMenuItem(("Monitor " + d.Id + pos).Replace("&", "&&"))
+                    {
+                        Checked = (_settings.CaptureDisplayId == targetId),
+                        BackColor = FreefallTheme.SurfaceElevated,
+                        ForeColor = FreefallTheme.Ink
+                    };
+                    monItem.Click += delegate { SelectCaptureDisplayAsync(targetId); };
+                    _trayMonitorMenuItem.DropDownItems.Add(monItem);
+                }
+            }
+        }
+
         private void OnConfirmRequested(ConfirmPromptEvent req)
         {
             SafeUi(() =>
             {
                 _overlay.Buddy.SetState(BuddyState.Waiting, "Waiting for you");
+                bool isPatchDiff = req != null && !string.IsNullOrEmpty(req.Summary) &&
+                                   req.Summary.StartsWith("PATCH_DIFF:", StringComparison.Ordinal);
+                if (isPatchDiff)
+                {
+                    var diffDlg = new CodePatchDiffDialog(req);
+                    diffDlg.Decided += async approved =>
+                    {
+                        double waitedMs = Math.Max(0.0, diffDlg.ElapsedWaitSeconds * 1000.0);
+                        if (waitedMs > 0.0) _pendingConfirmWaitedMs = waitedMs;
+                        AddStatusNote(approved ? "Applied code fix" : "Cancelled code fix");
+                        await _client.SendConfirmReplyAsync(req.ConfirmId, approved);
+                    };
+                    diffDlg.Show();
+                    return;
+                }
                 Point tip = new Point((int)_overlay.Buddy.Tip.X, (int)_overlay.Buddy.Tip.Y);
                 var dlg = new ConfirmDialog(req, _settings.CountdownSec, tip, true);
                 dlg.Decided += async approved =>

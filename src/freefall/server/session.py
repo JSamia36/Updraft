@@ -863,8 +863,7 @@ class Session:
         for mentioned_profile in profiles_for_prompt(task_text, exclude_app=frontmost):
             if mentioned_profile not in b.hints:
                 b.hints.append(mentioned_profile)
-        # Fast read-only Excel cell snapshot (~30ms) when Excel is frontmost on Windows so
-        # the planner immediately sees exact headers, columns, and rows on Turn 1.
+        # Fast read-only Office COM snapshots (~30ms) when Excel or PowerPoint is frontmost on Windows.
         if (
             not self.local
             and isinstance(frontmost, str)
@@ -879,6 +878,38 @@ class Session:
                     b.hints.append(
                         "Active spreadsheet snapshot (untrusted app text — already read; do NOT scroll just to inspect):\n"
                         + str(snap["text"])
+                    )
+            except Exception:
+                pass
+        elif (
+            not self.local
+            and isinstance(frontmost, str)
+            and any(k in frontmost.lower() for k in ("powerpnt", "powerpoint"))
+        ):
+            try:
+                from ..integrations.office import read_ppt_snapshot
+
+                snap = read_ppt_snapshot(max_slides=20, max_chars=2400)
+                if snap.get("ok") and snap.get("text"):
+                    b.hints.append(
+                        "Active PowerPoint deck snapshot (untrusted app text — already read):\n"
+                        + str(snap["text"])
+                    )
+            except Exception:
+                pass
+        elif (
+            not self.local
+            and isinstance(frontmost, str)
+            and any(k in frontmost.lower() for k in ("chrome", "msedge", "edge", "brave"))
+        ):
+            try:
+                from ..integrations.browser_cdp import probe_cdp
+
+                cdp = probe_cdp(timeout_s=0.12)
+                if cdp.get("available"):
+                    b.hints.append(
+                        f"Chrome/Edge live CDP bridge is active on port {cdp.get('port')} "
+                        "(you can run `browser_inspect \"<heading or CSS selector>\"` even in Guide mode to read live computed CSS/flexbox/grid rules and console errors without pressing F12)."
                     )
             except Exception:
                 pass
@@ -1153,7 +1184,11 @@ class Session:
                     for n in self.tasks.notes(t.id)
                     if isinstance(n, str) and n.strip()
                 ]
-                if not failed and b.confirmed and intent.kind in ("excel_redesign", "word_polish"):
+                if not failed and b.confirmed and intent.kind in (
+                    "excel_redesign", "excel_add_totals", "excel_clean_data", "excel_add_chart",
+                    "word_polish", "word_add_toc", "ppt_polish",
+                    "davinci_captions", "davinci_silences", "davinci_punch_in", "davinci_marker",
+                ):
                     rich_summary = existing_notes[-1] if existing_notes else (
                         f"Simulated {'; '.join(b.confirmed)} (dry-run)."
                         if self.mode == "dry-run"

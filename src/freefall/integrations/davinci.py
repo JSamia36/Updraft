@@ -375,6 +375,24 @@ def davinci_action(action: str, **kwargs: Any) -> dict[str, Any]:
         return davinci_status()
     if act in {"project_summary", "summary"}:
         return get_project_summary()
+    if act in {"generate_captions", "auto_captions", "captions", "subtitles"}:
+        return generate_subtitles_srt(
+            media_path=kwargs.get("media_path"),
+            language=str(kwargs.get("language") or "en"),
+            model=str(kwargs.get("model") or "base.en"),
+            import_to_resolve=bool(kwargs.get("import_to_resolve", True)),
+            out_path=kwargs.get("out_path"),
+        )
+    if act in {"detect_silences", "silences", "jumpcut_markers"}:
+        return mark_silences_in_resolve(
+            media_path=kwargs.get("media_path"),
+            threshold_db=float(kwargs.get("threshold_db", -35.0)),
+            min_silence_s=float(kwargs.get("min_silence_s", 0.75)),
+            color=str(kwargs.get("color") or "Red"),
+            add_markers=bool(kwargs.get("add_markers", True)),
+        )
+    if act in {"punch_in", "zoom_clip"}:
+        return punch_in_clip(zoom_percent=float(kwargs.get("zoom_percent", 15.0)))
     if act not in {"open_page", "add_marker", "list_timelines", "create_timeline"}:
         return {
             "available": False,
@@ -485,4 +503,365 @@ def davinci_action(action: str, **kwargs: Any) -> dict[str, Any]:
         "color": color,
         "name": name,
         "note": note,
+        "summary": f"Added {color} marker '{name}' at frame {frame_id}." if ok else "Could not add marker.",
+    }
+
+
+# ------------------------------------------------------------------ Local Auto-Captions, Silence Detection & Punch-In
+def _format_srt_timestamp(seconds: float) -> str:
+    ms_total = max(0, int(round(float(seconds) * 1000.0)))
+    hours, rem = divmod(ms_total, 3600_000)
+    minutes, rem = divmod(rem, 60_000)
+    secs, ms = divmod(rem, 1000)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d},{ms:03d}"
+
+
+def format_srt(segments: list[tuple[float, float, str]]) -> str:
+    """Format `(start_s, end_s, text)` tuples into a standard UTF-8 SubRip (.srt) string."""
+    blocks: list[str] = []
+    idx = 0
+    for start, end, text in segments:
+        cleaned = re.sub(r"\s+", " ", (text or "").strip())
+        if not cleaned:
+            continue
+        idx += 1
+        s0 = max(0.0, float(start))
+        s1 = max(s0 + 0.05, float(end))
+        blocks.append(f"{idx}\n{_format_srt_timestamp(s0)} --> {_format_srt_timestamp(s1)}\n{cleaned}\n")
+    return "\n".join(blocks)
+
+
+def _active_clip_media_info(resolve: Any) -> tuple[str | None, float, int]:
+    """Return `(file_path, fps, start_frame)` for the active clip in Resolve, or `(None, 24.0, 0)`."""
+    pm = _safe_call(resolve, "GetProjectManager")
+    proj = _safe_call(pm, "GetCurrentProject") if pm is not None else None
+    tl = _safe_call(proj, "GetCurrentTimeline") if proj is not None else None
+    if tl is None:
+        return None, 24.0, 0
+    fps = _parse_fps(_safe_call(tl, "GetSetting", "timelineFrameRate")) or 24.0
+    item = _safe_call(tl, "GetCurrentVideoItem")
+    if item is None:
+        items = _safe_call(tl, "GetItemListInTrack", "video", 1) or _safe_call(tl, "GetItemListInTrack", "audio", 1)
+        if isinstance(items, (list, tuple)) and items:
+            item = items[0]
+    if item is None:
+        return None, fps, 0
+    mp_item = _safe_call(item, "GetMediaPoolItem")
+    fp = _safe_call(mp_item, "GetClipProperty", "File Path") if mp_item is not None else None
+    start_f = _safe_call(item, "GetStart")
+    return (str(fp).strip() if isinstance(fp, str) and fp.strip() else None), fps, int(start_f or 0)
+
+
+def _default_export_dir() -> Path:
+    base = Path.home() / ".freefall" / "exports"
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def generate_subtitles_srt(
+    media_path: str | None = None,
+    *,
+    language: str = "en",
+    model: str = "base.en",
+    import_to_resolve: bool = True,
+    out_path: str | None = None,
+    transcriber: Any | None = None,
+) -> dict[str, Any]:
+    """Generate a local SubRip (.srt) caption track via faster-whisper and optionally import into Resolve."""
+    resolve = None
+    if not media_path:
+        resolve, reason = _connect()
+        if resolve is None:
+            return {
+                "ok": False,
+                "available": False,
+                "error": f"No media_path provided and {reason}",
+                "note": FALLBACK_NOTE,
+            }
+        media_path, _, _ = _active_clip_media_info(resolve)
+        if not media_path:
+            return {
+                "ok": False,
+                "available": True,
+                "error": "Could not find a media clip on the active DaVinci Resolve timeline",
+            }
+
+    src = Path(media_path)
+    if not src.is_file():
+        return {"ok": False, "error": f"Media file not found: {src}"}
+
+    try:
+        if transcriber is not None:
+            raw_segments = list(transcriber(str(src), language))
+        else:
+            from faster_whisper import WhisperModel  # type: ignore
+
+            wm = WhisperModel(model, device="cpu", compute_type="int8")
+            seg_iter, _ = wm.transcribe(str(src), language=language or None, vad_filter=True)
+            raw_segments = [
+                (float(s.start), float(s.end), str(s.text or "").strip())
+                for s in seg_iter
+            ]
+    except Exception as exc:
+        return {"ok": False, "error": f"Local Whisper captioning failed ({type(exc).__name__}: {exc})"}
+
+    srt_text = format_srt(raw_segments)
+    if not srt_text.strip():
+        return {"ok": False, "error": "No speech segments detected for captions"}
+
+    if out_path:
+        dest = Path(out_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        candidate = src.with_suffix(".srt")
+        try:
+            candidate.parent.mkdir(parents=True, exist_ok=True)
+            dest = candidate
+        except OSError:
+            dest = _default_export_dir() / (src.stem + ".srt")
+    dest.write_text(srt_text, encoding="utf-8")
+
+    imported = False
+    if import_to_resolve:
+        if resolve is None:
+            resolve, _ = _connect()
+        if resolve is not None:
+            ms = _safe_call(resolve, "GetMediaStorage")
+            if ms is not None:
+                res = _safe_call(ms, "AddItemListToMediaPool", [str(dest)])
+                imported = bool(res)
+
+    cue_count = sum(1 for _, _, txt in raw_segments if (txt or "").strip())
+    summary = (
+        f"Generated {cue_count} caption cue(s) in {dest.name}"
+        + (" and imported into DaVinci Media Pool." if imported else f" (saved to {dest}).")
+    )
+    return {
+        "ok": True,
+        "srt_path": str(dest),
+        "cues": cue_count,
+        "imported_to_resolve": imported,
+        "summary": summary,
+    }
+
+
+def _decode_mono_audio(media_path: str, target_sr: int = 16000) -> tuple[Any, int]:
+    """Decode mono float32 samples `[-1, 1]` from WAV (stdlib) or any audio/video container (PyAV)."""
+    import numpy as np
+
+    src = Path(media_path)
+    if src.suffix.lower() == ".wav":
+        import wave
+
+        with wave.open(str(src), "rb") as wf:
+            sr = wf.getframerate()
+            n_ch = wf.getnchannels()
+            sw = wf.getsampwidth()
+            raw = wf.readframes(wf.getnframes())
+        if sw == 2:
+            arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+        elif sw == 1:
+            arr = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+        else:
+            arr = np.frombuffer(raw, dtype=np.int32).astype(np.float32) / 2147483648.0
+        if n_ch > 1:
+            arr = arr.reshape(-1, n_ch).mean(axis=1)
+        return arr, sr
+
+    import av  # type: ignore
+
+    chunks: list[Any] = []
+    resampler = av.AudioResampler(format="flt", layout="mono", rate=target_sr)
+    with av.open(str(src)) as container:
+        audio_stream = next((s for s in container.streams if s.type == "audio"), None)
+        if audio_stream is None:
+            raise ValueError("Media file contains no audio track")
+        for frame in container.decode(audio_stream):
+            for out_frame in resampler.resample(frame):
+                arr = out_frame.to_ndarray()
+                chunks.append(arr.reshape(-1).astype(np.float32))
+    if not chunks:
+        return np.zeros(0, dtype=np.float32), target_sr
+    return np.concatenate(chunks), target_sr
+
+
+def detect_audio_silences(
+    media_path: str,
+    *,
+    threshold_db: float = -35.0,
+    min_silence_s: float = 0.75,
+    window_ms: int = 50,
+) -> dict[str, Any]:
+    """Detect contiguous silent/dead-air spans locally using RMS dBFS windows."""
+    import numpy as np
+
+    src = Path(media_path)
+    if not src.is_file():
+        return {"ok": False, "error": f"Media file not found: {src}"}
+    try:
+        samples, sr = _decode_mono_audio(str(src))
+    except Exception as exc:
+        return {"ok": False, "error": f"Audio decode failed ({type(exc).__name__}: {exc})"}
+
+    if len(samples) == 0 or sr <= 0:
+        return {"ok": True, "silences": [], "total_silence_s": 0.0, "duration_s": 0.0}
+
+    win = max(1, int(sr * max(10, window_ms) / 1000.0))
+    n_wins = len(samples) // win
+    if n_wins <= 0:
+        return {"ok": True, "silences": [], "total_silence_s": 0.0, "duration_s": round(len(samples) / sr, 3)}
+
+    trimmed = samples[: n_wins * win].reshape(n_wins, win)
+    rms = np.sqrt(np.mean(trimmed * trimmed, axis=1) + 1e-12)
+    db = 20.0 * np.log10(rms)
+    silent_mask = db < float(threshold_db)
+
+    silences: list[dict[str, float]] = []
+    win_s = win / float(sr)
+    start_idx: int | None = None
+    for idx, is_sil in enumerate(silent_mask):
+        if is_sil and start_idx is None:
+            start_idx = idx
+        elif not is_sil and start_idx is not None:
+            dur = (idx - start_idx) * win_s
+            if dur >= float(min_silence_s):
+                silences.append(
+                    {
+                        "start": round(start_idx * win_s, 3),
+                        "end": round(idx * win_s, 3),
+                        "duration": round(dur, 3),
+                    }
+                )
+            start_idx = None
+    if start_idx is not None:
+        dur = (n_wins - start_idx) * win_s
+        if dur >= float(min_silence_s):
+            silences.append(
+                {
+                    "start": round(start_idx * win_s, 3),
+                    "end": round(n_wins * win_s, 3),
+                    "duration": round(dur, 3),
+                }
+            )
+
+    total_sil = round(sum(s["duration"] for s in silences), 2)
+    return {
+        "ok": True,
+        "media_path": str(src),
+        "duration_s": round(len(samples) / float(sr), 2),
+        "threshold_db": float(threshold_db),
+        "min_silence_s": float(min_silence_s),
+        "silences": silences,
+        "total_silence_s": total_sil,
+    }
+
+
+def mark_silences_in_resolve(
+    media_path: str | None = None,
+    *,
+    threshold_db: float = -35.0,
+    min_silence_s: float = 0.75,
+    color: str = "Red",
+    add_markers: bool = True,
+) -> dict[str, Any]:
+    """Detect dead-air silences locally and optionally drop timeline markers in DaVinci Resolve."""
+    resolve = None
+    fps = 24.0
+    if not media_path:
+        resolve, reason = _connect()
+        if resolve is None:
+            return {
+                "ok": False,
+                "available": False,
+                "error": f"No media_path provided and {reason}",
+                "note": FALLBACK_NOTE,
+            }
+        media_path, fps, _ = _active_clip_media_info(resolve)
+        if not media_path:
+            return {
+                "ok": False,
+                "available": True,
+                "error": "Could not find a media clip on the active DaVinci Resolve timeline",
+            }
+
+    det = detect_audio_silences(media_path, threshold_db=threshold_db, min_silence_s=min_silence_s)
+    if not det.get("ok"):
+        return det
+
+    silences = det["silences"]
+    markers_added = 0
+    if add_markers and silences:
+        if resolve is None:
+            resolve, _ = _connect()
+        if resolve is not None:
+            pm = _safe_call(resolve, "GetProjectManager")
+            proj = _safe_call(pm, "GetCurrentProject") if pm is not None else None
+            tl = _safe_call(proj, "GetCurrentTimeline") if proj is not None else None
+            if tl is not None:
+                fps = _parse_fps(_safe_call(tl, "GetSetting", "timelineFrameRate")) or fps
+                marker_color = VALID_MARKER_COLORS.get((color or "red").strip().lower(), "Red")
+                for idx, span in enumerate(silences[:100], 1):
+                    frame_off = max(0, int(round(span["start"] * fps)))
+                    dur_frames = max(1, int(round(span["duration"] * fps)))
+                    if _safe_call(
+                        tl,
+                        "AddMarker",
+                        frame_off,
+                        marker_color,
+                        f"Silence {idx}",
+                        f"Dead air {span['duration']:.2f}s ({span['start']:.2f}s–{span['end']:.2f}s)",
+                        dur_frames,
+                    ):
+                        markers_added += 1
+
+    summary = (
+        f"Found {len(silences)} silent pause(s) totaling {det['total_silence_s']:.1f}s"
+        + (f" and placed {markers_added} timeline marker(s) in DaVinci Resolve." if markers_added else ".")
+    )
+    return {
+        **det,
+        "markers_added": markers_added,
+        "summary": summary,
+    }
+
+
+def punch_in_clip(zoom_percent: float = 15.0) -> dict[str, Any]:
+    """Apply a clean zoom punch-in (e.g. +15% -> 1.15x) to the current video clip in DaVinci Resolve."""
+    resolve, reason = _connect()
+    if resolve is None:
+        return {
+            "ok": False,
+            "available": False,
+            "error": reason,
+            "note": FALLBACK_NOTE,
+        }
+    pm = _safe_call(resolve, "GetProjectManager")
+    proj = _safe_call(pm, "GetCurrentProject") if pm is not None else None
+    tl = _safe_call(proj, "GetCurrentTimeline") if proj is not None else None
+    if tl is None:
+        return {"ok": False, "available": True, "error": "No active DaVinci Resolve timeline"}
+    item = _safe_call(tl, "GetCurrentVideoItem")
+    if item is None:
+        return {"ok": False, "available": True, "error": "No video clip under the playhead"}
+
+    try:
+        pct = max(-50.0, min(150.0, float(zoom_percent)))
+    except (TypeError, ValueError):
+        pct = 15.0
+    cur_x = _safe_call(item, "GetProperty", "ZoomX")
+    cur_y = _safe_call(item, "GetProperty", "ZoomY")
+    base_x = float(cur_x) if isinstance(cur_x, (int, float)) and cur_x > 0 else 1.0
+    base_y = float(cur_y) if isinstance(cur_y, (int, float)) and cur_y > 0 else 1.0
+    factor = 1.0 + (pct / 100.0)
+    new_x = round(max(0.5, min(3.0, base_x * factor)), 3)
+    new_y = round(max(0.5, min(3.0, base_y * factor)), 3)
+    ok_x = bool(_safe_call(item, "SetProperty", "ZoomX", new_x))
+    ok_y = bool(_safe_call(item, "SetProperty", "ZoomY", new_y))
+    ok = ok_x or ok_y
+    return {
+        "ok": ok,
+        "available": True,
+        "zoom_x": new_x,
+        "zoom_y": new_y,
+        "summary": f"Applied {pct:+.0f}% punch-in on the current clip (Zoom {new_x:.2f}x)." if ok else "Could not update clip zoom.",
     }

@@ -1543,6 +1543,30 @@ namespace FreefallWindows
                             Console.Error.WriteLine("FAIL: WhiteboardForm.BeautifyMathTypography altered non-math text: " + keptIp);
                             return 127;
                         }
+                        using (var wbExportTest = new WhiteboardForm())
+                        {
+                            wbExportTest.LoadSampleVisualLesson(true);
+                            string htmlSheet = wbExportTest.BuildStudySheetHtml();
+                            if (string.IsNullOrEmpty(htmlSheet) ||
+                                htmlSheet.IndexOf("data:image/png;base64,", StringComparison.Ordinal) < 0 ||
+                                htmlSheet.IndexOf("Step 1 of", StringComparison.Ordinal) < 0)
+                            {
+                                Console.Error.WriteLine("FAIL: WhiteboardForm.BuildStudySheetHtml invalid output");
+                                return 128;
+                            }
+                        }
+                        using (var patchDlg = new CodePatchDiffDialog(new ConfirmPromptEvent
+                        {
+                            ConfirmId = "self-test-patch",
+                            Summary = "PATCH_DIFF:app.py (+1/-1 lines)\n--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-old = 1\n+new = 2"
+                        }))
+                        {
+                            if (patchDlg.Text.IndexOf("app.py", StringComparison.OrdinalIgnoreCase) < 0)
+                            {
+                                Console.Error.WriteLine("FAIL: CodePatchDiffDialog title missing filename");
+                                return 129;
+                            }
+                        }
 
                         var sampleRoutines = new List<SavedRoutine>
                         {

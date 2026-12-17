@@ -6,6 +6,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Globalization;
+using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
@@ -433,6 +434,8 @@ namespace FreefallWindows
         private readonly BoardPillButton _clearMineBtn;
         private readonly BoardPillButton _copyNotesBtn;
         private readonly BoardPillButton _copyPngBtn;
+        private readonly BoardPillButton _exportSheetBtn;
+        private readonly Timer _exportedTimer;
 
         public event Action<string> StepNarrationRequested;
         public event Action<int, string> StepActivated;
@@ -793,6 +796,17 @@ namespace FreefallWindows
                 }
             };
 
+            _exportedTimer = new Timer { Interval = 1800 };
+            _exportedTimer.Tick += delegate
+            {
+                _exportedTimer.Stop();
+                if (_exportSheetBtn != null && !_exportSheetBtn.IsDisposed)
+                {
+                    _exportSheetBtn.Text = "Export";
+                    ApplyBoardChromeColors();
+                }
+            };
+
             _micPulseTimer = new Timer { Interval = 55 };
             _micPulseTimer.Tick += delegate
             {
@@ -1144,6 +1158,10 @@ namespace FreefallWindows
             _copyPngBtn.Click += delegate { CopyCanvasToClipboard(); };
             _toolTip.SetToolTip(_copyPngBtn, "Copy high-res blackboard PNG to clipboard");
 
+            _exportSheetBtn = MakeToolbarPill("Export", 56, 26);
+            _exportSheetBtn.Click += delegate { ExportStudySheetHtml(); };
+            _toolTip.SetToolTip(_exportSheetBtn, "Export printable step-by-step HTML/PDF study sheet");
+
             _toolbarPanel.Controls.Add(_backBtn);
             _toolbarPanel.Controls.Add(_stepCountLabel);
             _toolbarPanel.Controls.Add(_replayBtn);
@@ -1156,6 +1174,7 @@ namespace FreefallWindows
             _toolbarPanel.Controls.Add(_clearMineBtn);
             _toolbarPanel.Controls.Add(_copyNotesBtn);
             _toolbarPanel.Controls.Add(_copyPngBtn);
+            _toolbarPanel.Controls.Add(_exportSheetBtn);
 
             Controls.Add(_headerPanel);
             Controls.Add(_canvasPanel);
@@ -3432,6 +3451,115 @@ namespace FreefallWindows
             catch { }
         }
 
+        private static string HtmlEscape(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            return s.Replace("&", "&amp;")
+                    .Replace("<", "&lt;")
+                    .Replace(">", "&gt;")
+                    .Replace("\"", "&quot;");
+        }
+
+        private string RenderCurrentCanvasBase64Png(int width, int height)
+        {
+            using (var bmp = RenderCanvasToBitmap(width, height))
+            using (var ms = new MemoryStream())
+            {
+                bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+                return Convert.ToBase64String(ms.ToArray());
+            }
+        }
+
+        public string BuildStudySheetHtml()
+        {
+            string title = string.IsNullOrWhiteSpace(_lessonTitle) ? "Updraft Study Sheet" : _lessonTitle.Trim();
+            var sb = new StringBuilder();
+            sb.AppendLine("<!DOCTYPE html>");
+            sb.AppendLine("<html lang=\"en\"><head><meta charset=\"utf-8\"/>");
+            sb.AppendLine("<title>" + HtmlEscape(title) + " \u2014 Updraft Study Sheet</title>");
+            sb.AppendLine("<style>");
+            sb.AppendLine("body{margin:0;padding:28px;background:#0d1117;color:#e6edf3;font-family:'Segoe UI',system-ui,sans-serif;}");
+            sb.AppendLine(".wrap{max-width:960px;margin:0 auto;}");
+            sb.AppendLine(".hdr{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #30363d;padding-bottom:14px;margin-bottom:24px;}");
+            sb.AppendLine("h1{margin:0;font-size:24px;color:#58c4ff;} .sub{color:#8b949e;font-size:13px;margin-top:4px;}");
+            sb.AppendLine(".btn{background:#238636;color:#fff;border:none;border-radius:8px;padding:8px 16px;font-weight:600;cursor:pointer;}");
+            sb.AppendLine(".card{background:#161b22;border:1px solid #30363d;border-radius:12px;padding:18px;margin-bottom:20px;page-break-inside:avoid;}");
+            sb.AppendLine(".card h2{margin:0 0 10px 0;font-size:16px;color:#f0c674;}");
+            sb.AppendLine(".card img{width:100%;border-radius:8px;border:1px solid #30363d;display:block;margin-bottom:12px;}");
+            sb.AppendLine(".narr{font-size:14.5px;line-height:1.55;color:#dbe4ee;white-space:pre-wrap;}");
+            sb.AppendLine("@media print{body{background:#fff;color:#111;padding:12px;}.btn{display:none;}.card{background:#fff;border:1px solid #ccc;}.card h2{color:#1b365d;}.narr{color:#222;}h1{color:#1b365d;}}");
+            sb.AppendLine("</style></head><body><div class=\"wrap\">");
+            sb.AppendLine("<div class=\"hdr\"><div><h1>" + HtmlEscape(title) + "</h1><div class=\"sub\">Exported from Updraft Board &middot; " + HtmlEscape(DateTime.Now.ToString("MMM d, yyyy h:mm tt")) + "</div></div>");
+            sb.AppendLine("<button class=\"btn\" onclick=\"window.print()\">Print / Save PDF</button></div>");
+
+            int savedStep = _currentStepIndex;
+            int totalSteps = _steps.Count;
+            if (totalSteps == 0)
+            {
+                string imgB64 = RenderCurrentCanvasBase64Png(1000, 600);
+                sb.AppendLine("<div class=\"card\"><h2>Board Snapshot</h2><img src=\"data:image/png;base64," + imgB64 + "\" alt=\"Board\"/></div>");
+            }
+            else
+            {
+                for (int i = 0; i < totalSteps; i++)
+                {
+                    _currentStepIndex = i;
+                    CompleteStrokesUpTo(i);
+                    var step = _steps[i];
+                    string imgB64 = RenderCurrentCanvasBase64Png(1000, 600);
+                    string narr = (step != null && !string.IsNullOrWhiteSpace(step.Narration)) ? step.Narration.Trim() : "";
+                    sb.AppendLine("<div class=\"card\"><h2>Step " + (i + 1) + " of " + totalSteps + "</h2>");
+                    sb.AppendLine("<img src=\"data:image/png;base64," + imgB64 + "\" alt=\"Step " + (i + 1) + "\"/>");
+                    if (!string.IsNullOrEmpty(narr))
+                    {
+                        sb.AppendLine("<div class=\"narr\">" + HtmlEscape(narr) + "</div>");
+                    }
+                    sb.AppendLine("</div>");
+                }
+                _currentStepIndex = savedStep;
+            }
+
+            sb.AppendLine("</div></body></html>");
+            return sb.ToString();
+        }
+
+        private void ExportStudySheetHtml()
+        {
+            try
+            {
+                string html = BuildStudySheetHtml();
+                string docsDir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                    "Updraft Boards");
+                Directory.CreateDirectory(docsDir);
+                string rawTitle = string.IsNullOrWhiteSpace(_lessonTitle) ? "Updraft-Board" : _lessonTitle.Trim();
+                var safeSb = new StringBuilder();
+                for (int i = 0; i < rawTitle.Length && safeSb.Length < 48; i++)
+                {
+                    char ch = rawTitle[i];
+                    if (char.IsLetterOrDigit(ch) || ch == '-' || ch == '_') safeSb.Append(ch);
+                    else if (char.IsWhiteSpace(ch)) safeSb.Append('-');
+                }
+                string stem = safeSb.Length > 0 ? safeSb.ToString().Trim('-') : "Updraft-Board";
+                string fileName = stem + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".html";
+                string fullPath = Path.Combine(docsDir, fileName);
+                File.WriteAllText(fullPath, html, Encoding.UTF8);
+
+                _exportSheetBtn.Text = "Saved!";
+                _exportSheetBtn.TextColor = ResolveChalkColor("green", _darkBoard);
+                _exportSheetBtn.Invalidate();
+                _exportedTimer.Stop();
+                _exportedTimer.Start();
+
+                try
+                {
+                    Process.Start(new ProcessStartInfo(fullPath) { UseShellExecute = true });
+                }
+                catch { }
+            }
+            catch { }
+        }
+
         public void LoadSampleVisualLesson(bool completeAnimations)
         {
             ExecuteCommand(new WhiteboardCommand { Verb = "wb_open", Text = "Sample Population" });
@@ -3552,6 +3680,8 @@ namespace FreefallWindows
             StylePill(_clearMineBtn, pillFill, ink2, border);
             StylePill(_copyNotesBtn, Color.FromArgb(_darkBoard ? 34 : 22, cyan), _darkBoard ? cyan : Color.FromArgb(255, 0x03, 0x69, 0xA1), Color.FromArgb(120, cyan));
             StylePill(_copyPngBtn, Color.FromArgb(_darkBoard ? 34 : 22, orange), orange, Color.FromArgb(120, orange));
+            Color greenAccent = ResolveChalkColor("green", _darkBoard);
+            StylePill(_exportSheetBtn, Color.FromArgb(_darkBoard ? 34 : 22, greenAccent), greenAccent, Color.FromArgb(120, greenAccent));
 
             RefreshSwatchSelection();
 
@@ -3746,6 +3876,7 @@ namespace FreefallWindows
             _clarifyBtn.Location = new Point(lx, ty); lx = _clarifyBtn.Right + 6;
 
             int rx = _toolbarPanel.Width - 10;
+            _exportSheetBtn.Location = new Point(rx - _exportSheetBtn.Width, ty); rx = _exportSheetBtn.Left - 4;
             _copyPngBtn.Location = new Point(rx - _copyPngBtn.Width, ty); rx = _copyPngBtn.Left - 4;
             _copyNotesBtn.Location = new Point(rx - _copyNotesBtn.Width, ty); rx = _copyNotesBtn.Left - 4;
             _clearMineBtn.Location = new Point(rx - _clearMineBtn.Width, ty); rx = _clearMineBtn.Left - 4;

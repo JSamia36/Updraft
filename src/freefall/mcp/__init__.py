@@ -236,16 +236,28 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
 
     @m.tool()
     async def freefall_davinci(
-        action: Literal["status", "project_summary", "open_page", "add_marker", "list_timelines", "create_timeline"] = "status",
+        action: Literal[
+            "status",
+            "project_summary",
+            "open_page",
+            "add_marker",
+            "list_timelines",
+            "create_timeline",
+            "generate_captions",
+            "detect_silences",
+            "punch_in",
+        ] = "status",
         page: str | None = None,
         name: str | None = None,
         note: str | None = None,
         color: str | None = None,
         frame: int | None = None,
+        media_path: str | None = None,
+        zoom_percent: float | None = None,
     ) -> dict:
         """Inspect or control DaVinci Resolve locally via its scripting API (status, project_summary,
-        open_page, add_marker, list_timelines, create_timeline). Degrades gracefully when Resolve
-        scripting is unavailable so callers can fall back to Freefall Drive mode + shortcuts."""
+        open_page, add_marker, list_timelines, create_timeline, generate_captions, detect_silences,
+        punch_in). Degrades gracefully when Resolve scripting is unavailable."""
         from ..integrations.davinci import davinci_action
 
         kwargs = {}
@@ -259,16 +271,37 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
             kwargs["color"] = color
         if frame is not None:
             kwargs["frame"] = frame
+        if media_path is not None:
+            kwargs["media_path"] = media_path
+        if zoom_percent is not None:
+            kwargs["zoom_percent"] = zoom_percent
         return await asyncio.to_thread(davinci_action, action, **kwargs)
 
     @m.tool()
     async def freefall_office(
-        action: Literal["status", "read_excel", "redesign_excel", "polish_word"] = "status",
+        action: Literal[
+            "status",
+            "read_excel",
+            "redesign_excel",
+            "excel_add_totals",
+            "excel_clean_data",
+            "excel_add_chart",
+            "polish_word",
+            "word_insert_section",
+            "word_add_toc",
+            "read_ppt",
+            "polish_ppt",
+        ] = "status",
         theme: Literal["navy", "slate", "forest"] = "navy",
+        label: str | None = None,
+        chart_type: Literal["column", "bar", "line", "pie"] = "column",
+        title: str | None = None,
+        heading: str | None = None,
+        body: str | None = None,
+        position: Literal["start", "end"] = "end",
     ) -> dict:
-        """Inspect or apply non-destructive executive formatting to the currently open Microsoft Excel
-        or Word window on Windows via COM (status, read_excel, redesign_excel, polish_word). Preserves
-        100% of values/text and never overwrites files on disk."""
+        """Inspect or apply safe Windows COM automation to the currently open Microsoft Excel,
+        Word, or PowerPoint window (never overwrites files on disk)."""
         from ..integrations import office as office_bridge
 
         if action == "status":
@@ -277,9 +310,48 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
             return await asyncio.to_thread(office_bridge.read_excel_snapshot)
         if action == "redesign_excel":
             return await asyncio.to_thread(office_bridge.redesign_excel_sheet, theme)
+        if action == "excel_add_totals":
+            return await asyncio.to_thread(office_bridge.excel_add_totals, label or "Total", theme)
+        if action == "excel_clean_data":
+            return await asyncio.to_thread(office_bridge.excel_clean_data)
+        if action == "excel_add_chart":
+            return await asyncio.to_thread(office_bridge.excel_add_chart, chart_type, title or "")
         if action == "polish_word":
             return await asyncio.to_thread(office_bridge.polish_word_document, theme)
+        if action == "word_insert_section":
+            return await asyncio.to_thread(office_bridge.word_insert_section, heading or "", body or "", position)
+        if action == "word_add_toc":
+            return await asyncio.to_thread(office_bridge.word_add_toc)
+        if action == "read_ppt":
+            return await asyncio.to_thread(office_bridge.read_ppt_snapshot)
+        if action == "polish_ppt":
+            return await asyncio.to_thread(office_bridge.polish_ppt_deck, theme)
         raise ValueError("unknown office action")
+
+    @m.tool()
+    async def freefall_browser_inspect(
+        query: str = "",
+        port: int | None = None,
+    ) -> dict:
+        """Read live DOM, computed CSS flexbox/grid rules, and console errors from Chrome/Edge
+        running with --remote-debugging-port on localhost (read-only)."""
+        from ..integrations.browser_cdp import inspect_page_cdp_async
+
+        return await inspect_page_cdp_async(query=query, port=port)
+
+    @m.tool()
+    async def freefall_code_patch(
+        path: str,
+        find: str,
+        replace: str,
+        apply: bool = False,
+    ) -> dict:
+        """Preview (default apply=False) or atomically apply (with backup) a safe workspace-scoped
+        code patch. Never modifies files outside the workspace or touches .env/secrets."""
+        from ..integrations.code_patch import apply_patch, preview_patch
+
+        fn = apply_patch if apply else preview_patch
+        return await asyncio.to_thread(fn, path, find, replace)
 
     return m
 

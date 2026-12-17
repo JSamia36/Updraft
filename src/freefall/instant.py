@@ -330,14 +330,100 @@ def _extract_office_theme(low: str) -> str:
     return "navy"
 
 
+_EXCEL_TOTALS_RE = re.compile(
+    r"^(?:add|insert|append|create)\s+(?:a\s+|an\s+|the\s+)?(?:grand\s+)?totals?\s+row(?:\s+(?:to|on)\s+(?:this|the|my)\s+(?:excel\s+)?(?:sheet|spreadsheet|table))?$",
+    re.I,
+)
+_EXCEL_CLEAN_RE = re.compile(
+    r"^(?:(?:clean(?:\s+up)?|dedupe|deduplicate)\s+(?:(?:this|the|my)\s+)?(?:excel\s+)?(?:spreadsheet|sheet|table|data)(?:\s+data)?|remove\s+duplicates(?:\s+(?:from|in|on)\s+(?:this|the|my)\s+(?:excel\s+)?(?:sheet|spreadsheet|table))?)$",
+    re.I,
+)
+_EXCEL_CHART_RE = re.compile(
+    r"^(?:add|insert|create|make)\s+(?:a\s+|an\s+)?(?:(column|bar|line|pie)\s+)?chart(?:\s+(?:of|for|from|to|on)\s+(?:this|the|my)\s+(?:excel\s+)?(?:sheet|spreadsheet|table|data))?$",
+    re.I,
+)
+_WORD_TOC_RE = re.compile(
+    r"^(?:add|insert|create|generate)\s+(?:a\s+|an\s+|the\s+)?table\s+of\s+contents(?:\s+(?:to|in|at\s+the\s+top\s+of)\s+(?:this|the|my)\s+(?:word\s+)?(?:document|doc))?$",
+    re.I,
+)
+_PPT_POLISH_EXPLICIT = re.compile(
+    r"^(?:polish|format|reformat|restyle|redesign|clean\s+up|beautify|style)\s+(?:(?:this|the|my)\s+)?(?:powerpoint|ppt|presentation|slide\s*deck|slides)" + _OFFICE_THEME_TRAIL + r"(?:\s+for\s+me)?$",
+    re.I,
+)
+_PPT_POLISH_FRONTMOST = re.compile(
+    r"^(?:polish|format|reformat|restyle|redesign|clean\s+up|beautify|style)\s+(?:(?:this|the|my)\s+)?(?:powerpoint|ppt|presentation|slide\s*deck|slides|deck|it)" + _OFFICE_THEME_TRAIL + r"(?:\s+for\s+me)?$",
+    re.I,
+)
+_DAVINCI_CAPTIONS_RE = re.compile(
+    r"^(?:(?:generate|create|make|add)\s+(?:auto[\s-]?)?(?:captions|subtitles)|auto[\s-]?captions?)(?:\s+(?:in|for)\s+(?:davinci|resolve|this\s+clip|this\s+timeline))?$",
+    re.I,
+)
+_DAVINCI_SILENCES_RE = re.compile(
+    r"^(?:(?:detect|find|mark|highlight)\s+(?:all\s+)?(?:silences?|dead\s+air|pauses?)|auto[\s-]?jumpcut(?:\s+markers?)?)(?:\s+(?:in|on)\s+(?:davinci|resolve|this\s+clip|this\s+timeline))?$",
+    re.I,
+)
+_DAVINCI_PUNCH_IN_RE = re.compile(
+    r"^punch\s+in(?:\s+(?:by\s+)?(\d{1,3})\s*%?)?(?:\s+(?:on\s+)?(?:this\s+clip|here))?$",
+    re.I,
+)
+_DAVINCI_NAMED_MARKER_RE = re.compile(
+    r"^(?:drop|add|place)\s+(?:a\s+)?(?:(blue|cyan|green|yellow|red|pink|purple|fuchsia|rose|lavender|sky|mint|lemon|sand|cocoa|cream)\s+)?(?:chapter\s+)?marker\s+(?:called|named)\s+(.+)$",
+    re.I,
+)
+
+
+def _is_ppt_app(app: str | None) -> bool:
+    return isinstance(app, str) and any(k in app.lower() for k in ("powerpnt", "powerpoint"))
+
+
 def _match_office_instant(raw_text: str, frontmost_app: str | None) -> Intent | None:
-    """Match strictly formatting-only Excel/Word requests for 0-ms COM execution."""
-    if sys.platform != "win32":
-        return None
+    """Match strictly formatting/COM-safe Office & DaVinci requests for 0-ms execution."""
     s = _clean(raw_text.rstrip(" ?").strip())
     if not s or len(s) > 120:
         return None
     low = re.sub(r"\s+", " ", s.lower()).rstrip(" ?").strip()
+
+    # DaVinci Resolve API 0-ms power macros (captions, silences, punch-in, named marker)
+    dv_explicit = ("davinci" in low or "resolve" in low)
+    if is_davinci_resolve(frontmost_app) or dv_explicit:
+        if _DAVINCI_CAPTIONS_RE.match(low):
+            return Intent("davinci_captions")
+        if _DAVINCI_SILENCES_RE.match(low):
+            return Intent("davinci_silences")
+        m_pi = _DAVINCI_PUNCH_IN_RE.match(low)
+        if m_pi:
+            pct = m_pi.group(1) or "15"
+            return Intent("davinci_punch_in", text=pct)
+        m_mk = _DAVINCI_NAMED_MARKER_RE.match(s.rstrip(" ?").strip())
+        if m_mk:
+            color = (m_mk.group(1) or "Blue").capitalize()
+            raw_name = m_mk.group(2).strip()
+            quoted_name = _quoted(raw_name)
+            name = quoted_name if quoted_name is not None else raw_name
+            if (
+                name
+                and len(name) <= 60
+                and (quoted_name is not None or (not _TASKY.search(name) and len(name.split()) <= 5))
+            ):
+                return Intent("davinci_marker", text=f"{color}|{name}")
+
+    if sys.platform != "win32":
+        return None
+
+    # Safe explicit Excel COM utilities (totals, clean/dedupe, chart) & Word TOC & PowerPoint polish
+    if _is_excel_app(frontmost_app) or "excel" in low or "spreadsheet" in low or "sheet" in low:
+        if _EXCEL_TOTALS_RE.match(low) and (_is_excel_app(frontmost_app) or "excel" in low or "spreadsheet" in low or "sheet" in low):
+            lbl = "Grand Total" if "grand total" in low else "Total"
+            return Intent("excel_add_totals", text=lbl)
+        if _EXCEL_CLEAN_RE.match(low) and (_is_excel_app(frontmost_app) or "excel" in low or "spreadsheet" in low):
+            return Intent("excel_clean_data")
+        m_ch = _EXCEL_CHART_RE.match(low)
+        if m_ch and (_is_excel_app(frontmost_app) or "excel" in low or "spreadsheet" in low):
+            return Intent("excel_add_chart", text=(m_ch.group(1) or "column").lower())
+
+    if _WORD_TOC_RE.match(low) and (_is_word_app(frontmost_app) or "word" in low):
+        return Intent("word_add_toc")
+
     if _OFFICE_CONTENT_TASK.search(low):
         return None
     if _EXCEL_REDESIGN_EXPLICIT.match(low) or (
@@ -348,6 +434,10 @@ def _match_office_instant(raw_text: str, frontmost_app: str | None) -> Intent | 
         _is_word_app(frontmost_app) and _WORD_POLISH_FRONTMOST.match(low)
     ):
         return Intent("word_polish", text=_extract_office_theme(low))
+    if _PPT_POLISH_EXPLICIT.match(low) or (
+        _is_ppt_app(frontmost_app) and _PPT_POLISH_FRONTMOST.match(low)
+    ):
+        return Intent("ppt_polish", text=_extract_office_theme(low))
     return None
 
 
@@ -591,9 +681,32 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
     if k == "excel_redesign":
         theme = intent.text if intent.text in ("navy", "slate", "forest") else "navy"
         return [f"excel_redesign {theme}"]
+    if k == "excel_add_totals":
+        lbl = intent.text.strip() or "Total"
+        return [f"excel_add_totals {quote(lbl)}"]
+    if k == "excel_clean_data":
+        return ["excel_clean_data"]
+    if k == "excel_add_chart":
+        ctype = intent.text if intent.text in ("column", "bar", "line", "pie") else "column"
+        return [f"excel_add_chart {ctype}"]
     if k == "word_polish":
         theme = intent.text if intent.text in ("navy", "slate", "forest") else "navy"
         return [f"word_polish {theme}"]
+    if k == "word_add_toc":
+        return ["word_add_toc"]
+    if k == "ppt_polish":
+        theme = intent.text if intent.text in ("navy", "slate", "forest") else "navy"
+        return [f"ppt_polish {theme}"]
+    if k == "davinci_captions":
+        return ["davinci_captions"]
+    if k == "davinci_silences":
+        return ["davinci_silences"]
+    if k == "davinci_punch_in":
+        pct = intent.text.strip() or "15"
+        return [f"davinci_punch_in {pct}"]
+    if k == "davinci_marker":
+        color, _, name = intent.text.partition("|")
+        return [f"davinci_marker {color or 'Blue'} {quote(name or 'Marker')}"]
     if k == "click":
         if pointer is None:
             raise InstantError("Point at what to click, then hold the talk keys and say “click”: "

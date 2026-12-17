@@ -1,7 +1,7 @@
-"""Safe, non-destructive Windows COM bridge for live Microsoft Excel & Word windows.
+"""Safe, non-destructive Windows COM bridge for live Microsoft Excel, Word & PowerPoint windows.
 
-Connects ONLY to already-running Excel/Word instances via `GetActiveObject` (never spawns
-hidden Office processes, never deletes user data, never saves/overwrites files on disk).
+Connects ONLY to already-running Office instances via `GetActiveObject` (never spawns
+hidden Office processes, never deletes user data unexpectedly, never saves/overwrites files on disk).
 Degrades gracefully on non-Windows platforms or when Office is not running.
 """
 from __future__ import annotations
@@ -97,10 +97,12 @@ def probe() -> dict[str, Any]:
             "available": False,
             "excel_running": False,
             "word_running": False,
+            "ppt_running": False,
             "detail": err,
         }
     excel_running = False
     word_running = False
+    ppt_running = False
     try:
         pythoncom.CoInitialize()
         try:
@@ -111,6 +113,10 @@ def probe() -> dict[str, Any]:
             word_running = client.GetActiveObject("Word.Application") is not None
         except Exception:
             word_running = False
+        try:
+            ppt_running = client.GetActiveObject("PowerPoint.Application") is not None
+        except Exception:
+            ppt_running = False
     finally:
         try:
             pythoncom.CoUninitialize()
@@ -121,11 +127,14 @@ def probe() -> dict[str, Any]:
         parts.append("Excel open")
     if word_running:
         parts.append("Word open")
+    if ppt_running:
+        parts.append("PowerPoint open")
     return {
         "ok": True,
         "available": True,
         "excel_running": excel_running,
         "word_running": word_running,
+        "ppt_running": ppt_running,
         "detail": ", ".join(parts),
     }
 
@@ -616,6 +625,727 @@ def polish_word_document(theme: str = "navy", *, app: Any | None = None) -> dict
                 undo_rec.EndCustomRecord()
             except Exception:
                 pass
+        if owns_com and pythoncom is not None:
+            try:
+                pythoncom.CoUninitialize()
+            except Exception:
+                pass
+
+
+# ------------------------------------------------------------------ Extended Excel COM Actions
+VALID_CHART_TYPES = ("column", "bar", "line", "pie")
+_EXCEL_CHART_CODES = {
+    "column": 51,  # xlColumnClustered
+    "bar": 57,     # xlBarClustered
+    "line": 4,     # xlLine
+    "pie": 5,      # xlPie
+}
+_NON_SUM_HEADER_RE = re.compile(
+    r"\b(?:id|code|zip|postal|phone|year|port|ip|mac|vlan|asn|sku|index|no\.?|#)\b",
+    re.I,
+)
+
+
+def _col_letter(col_idx: int) -> str:
+    """Convert 1-based Excel column index (1 -> 'A', 27 -> 'AA')."""
+    out = ""
+    n = int(col_idx)
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        out = chr(65 + rem) + out
+    return out or "A"
+
+
+def _is_numeric_cell(val: Any) -> bool:
+    if isinstance(val, bool) or val is None:
+        return False
+    return isinstance(val, (int, float))
+
+
+def excel_add_totals(
+    label: str = "Total",
+    theme: str = "navy",
+    *,
+    app: Any | None = None,
+) -> dict[str, Any]:
+    """Append a bold executive Totals row with live `=SUM(...)` formulas for numeric columns."""
+    theme_key = normalize_theme(theme)
+    pal = _THEMES[theme_key]
+    label_text = (label or "Total").strip() or "Total"
+    pythoncom = None
+    owns_com = False
+    if app is None:
+        pythoncom, app, err = _get_active_app("Excel.Application")
+        if app is None:
+            return {"ok": False, "error": err}
+        owns_com = True
+
+    prev_updating = True
+    try:
+        wb = getattr(app, "ActiveWorkbook", None)
+        ws = getattr(app, "ActiveSheet", None)
+        if wb is None or ws is None:
+            return {"ok": False, "error": "No active Excel workbook or worksheet"}
+        ws_name = str(getattr(ws, "Name", "") or "Sheet1")
+        used = ws.UsedRange
+        start_row = int(getattr(used, "Row", 1) or 1)
+        start_col = int(getattr(used, "Column", 1) or 1)
+        total_rows = int(getattr(used.Rows, "Count", 0) or 0)
+        total_cols = int(getattr(used.Columns, "Count", 0) or 0)
+        if total_rows < 2 or total_cols < 1:
+            return {"ok": False, "error": "Need a header and at least one data row to add totals"}
+
+        take_rows = min(total_rows, 500)
+        take_cols = min(total_cols, 40)
+        end_row = start_row + take_rows - 1
+        end_col = start_col + take_cols - 1
+        rng = ws.Range(ws.Cells(start_row, start_col), ws.Cells(end_row, end_col))
+        grid = _normalize_2d_values(rng.Value)
+        header_off = detect_header_row_offset(grid)
+        data_start_idx = header_off + 1
+        if data_start_idx >= len(grid):
+            return {"ok": False, "error": "No data rows below the header row"}
+
+        last_first = _cell_str(grid[-1][0]).lower()
+        replacing_existing = last_first in ("total", "totals", "grand total", label_text.lower())
+        data_end_idx = len(grid) - 2 if replacing_existing else len(grid) - 1
+        if data_end_idx < data_start_idx:
+            return {"ok": False, "error": "No data rows above existing Total row"}
+
+        data_start_row = start_row + data_start_idx
+        data_end_row = start_row + data_end_idx
+        target_row = end_row if replacing_existing else end_row + 1
+        header_vals = grid[header_off]
+
+        summed_cols: list[str] = []
+        try:
+            prev_updating = bool(app.ScreenUpdating)
+            app.ScreenUpdating = False
+        except Exception:
+            pass
+
+        ws.Cells(target_row, start_col).Value = label_text
+        for c_off in range(take_cols):
+            if c_off == 0:
+                continue
+            hdr_txt = _cell_str(header_vals[c_off]) if c_off < len(header_vals) else ""
+            if _NON_SUM_HEADER_RE.search(hdr_txt):
+                continue
+            col_vals = [grid[r][c_off] for r in range(data_start_idx, data_end_idx + 1) if c_off < len(grid[r])]
+            num_count = sum(1 for v in col_vals if _is_numeric_cell(v))
+            non_empty = sum(1 for v in col_vals if _cell_str(v))
+            if non_empty > 0 and num_count >= max(1, int(non_empty * 0.6)):
+                col_abs = start_col + c_off
+                letter = _col_letter(col_abs)
+                ws.Cells(target_row, col_abs).Formula = f"=SUM({letter}{data_start_row}:{letter}{data_end_row})"
+                summed_cols.append(hdr_txt or letter)
+
+        if not summed_cols:
+            return {"ok": False, "error": "No numeric columns found to total"}
+
+        tot_rng = ws.Range(ws.Cells(target_row, start_col), ws.Cells(target_row, end_col))
+        tot_rng.Font.Name = "Segoe UI"
+        tot_rng.Font.Bold = True
+        tot_rng.Font.Color = pal["primary"]
+        tot_rng.Interior.Color = pal["banner_bg"]
+        try:
+            tot_rng.Borders(8).LineStyle = 1      # xlEdgeTop = 8, xlContinuous = 1
+            tot_rng.Borders(8).Color = pal["primary"]
+            tot_rng.Borders(9).LineStyle = -4119  # xlEdgeBottom = 9, xlDouble = -4119
+            tot_rng.Borders(9).Color = pal["primary"]
+            ws.Rows(target_row).RowHeight = 24
+        except Exception:
+            pass
+
+        summary = (
+            f"Added '{label_text}' row on {ws_name} (row {target_row}) with live SUM formulas for "
+            f"{len(summed_cols)} column(s): {', '.join(summed_cols[:6])}."
+        )
+        return {
+            "ok": True,
+            "sheet": ws_name,
+            "target_row": target_row,
+            "summed_columns": summed_cols,
+            "summary": summary,
+        }
+    except Exception as exc:
+        return {"ok": False, "error": f"Excel totals failed ({type(exc).__name__}: {exc})"}
+    finally:
+        try:
+            app.ScreenUpdating = prev_updating
+        except Exception:
+            pass
+        if owns_com and pythoncom is not None:
+            try:
+                pythoncom.CoUninitialize()
+            except Exception:
+                pass
+
+
+_CURRENCY_STR_RE = re.compile(r"^\s*\$\s*([+-]?\d{1,3}(?:,\d{3})*(?:\.\d+)?|[+-]?\d+(?:\.\d+)?)\s*$")
+_PERCENT_STR_RE = re.compile(r"^\s*([+-]?\d+(?:\.\d+)?)\s*%\s*$")
+
+
+def excel_clean_data(*, app: Any | None = None) -> dict[str, Any]:
+    """Trim excess whitespace, parse text currency/percentages into numeric values, and remove exact duplicate rows."""
+    pythoncom = None
+    owns_com = False
+    if app is None:
+        pythoncom, app, err = _get_active_app("Excel.Application")
+        if app is None:
+            return {"ok": False, "error": err}
+        owns_com = True
+
+    prev_updating = True
+    try:
+        wb = getattr(app, "ActiveWorkbook", None)
+        ws = getattr(app, "ActiveSheet", None)
+        if wb is None or ws is None:
+            return {"ok": False, "error": "No active Excel workbook or worksheet"}
+        ws_name = str(getattr(ws, "Name", "") or "Sheet1")
+        used = ws.UsedRange
+        start_row = int(getattr(used, "Row", 1) or 1)
+        start_col = int(getattr(used, "Column", 1) or 1)
+        total_rows = int(getattr(used.Rows, "Count", 0) or 0)
+        total_cols = int(getattr(used.Columns, "Count", 0) or 0)
+        if total_rows <= 0 or total_cols <= 0:
+            return {"ok": False, "error": "Active worksheet is empty"}
+
+        take_rows = min(total_rows, 500)
+        take_cols = min(total_cols, 40)
+        end_row = start_row + take_rows - 1
+        end_col = start_col + take_cols - 1
+        rng = ws.Range(ws.Cells(start_row, start_col), ws.Cells(end_row, end_col))
+        grid = _normalize_2d_values(rng.Value)
+        header_off = detect_header_row_offset(grid)
+
+        try:
+            prev_updating = bool(app.ScreenUpdating)
+            app.ScreenUpdating = False
+        except Exception:
+            pass
+
+        trimmed_cells = 0
+        parsed_numbers = 0
+        cleaned_rows: list[list[Any]] = []
+        for r_i, row in enumerate(grid):
+            row_out: list[Any] = []
+            for c_i, val in enumerate(row):
+                abs_r = start_row + r_i
+                abs_c = start_col + c_i
+                if isinstance(val, str):
+                    stripped = re.sub(r"[ \t]{2,}", " ", val.strip())
+                    m_cur = _CURRENCY_STR_RE.match(stripped) if r_i > header_off else None
+                    m_pct = _PERCENT_STR_RE.match(stripped) if r_i > header_off else None
+                    if m_cur:
+                        num = float(m_cur.group(1).replace(",", ""))
+                        cell = ws.Cells(abs_r, abs_c)
+                        cell.Value = num
+                        try:
+                            cell.NumberFormat = "$#,##0.00"
+                        except Exception:
+                            pass
+                        parsed_numbers += 1
+                        row_out.append(num)
+                    elif m_pct:
+                        num = float(m_pct.group(1)) / 100.0
+                        cell = ws.Cells(abs_r, abs_c)
+                        cell.Value = num
+                        try:
+                            cell.NumberFormat = "0.0%"
+                        except Exception:
+                            pass
+                        parsed_numbers += 1
+                        row_out.append(num)
+                    else:
+                        if stripped != val:
+                            ws.Cells(abs_r, abs_c).Value = stripped
+                            trimmed_cells += 1
+                        row_out.append(stripped)
+                else:
+                    row_out.append(val)
+            cleaned_rows.append(row_out)
+
+        seen: set[tuple[str, ...]] = set()
+        dup_abs_rows: list[int] = []
+        for r_i in range(header_off + 1, len(cleaned_rows)):
+            sig = tuple(_cell_str(v, max_len=120).lower() for v in cleaned_rows[r_i])
+            if not any(sig):
+                continue
+            if sig in seen:
+                dup_abs_rows.append(start_row + r_i)
+            else:
+                seen.add(sig)
+
+        removed_dups = 0
+        for abs_r in reversed(dup_abs_rows):
+            try:
+                ws.Rows(abs_r).Delete()
+                removed_dups += 1
+            except Exception:
+                pass
+
+        summary = (
+            f"Cleaned {ws_name}: trimmed {trimmed_cells} text cell(s), "
+            f"converted {parsed_numbers} currency/percent value(s), "
+            f"and removed {removed_dups} duplicate row(s)."
+        )
+        return {
+            "ok": True,
+            "sheet": ws_name,
+            "trimmed_cells": trimmed_cells,
+            "parsed_numbers": parsed_numbers,
+            "removed_duplicates": removed_dups,
+            "summary": summary,
+        }
+    except Exception as exc:
+        return {"ok": False, "error": f"Excel clean failed ({type(exc).__name__}: {exc})"}
+    finally:
+        try:
+            app.ScreenUpdating = prev_updating
+        except Exception:
+            pass
+        if owns_com and pythoncom is not None:
+            try:
+                pythoncom.CoUninitialize()
+            except Exception:
+                pass
+
+
+def excel_add_chart(
+    chart_type: str = "column",
+    title: str = "",
+    *,
+    app: Any | None = None,
+) -> dict[str, Any]:
+    """Create a clean embedded Excel chart from the active table and place it beside the data."""
+    ctype = (chart_type or "column").strip().lower()
+    if ctype not in _EXCEL_CHART_CODES:
+        ctype = "column"
+    xl_type = _EXCEL_CHART_CODES[ctype]
+    pythoncom = None
+    owns_com = False
+    if app is None:
+        pythoncom, app, err = _get_active_app("Excel.Application")
+        if app is None:
+            return {"ok": False, "error": err}
+        owns_com = True
+
+    try:
+        wb = getattr(app, "ActiveWorkbook", None)
+        ws = getattr(app, "ActiveSheet", None)
+        if wb is None or ws is None:
+            return {"ok": False, "error": "No active Excel workbook or worksheet"}
+        ws_name = str(getattr(ws, "Name", "") or "Sheet1")
+        used = ws.UsedRange
+        start_row = int(getattr(used, "Row", 1) or 1)
+        start_col = int(getattr(used, "Column", 1) or 1)
+        total_rows = int(getattr(used.Rows, "Count", 0) or 0)
+        total_cols = int(getattr(used.Columns, "Count", 0) or 0)
+        if total_rows < 2 or total_cols < 2:
+            return {"ok": False, "error": "Need at least 2 rows and 2 columns to build a chart"}
+
+        take_rows = min(total_rows, 60)
+        take_cols = min(total_cols, 12)
+        end_row = start_row + take_rows - 1
+        end_col = start_col + take_cols - 1
+        sample_rng = ws.Range(ws.Cells(start_row, start_col), ws.Cells(end_row, end_col))
+        grid = _normalize_2d_values(sample_rng.Value)
+        header_off = detect_header_row_offset(grid)
+        header_row = start_row + header_off
+
+        chart_end_row = end_row
+        if grid and _cell_str(grid[-1][0]).lower() in ("total", "totals", "grand total") and chart_end_row > header_row + 1:
+            chart_end_row -= 1
+
+        src_rng = ws.Range(ws.Cells(header_row, start_col), ws.Cells(chart_end_row, end_col))
+        anchor = ws.Cells(header_row, end_col + 2)
+        left = float(getattr(anchor, "Left", 420.0) or 420.0)
+        top = float(getattr(anchor, "Top", 20.0) or 20.0)
+        chart_obj = ws.ChartObjects().Add(left, top, 460.0, 290.0)
+        chart = chart_obj.Chart
+        chart.ChartType = xl_type
+        chart.SetSourceData(src_rng)
+        chart_title = (title or "").strip() or f"{ws_name} Overview"
+        try:
+            chart.HasTitle = True
+            chart.ChartTitle.Text = chart_title
+        except Exception:
+            pass
+        try:
+            chart.HasLegend = True
+        except Exception:
+            pass
+
+        summary = (
+            f"Inserted a {ctype} chart ('{chart_title}') on {ws_name} from rows {header_row}–{chart_end_row}."
+        )
+        return {
+            "ok": True,
+            "sheet": ws_name,
+            "chart_type": ctype,
+            "title": chart_title,
+            "summary": summary,
+        }
+    except Exception as exc:
+        return {"ok": False, "error": f"Excel chart failed ({type(exc).__name__}: {exc})"}
+    finally:
+        if owns_com and pythoncom is not None:
+            try:
+                pythoncom.CoUninitialize()
+            except Exception:
+                pass
+
+
+# ------------------------------------------------------------------ Extended Word COM Actions
+def word_insert_section(
+    heading: str,
+    body: str,
+    position: str = "end",
+    *,
+    app: Any | None = None,
+) -> dict[str, Any]:
+    """Insert a styled Heading 2 + body paragraphs (with automatic bullet lists) directly into Word via COM."""
+    heading_clean = (heading or "").strip()
+    body_clean = (body or "").replace("\\n", "\n").strip()
+    if not heading_clean and not body_clean:
+        return {"ok": False, "error": "Nothing to insert (empty heading and body)"}
+
+    pythoncom = None
+    owns_com = False
+    if app is None:
+        pythoncom, app, err = _get_active_app("Word.Application")
+        if app is None:
+            return {"ok": False, "error": err}
+        owns_com = True
+
+    undo_rec = None
+    started_undo = False
+    prev_updating = True
+    try:
+        doc = getattr(app, "ActiveDocument", None)
+        if doc is None:
+            return {"ok": False, "error": "No active Word document"}
+        doc_name = str(getattr(doc, "Name", "") or "Document")
+
+        try:
+            undo_rec = getattr(app, "UndoRecord", None)
+            if undo_rec is not None:
+                undo_rec.StartCustomRecord("Updraft Insert Section")
+                started_undo = True
+        except Exception:
+            started_undo = False
+
+        try:
+            prev_updating = bool(app.ScreenUpdating)
+            app.ScreenUpdating = False
+        except Exception:
+            pass
+
+        pos = (position or "end").strip().lower()
+        if pos == "start":
+            insert_rng = doc.Range(0, 0)
+        else:
+            end_pos = max(0, int(getattr(doc.Content, "End", 1) or 1) - 1)
+            insert_rng = doc.Range(end_pos, end_pos)
+            if end_pos > 0:
+                insert_rng.InsertParagraphAfter()
+                insert_rng.Collapse(0)
+
+        lines_added = 0
+        if heading_clean:
+            insert_rng.InsertAfter(heading_clean)
+            try:
+                insert_rng.Style = doc.Styles("Heading 2")
+            except Exception:
+                pass
+            insert_rng.InsertParagraphAfter()
+            insert_rng.Collapse(0)
+            lines_added += 1
+
+        bullet_count = 0
+        for raw_line in body_clean.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            is_bullet = line.startswith(("- ", "* ", "• "))
+            text = line[2:].strip() if is_bullet else line
+            insert_rng.InsertAfter(text)
+            try:
+                insert_rng.Style = doc.Styles("Normal")
+            except Exception:
+                pass
+            if is_bullet:
+                try:
+                    insert_rng.ListFormat.ApplyBulletDefault()
+                    bullet_count += 1
+                except Exception:
+                    pass
+            insert_rng.InsertParagraphAfter()
+            insert_rng.Collapse(0)
+            lines_added += 1
+
+        summary = (
+            f"Inserted section '{heading_clean or 'Content'}' into {doc_name} "
+            f"({lines_added} paragraph(s)"
+            + (f", {bullet_count} bullet(s)" if bullet_count else "")
+            + ", single-step Ctrl+Z undo)."
+        )
+        return {
+            "ok": True,
+            "document": doc_name,
+            "heading": heading_clean,
+            "paragraphs_added": lines_added,
+            "bullets_added": bullet_count,
+            "summary": summary,
+        }
+    except Exception as exc:
+        return {"ok": False, "error": f"Word insert section failed ({type(exc).__name__}: {exc})"}
+    finally:
+        try:
+            app.ScreenUpdating = prev_updating
+        except Exception:
+            pass
+        if started_undo and undo_rec is not None:
+            try:
+                undo_rec.EndCustomRecord()
+            except Exception:
+                pass
+        if owns_com and pythoncom is not None:
+            try:
+                pythoncom.CoUninitialize()
+            except Exception:
+                pass
+
+
+def word_add_toc(*, app: Any | None = None) -> dict[str, Any]:
+    """Insert an automatic Table of Contents near the top of the active Word document."""
+    pythoncom = None
+    owns_com = False
+    if app is None:
+        pythoncom, app, err = _get_active_app("Word.Application")
+        if app is None:
+            return {"ok": False, "error": err}
+        owns_com = True
+
+    undo_rec = None
+    started_undo = False
+    try:
+        doc = getattr(app, "ActiveDocument", None)
+        if doc is None:
+            return {"ok": False, "error": "No active Word document"}
+        doc_name = str(getattr(doc, "Name", "") or "Document")
+
+        try:
+            undo_rec = getattr(app, "UndoRecord", None)
+            if undo_rec is not None:
+                undo_rec.StartCustomRecord("Updraft Table of Contents")
+                started_undo = True
+        except Exception:
+            started_undo = False
+
+        insert_pos = 0
+        try:
+            if int(getattr(doc.Paragraphs, "Count", 0) or 0) >= 1:
+                p1 = doc.Paragraphs(1)
+                st_name = str(getattr(getattr(p1, "Style", None), "NameLocal", "") or "").lower()
+                if st_name == "title":
+                    insert_pos = int(getattr(p1.Range, "End", 0) or 0)
+        except Exception:
+            insert_pos = 0
+
+        rng = doc.Range(insert_pos, insert_pos)
+        rng.InsertAfter("Table of Contents")
+        try:
+            rng.Style = doc.Styles("Heading 1")
+        except Exception:
+            pass
+        rng.InsertParagraphAfter()
+        rng.Collapse(0)
+        doc.TablesOfContents.Add(
+            Range=rng,
+            RightAlignPageNumbers=True,
+            UseHeadingStyles=True,
+            UpperHeadingLevel=1,
+            LowerHeadingLevel=3,
+            UseHyperlinks=True,
+        )
+        summary = f"Inserted an automatic Table of Contents into {doc_name} (Headings 1–3, single-step Ctrl+Z undo)."
+        return {
+            "ok": True,
+            "document": doc_name,
+            "summary": summary,
+        }
+    except Exception as exc:
+        return {"ok": False, "error": f"Word Table of Contents failed ({type(exc).__name__}: {exc})"}
+    finally:
+        if started_undo and undo_rec is not None:
+            try:
+                undo_rec.EndCustomRecord()
+            except Exception:
+                pass
+        if owns_com and pythoncom is not None:
+            try:
+                pythoncom.CoUninitialize()
+            except Exception:
+                pass
+
+
+# ------------------------------------------------------------------ PowerPoint COM Bridge
+def read_ppt_snapshot(
+    *,
+    max_slides: int = 20,
+    max_chars: int = 2400,
+    app: Any | None = None,
+) -> dict[str, Any]:
+    """Fast read-only snapshot of slide titles and bullet text in the active PowerPoint deck."""
+    pythoncom = None
+    owns_com = False
+    if app is None:
+        pythoncom, app, err = _get_active_app("PowerPoint.Application")
+        if app is None:
+            return {"ok": False, "error": err}
+        owns_com = True
+
+    try:
+        pres = getattr(app, "ActivePresentation", None)
+        if pres is None:
+            return {"ok": False, "error": "No active PowerPoint presentation"}
+        pres_name = str(getattr(pres, "Name", "") or "Presentation")
+        slides = pres.Slides
+        total_slides = int(getattr(slides, "Count", 0) or 0)
+        lines = [f"Presentation: {pres_name} | Slides: {total_slides}"]
+        for si in range(1, min(total_slides, max_slides) + 1):
+            slide = slides(si)
+            parts: list[str] = []
+            try:
+                sh_count = int(getattr(slide.Shapes, "Count", 0) or 0)
+                for shi in range(1, min(sh_count, 16) + 1):
+                    sh = slide.Shapes(shi)
+                    if getattr(sh, "HasTextFrame", False) and getattr(sh.TextFrame, "HasText", False):
+                        txt = _cell_str(getattr(sh.TextFrame.TextRange, "Text", ""), max_len=140)
+                        if txt:
+                            parts.append(txt)
+            except Exception:
+                pass
+            lines.append(f"Slide {si}: " + (" | ".join(parts) if parts else "(blank/visual)"))
+            if sum(len(x) + 1 for x in lines) >= max_chars:
+                break
+        if total_slides > max_slides:
+            lines.append(f"... ({total_slides - max_slides} more slides)")
+        return {
+            "ok": True,
+            "presentation": pres_name,
+            "slides": total_slides,
+            "text": "\n".join(lines)[:max_chars],
+        }
+    except Exception as exc:
+        return {"ok": False, "error": f"PowerPoint read failed ({type(exc).__name__}: {exc})"}
+    finally:
+        if owns_com and pythoncom is not None:
+            try:
+                pythoncom.CoUninitialize()
+            except Exception:
+                pass
+
+
+def polish_ppt_deck(theme: str = "navy", *, app: Any | None = None) -> dict[str, Any]:
+    """Unify typography, title accents, spacing, tables, and slide numbers across the active PowerPoint deck."""
+    theme_key = normalize_theme(theme)
+    pal = _THEMES[theme_key]
+    pythoncom = None
+    owns_com = False
+    if app is None:
+        pythoncom, app, err = _get_active_app("PowerPoint.Application")
+        if app is None:
+            return {"ok": False, "error": err}
+        owns_com = True
+
+    try:
+        pres = getattr(app, "ActivePresentation", None)
+        if pres is None:
+            return {"ok": False, "error": "No active PowerPoint presentation"}
+        pres_name = str(getattr(pres, "Name", "") or "Presentation")
+        slides = pres.Slides
+        total_slides = int(getattr(slides, "Count", 0) or 0)
+        if total_slides <= 0:
+            return {"ok": False, "error": "Active PowerPoint deck has no slides"}
+
+        scan_slides = min(total_slides, 80)
+        shapes_styled = 0
+        tables_styled = 0
+
+        for si in range(1, scan_slides + 1):
+            slide = slides(si)
+            try:
+                slide.HeadersFooters.SlideNumber.Visible = True
+            except Exception:
+                pass
+            title_shape = None
+            try:
+                if getattr(slide.Shapes, "HasTitle", False):
+                    title_shape = slide.Shapes.Title
+            except Exception:
+                title_shape = None
+
+            sh_count = int(getattr(slide.Shapes, "Count", 0) or 0)
+            for shi in range(1, min(sh_count, 40) + 1):
+                sh = slide.Shapes(shi)
+                is_title = title_shape is not None and sh == title_shape
+                try:
+                    if getattr(sh, "HasTextFrame", False) and getattr(sh.TextFrame, "HasText", False):
+                        tr = sh.TextFrame.TextRange
+                        tr.Font.Name = "Segoe UI"
+                        if is_title:
+                            tr.Font.Bold = True
+                            tr.Font.Color.RGB = pal["primary"]
+                            tr.Font.Size = 32.0 if si == 1 else 26.0
+                        else:
+                            tr.Font.Color.RGB = pal["text"]
+                            cur_sz = float(getattr(tr.Font, "Size", 16.0) or 16.0)
+                            if cur_sz < 14.0:
+                                tr.Font.Size = 15.0
+                        shapes_styled += 1
+                except Exception:
+                    pass
+                try:
+                    if getattr(sh, "HasTable", False):
+                        tbl = sh.Table
+                        r_count = int(getattr(tbl.Rows, "Count", 0) or 0)
+                        c_count = int(getattr(tbl.Columns, "Count", 0) or 0)
+                        for ri in range(1, min(r_count, 30) + 1):
+                            for ci in range(1, min(c_count, 15) + 1):
+                                cell = tbl.Cell(ri, ci)
+                                cell.Shape.TextFrame.TextRange.Font.Name = "Segoe UI"
+                                if ri == 1:
+                                    cell.Shape.Fill.ForeColor.RGB = pal["primary"]
+                                    cell.Shape.TextFrame.TextRange.Font.Bold = True
+                                    cell.Shape.TextFrame.TextRange.Font.Color.RGB = pal["white"]
+                                else:
+                                    cell.Shape.Fill.ForeColor.RGB = pal["zebra"] if (ri % 2 == 0) else pal["white"]
+                                    cell.Shape.TextFrame.TextRange.Font.Bold = False
+                                    cell.Shape.TextFrame.TextRange.Font.Color.RGB = pal["text"]
+                        tables_styled += 1
+                except Exception:
+                    pass
+
+        summary = (
+            f"Polished {pres_name} ({scan_slides} slide(s), {theme_key} theme): "
+            f"unified Segoe UI typography across {shapes_styled} text block(s), enabled slide numbers"
+            + (f", and styled {tables_styled} table(s)." if tables_styled else ".")
+        )
+        return {
+            "ok": True,
+            "presentation": pres_name,
+            "theme": theme_key,
+            "slides": scan_slides,
+            "shapes_styled": shapes_styled,
+            "tables_styled": tables_styled,
+            "summary": summary,
+        }
+    except Exception as exc:
+        return {"ok": False, "error": f"PowerPoint polish failed ({type(exc).__name__}: {exc})"}
+    finally:
         if owns_com and pythoncom is not None:
             try:
                 pythoncom.CoUninitialize()
