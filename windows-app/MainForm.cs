@@ -1459,7 +1459,6 @@ namespace FreefallWindows
             _client.SayReceived += OnSayReceived;
             _client.TranscriptReceived += OnTranscriptReceived;
             _client.LiveTranscriptReceived += OnLiveTranscriptReceived;
-            _client.TaskUpdated += OnTaskUpdated;
             _client.TaskDetailUpdated += OnTaskDetailUpdated;
             _client.CommandCompleted += OnCommandCompleted;
             _client.ClockReported += OnClockReported;
@@ -5497,7 +5496,7 @@ namespace FreefallWindows
             });
         }
 
-        private void OnTaskUpdated(string title, string state)
+        private void HandleTaskLifecycleTransition(string title, string state)
         {
             bool preserveBoardClarify = _clarifyFromBoard && _whiteboard != null && !_whiteboard.IsDisposed && _whiteboard.Visible;
             bool preserveGuideClarify = _clarifyFromGuideCard && _explainCard != null && !_explainCard.IsDisposed && _explainCard.Visible;
@@ -5568,35 +5567,64 @@ namespace FreefallWindows
             });
         }
 
+        private readonly HashSet<string> _terminalTaskRunKeys = new HashSet<string>(StringComparer.Ordinal);
+
         private void OnTaskDetailUpdated(TaskUpdateEvent ev)
         {
             if (ev == null) return;
-            SafeUi(() =>
+            string sid = _client.SessionId ?? "local";
+            string runKey = HistoryStore.MakeRunKey(sid, ev.TaskId);
+            bool isTerminalState =
+                string.Equals(ev.State, "done", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(ev.State, "stopped", StringComparison.OrdinalIgnoreCase);
+
+            // Detect stale re-broadcasts of already-finished older tasks (publish_tasks() emits every
+            // task in the session whenever a new task starts or finishes). Ignoring stale terminal
+            // broadcasts prevents earlier tasks from wiping active Clarify state or re-speaking answers!
+            bool wasAlreadyTerminal = _terminalTaskRunKeys.Contains(runKey);
+            if (!wasAlreadyTerminal)
             {
-                string sid = _client.SessionId ?? "local";
-                string runKey = HistoryStore.MakeRunKey(sid, ev.TaskId);
-                bool wasAlreadyDone = _announcedDoneRunKeys.Contains(runKey);
-                if (!wasAlreadyDone)
+                for (int i = 0; i < _history.Count; i++)
                 {
-                    for (int i = 0; i < _history.Count; i++)
+                    if (_history[i].RunKey == runKey)
                     {
-                        if (_history[i].RunKey == runKey)
+                        string prevState = _history[i].State ?? "";
+                        if (string.Equals(prevState, "done", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(prevState, "stopped", StringComparison.OrdinalIgnoreCase))
                         {
-                            if (string.Equals(_history[i].State, "done", StringComparison.OrdinalIgnoreCase))
-                            {
-                                wasAlreadyDone = true;
-                                _announcedDoneRunKeys.Add(runKey);
-                            }
-                            break;
+                            wasAlreadyTerminal = true;
+                            _terminalTaskRunKeys.Add(runKey);
                         }
+                        break;
                     }
                 }
+            }
+
+            if (isTerminalState)
+            {
+                _terminalTaskRunKeys.Add(runKey);
+            }
+            else if (string.Equals(ev.State, "active", StringComparison.OrdinalIgnoreCase))
+            {
+                // A reactivated task may transition to terminal again later.
+                _terminalTaskRunKeys.Remove(runKey);
+            }
+
+            bool shouldRunLifecycle = !isTerminalState || !wasAlreadyTerminal;
+            if (shouldRunLifecycle)
+            {
+                HandleTaskLifecycleTransition(ev.Title, ev.State);
+            }
+
+            SafeUi(() =>
+            {
+                bool wasAlreadyDone = _announcedDoneRunKeys.Contains(runKey) || wasAlreadyTerminal;
 
                 var entry = HistoryStore.UpsertTask(_history, sid, ev.TaskId, ev.Title, ev.State, EffectiveTurnMode, ev.Notes);
                 if (entry != null)
                 {
                     if (ev.State == "active") _activeTask = entry;
-                    else if (_activeTask != null && _activeTask.RunKey == entry.RunKey && (ev.State == "done" || ev.State == "stopped"))
+                    else if (_activeTask != null && _activeTask.RunKey == entry.RunKey && isTerminalState)
                     {
                         _activeTask = HistoryStore.FindActiveTask(_history, sid);
                         if (_activeTask == null && _client.IsPaused)

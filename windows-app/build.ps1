@@ -39,8 +39,23 @@ $sources = @(
     'Program.cs'
 ) | ForEach-Object { Join-Path $root $_ }
 
-Add-Type -AssemblyName System.Speech
-$speechDll = [System.Speech.Recognition.SpeechRecognitionEngine].Assembly.Location
+$speechDll = $null
+$speechCandidates = @(
+    (Join-Path $fxDir 'System.Speech.dll')
+)
+$gacSpeech = Get-ChildItem 'C:\Windows\Microsoft.NET\assembly\GAC_MSIL\System.Speech\v4.0_*\System.Speech.dll' -ErrorAction SilentlyContinue |
+    Sort-Object FullName -Descending | Select-Object -First 1
+if ($gacSpeech) { $speechCandidates += $gacSpeech.FullName }
+foreach ($cand in $speechCandidates) {
+    if ($cand -and (Test-Path -LiteralPath $cand)) {
+        $speechDll = $cand
+        break
+    }
+}
+if (-not $speechDll) {
+    Add-Type -AssemblyName System.Speech
+    $speechDll = [System.Speech.Recognition.SpeechRecognitionEngine].Assembly.Location
+}
 
 $refs = @(
     'System.dll',

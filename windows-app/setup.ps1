@@ -80,6 +80,15 @@ function Invoke-NativeStreaming {
     }
 }
 
+$setupLogDir = Join-Path $env:USERPROFILE '.freefall'
+$setupLogPath = Join-Path $setupLogDir 'setup.log'
+try {
+    if (-not (Test-Path -LiteralPath $setupLogDir)) {
+        New-Item -ItemType Directory -Path $setupLogDir -Force | Out-Null
+    }
+    Start-Transcript -Path $setupLogPath -Force | Out-Null
+} catch {}
+
 function Test-VenvHealth {
     param([string]$PythonExe)
     if (-not (Test-Path -LiteralPath $PythonExe)) {
@@ -88,7 +97,7 @@ function Test-VenvHealth {
     $prevUtf8 = $env:PYTHONUTF8
     $env:PYTHONUTF8 = '1'
     try {
-        $checkCode = "import sys; assert sys.version_info >= (3, 11); import freefall, faster_whisper, PIL, mss, websockets, uvicorn, mcp, win32api; print('FREEFALL_VENV_OK')"
+        $checkCode = "import sys; assert (3, 11) <= sys.version_info < (3, 14); import freefall, faster_whisper, edge_tts, PIL, mss, websockets, uvicorn, mcp, win32api; print('FREEFALL_VENV_OK')"
         $res = Invoke-NativeCapture -FilePath $PythonExe -Arguments @('-c', $checkCode)
         return ($res.ExitCode -eq 0 -and $res.Output -match 'FREEFALL_VENV_OK')
     }
@@ -138,7 +147,8 @@ function Test-SystemPythonCandidate {
 
     $argsList = @()
     if ($PrefixArgs) { $argsList += $PrefixArgs }
-    $argsList += @('-c', "import sys, venv; assert sys.version_info >= (3, 11); print('FREEFALL_PY_OK:' + sys.executable)")
+    # Restrict to Python 3.11-3.13 so prebuilt binary wheels (onnxruntime, pywin32, faster-whisper) always exist.
+    $argsList += @('-c', "import sys, venv; assert (3, 11) <= sys.version_info < (3, 14); print('FREEFALL_PY_OK:' + sys.executable)")
 
     $res = Invoke-NativeCapture -FilePath $ExePath -Arguments $argsList
     if ($res.ExitCode -ne 0) { return $null }
@@ -202,27 +212,39 @@ function Find-SystemPython {
 }
 
 function Install-UvBootstrap {
-    Write-Host '  No uv or Python 3.11+ found on this PC.'
+    Write-Host '  No uv or compatible Python 3.11-3.13 found on this PC.'
     Write-Host '  Installing uv (fast, no-admin Python manager from https://astral.sh/uv)...'
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $installScript = Invoke-RestMethod -Uri 'https://astral.sh/uv/install.ps1'
-    if ([string]::IsNullOrWhiteSpace($installScript)) {
-        throw 'Downloaded uv installer script was empty.'
+    $bootstrapErr = $null
+    try {
+        $installScript = Invoke-RestMethod -Uri 'https://astral.sh/uv/install.ps1'
+        if ([string]::IsNullOrWhiteSpace($installScript)) {
+            throw 'Downloaded uv installer script was empty.'
+        }
+        Invoke-Expression $installScript
     }
-    Invoke-Expression $installScript
+    catch {
+        $bootstrapErr = $_.Exception.Message
+        Write-Host "  Direct uv script failed ($bootstrapErr); trying winget fallback..." -ForegroundColor Yellow
+        $wingetCmd = Get-Command winget.exe -ErrorAction SilentlyContinue
+        if ($wingetCmd -and $wingetCmd.Source) {
+            [void](Invoke-NativeStreaming -FilePath $wingetCmd.Source -Arguments @('install', '-e', '--id', 'astral-sh.uv', '--accept-package-agreements', '--accept-source-agreements', '--silent'))
+        }
+    }
 
     $localBin = Join-Path $env:USERPROFILE '.local\bin'
     $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
-    if ((Test-Path -LiteralPath $localBin) -and ($env:PATH -notlike "*$localBin*")) {
-        $env:PATH = "$localBin;$env:PATH"
-    }
-    if ((Test-Path -LiteralPath $cargoBin) -and ($env:PATH -notlike "*$cargoBin*")) {
-        $env:PATH = "$cargoBin;$env:PATH"
+    $wingetLinks = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'
+    foreach ($dir in @($localBin, $cargoBin, $wingetLinks)) {
+        if ((Test-Path -LiteralPath $dir) -and ($env:PATH -notlike "*$dir*")) {
+            $env:PATH = "$dir;$env:PATH"
+        }
     }
 
     $uvExe = Find-UvExe
     if (-not $uvExe) {
-        throw 'uv installation completed, but uv.exe could not be located. Please restart Setup Updraft.cmd or install Python 3.11+ from python.org.'
+        $extra = if ($bootstrapErr) { " ($bootstrapErr)" } else { '' }
+        throw "uv installation did not succeed$extra. Please install Python 3.13 from https://www.python.org/downloads/ (check 'Add python.exe to PATH') and re-run Setup Updraft.cmd."
     }
     return $uvExe
 }
@@ -343,12 +365,49 @@ try {
             }
         }
 
-        if ($uvExe) {
-            Write-Host '  Creating virtual environment (.venv) with Python 3.13...'
+        $installedOk = $false
+        if ($sysPython -and -not $uvExe) {
+            Write-Host '  Creating virtual environment (.venv)...'
+            $venvCode = Invoke-NativeStreaming -FilePath $sysPython -Arguments @('-m', 'venv', $venvDir)
+            if ($venvCode -eq 0 -and (Test-Path -LiteralPath $venvPython)) {
+                $pipCheck = Invoke-NativeCapture -FilePath $venvPython -Arguments @('-m', 'pip', '--version')
+                if ($pipCheck.ExitCode -ne 0) {
+                    Write-Host '  Bootstrapping pip inside .venv...'
+                    [void](Invoke-NativeStreaming -FilePath $venvPython -Arguments @('-m', 'ensurepip', '--upgrade'))
+                }
+
+                Write-Host '  Installing Updraft and Windows voice/runtime dependencies (this may take 1-3 minutes on first run)...'
+                $pipArgs = @('-m', 'pip', 'install', '--disable-pip-version-check', '-e', $repoRoot)
+                if (Test-Path -LiteralPath $reqWindows) {
+                    $pipArgs += @('-r', $reqWindows)
+                }
+                $instCode = Invoke-NativeStreaming -FilePath $venvPython -Arguments $pipArgs
+                if ($instCode -eq 0) {
+                    $installedOk = $true
+                }
+                else {
+                    Write-Host "  System Python pip install failed (exit code $instCode); switching automatically to uv + standalone Python 3.13..." -ForegroundColor Yellow
+                    if (Test-Path -LiteralPath $venvDir) {
+                        Remove-Item -LiteralPath $venvDir -Recurse -Force
+                    }
+                    $uvExe = Install-UvBootstrap
+                }
+            }
+            else {
+                Write-Host "  System Python venv creation failed (exit code $venvCode); switching automatically to uv + standalone Python 3.13..." -ForegroundColor Yellow
+                if (Test-Path -LiteralPath $venvDir) {
+                    Remove-Item -LiteralPath $venvDir -Recurse -Force
+                }
+                $uvExe = Install-UvBootstrap
+            }
+        }
+
+        if (-not $installedOk -and $uvExe) {
+            Write-Host '  Creating virtual environment (.venv) with standalone Python 3.13...'
             $venvCode = Invoke-NativeStreaming -FilePath $uvExe -Arguments @('venv', '--python', '3.13', $venvDir)
             if ($venvCode -ne 0) {
-                Write-Host '  Python 3.13 unavailable; falling back to Python >=3.11...'
-                $venvCode = Invoke-NativeStreaming -FilePath $uvExe -Arguments @('venv', '--python', '>=3.11', $venvDir)
+                Write-Host '  Python 3.13 unavailable; falling back to Python 3.12...'
+                $venvCode = Invoke-NativeStreaming -FilePath $uvExe -Arguments @('venv', '--python', '3.12', $venvDir)
             }
             if ($venvCode -ne 0 -or -not (Test-Path -LiteralPath $venvPython)) {
                 throw "Failed to create .venv with uv (exit code $venvCode)."
@@ -363,34 +422,16 @@ try {
             if ($instCode -ne 0) {
                 throw "uv pip install failed with exit code $instCode."
             }
+            $installedOk = $true
         }
-        else {
-            Write-Host '  Creating virtual environment (.venv)...'
-            $venvCode = Invoke-NativeStreaming -FilePath $sysPython -Arguments @('-m', 'venv', $venvDir)
-            if ($venvCode -ne 0 -or -not (Test-Path -LiteralPath $venvPython)) {
-                throw "Failed to create .venv with $sysPython (exit code $venvCode)."
-            }
 
-            $pipCheck = Invoke-NativeCapture -FilePath $venvPython -Arguments @('-m', 'pip', '--version')
-            if ($pipCheck.ExitCode -ne 0) {
-                Write-Host '  Bootstrapping pip inside .venv...'
-                [void](Invoke-NativeStreaming -FilePath $venvPython -Arguments @('-m', 'ensurepip', '--upgrade'))
-            }
-
-            Write-Host '  Installing Updraft and Windows voice/runtime dependencies (this may take 1-3 minutes on first run)...'
-            $pipArgs = @('-m', 'pip', 'install', '--disable-pip-version-check', '-e', $repoRoot)
-            if (Test-Path -LiteralPath $reqWindows) {
-                $pipArgs += @('-r', $reqWindows)
-            }
-            $instCode = Invoke-NativeStreaming -FilePath $venvPython -Arguments $pipArgs
-            if ($instCode -ne 0) {
-                throw "pip install failed with exit code $instCode."
-            }
+        if (-not $installedOk) {
+            throw 'Could not provision Python 3.11-3.13 virtual environment.'
         }
 
         Write-Host '  Verifying installed runtime imports...'
         if (-not (Test-VenvHealth -PythonExe $venvPython)) {
-            $diag = Invoke-NativeCapture -FilePath $venvPython -Arguments @('-c', "import freefall, faster_whisper, PIL, mss, websockets, uvicorn, mcp, win32api; print('FREEFALL_VENV_OK')")
+            $diag = Invoke-NativeCapture -FilePath $venvPython -Arguments @('-c', "import freefall, faster_whisper, edge_tts, PIL, mss, websockets, uvicorn, mcp, win32api; print('FREEFALL_VENV_OK')")
             throw "Python runtime health check failed after installation.`n$($diag.Output)"
         }
         Write-Host '  Python runtime (.venv) is healthy and ready.'
@@ -438,6 +479,7 @@ try {
         Write-Host 'Launching Updraft for Windows...'
         Start-Process -FilePath $exePath -WorkingDirectory $repoRoot
     }
+    try { Stop-Transcript | Out-Null } catch {}
     exit 0
 }
 catch {
@@ -447,10 +489,13 @@ catch {
     Write-Host '============================================================' -ForegroundColor Red
     Write-Host $_.Exception.Message -ForegroundColor Red
     Write-Host ''
+    Write-Host "Full log saved to: $setupLogPath"
+    Write-Host ''
     Write-Host 'Troubleshooting tips:'
     Write-Host '  1. Make sure you extracted the entire .zip folder before running setup.'
     Write-Host '  2. Check your internet connection (first-time setup downloads Python packages).'
     Write-Host '  3. Re-run Setup Updraft.cmd after fixing any issue above.'
+    try { Stop-Transcript | Out-Null } catch {}
     if (-not $NoPause -and (Test-IsInteractive)) {
         Write-Host ''
         [void](Read-Host 'Press Enter to close')
