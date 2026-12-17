@@ -239,6 +239,7 @@ namespace FreefallWindows
         private bool _whiteboardHotkeyRegistered;
         private bool _snipHotkeyRegistered;
         private volatile bool _whiteboardSessionActive;
+        private Point? _lastVoiceCursor;
         private volatile bool _clarifyTurnActive;
         private volatile bool _clarifyFromBoard;
         private volatile bool _clarifyFromGuideCard;
@@ -4668,6 +4669,7 @@ namespace FreefallWindows
                         await _client.SendClientStateAsync();
                     }
                     await SyncWakeWordClientStateAsync(!fromFollowUp);
+                    _lastVoiceCursor = cursor;
                     await _client.SendAudioAsync(pcm, cursor);
                     SafeUi(RefreshFeatureBanner);
                 }
@@ -5048,6 +5050,7 @@ namespace FreefallWindows
                         await _client.PushClientStateNowAsync(_whiteboard.GetActiveStepContext(true));
                     }
                     await SyncWakeWordClientStateAsync(false);
+                    _lastVoiceCursor = cursorAtRelease;
                     await _client.SendAudioAsync(pcm, cursorAtRelease);
                     SafeUi(RefreshFeatureBanner);
                 }
@@ -5371,6 +5374,19 @@ namespace FreefallWindows
                 AddStatusNote("Voice: " + text);
                 _overlay.Buddy.ShowTranscript(text);
                 UpdateBrainStatus("Thinking");
+                if (_client != null && _client.IsConnected && _client.CaptureDisplayId == 0 && !_client.IsPrivateMode && !_capturer.HasPendingSnipFrame)
+                {
+                    string routeReason;
+                    int suggested = _capturer.SuggestDisplayForPrompt(text, _lastVoiceCursor, out routeReason);
+                    if ((suggested == -1 || suggested > 0) && suggested != _capturer.LastCapturedDisplayId)
+                    {
+                        var routeTask = _client.PrepareDisplayForPromptAsync(text, _lastVoiceCursor);
+                        if (routeTask != null)
+                        {
+                            routeTask.ContinueWith(t => { if (t.Exception != null) { } }, TaskContinuationOptions.OnlyOnFaulted);
+                        }
+                    }
+                }
             });
         }
 

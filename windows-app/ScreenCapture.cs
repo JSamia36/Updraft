@@ -188,6 +188,7 @@ namespace FreefallWindows
         public bool HighDetailMode = true;
 
         // Smart multi-monitor capture state
+        public int LastCapturedDisplayId { get { return _lastDisplayId; } }
         public int LastExternalDisplayId;
         public bool PreferExternalDisplay = true;
         public int ActiveCapturedDisplayId { get; private set; }

@@ -158,7 +158,7 @@ _ACTION_VERBS = (
     r"play|pause|split|cut|trim|ripple|delete|remove|erase|add|insert|create|make|build|"
     r"put|populate|enter|draft|compose|generate|duplicate|calculate|bold|italicize|underline|"
     r"edit|modify|fix|change|update|refactor|rename|replace|save|undo|redo|copy|paste|"
-    r"format|reformat|clean(?:\s+up)?|tidy(?:\s+up)?|polish|beautify|organize|style|improve|align|freeze|wrap|"
+    r"format|reformat|redesign|restyle|clean(?:\s+up)?|tidy(?:\s+up)?|polish|beautify|organize|style|improve|align|freeze|wrap|"
     r"export|render|apply|set|toggle|enable|disable|mute|unmute|volume|"
     r"search|find|run|start|stop|adjust|increase|decrease|boost|lower|"
     r"select|submit|send|write|sync(?:hronize|hronise)?|normalize|isolate|"

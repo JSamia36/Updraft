@@ -1048,7 +1048,11 @@ class Session:
                 ]
                 notes_part = f"Notes: {'; '.join(task_notes[-4:])}" if task_notes else ""
                 summary = (result.summary or "").strip()
-                said_items = [s.strip() for s in b.said[-3:] if isinstance(s, str) and s.strip()]
+                said_items = [
+                    s.strip()
+                    for s in (getattr(b, "said", None) or [])[-3:]
+                    if isinstance(s, str) and s.strip()
+                ]
                 said_part = "; ".join(said_items)
                 if b.cfg.guide:
                     shown = "; ".join(b.confirmed)
@@ -1144,9 +1148,25 @@ class Session:
                     await self.publish_tasks()
                     await b.raw(lines)
                 failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
-                self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
-                if not failed and b.confirmed:
-                    self._record_history(self.mode, t.title, "instant: " + "; ".join(b.confirmed))
+                existing_notes = [
+                    n.strip()
+                    for n in self.tasks.notes(t.id)
+                    if isinstance(n, str) and n.strip()
+                ]
+                if not failed and b.confirmed and intent.kind in ("excel_redesign", "word_polish"):
+                    rich_summary = existing_notes[-1] if existing_notes else (
+                        f"Simulated {'; '.join(b.confirmed)} (dry-run)."
+                        if self.mode == "dry-run"
+                        else f"Done: {'; '.join(b.confirmed)}."
+                    )
+                    if not existing_notes:
+                        self.tasks.note(rich_summary, t.id)
+                    self._record_history(self.mode, t.title, rich_summary)
+                    await self.emit("say", text=rich_summary)
+                else:
+                    self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
+                    if not failed and b.confirmed:
+                        self._record_history(self.mode, t.title, "instant: " + "; ".join(b.confirmed))
                 if failed or len(b.timings) < len(lines):
                     self.stopped.add(t.id)
                     why = failed[0].extra.get("error") if failed and failed[0].extra.get("error") else (

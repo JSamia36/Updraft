@@ -38,7 +38,10 @@ MAX_OPEN_CHARS = 60
 _TASKY = re.compile(r"\b(and|then|in|into|on|onto|to|with|for|from|at|about|after|before|until|so|that|which|if)\b|[,;:!?]", re.I)
 _ARTICLE = re.compile(r"^(a|an|the|my|some|this|that|new)\b", re.I)
 _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
-_POLITE = re.compile(r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+", re.I)
+_POLITE = re.compile(
+    r"^(?:please\s+|hey\s+(?:freefall|updraft)[,\s]+|(?:freefall|updraft)[,\s]+|can you\s+|could you\s+)+",
+    re.I,
+)
 _SCROLL = re.compile(
     r"^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$",
     re.I,
@@ -52,7 +55,7 @@ _REPEAT = re.compile(
     re.I,
 )
 _WALKTHROUGH_LEAD = re.compile(
-    r"^(?:(?:hey\s+freefall|freefall|please|okay|ok|alright|all\s+right|yeah|yep|yes|sure|um|uh|can\s+you|could\s+you)[,\s]+)+",
+    r"^(?:(?:hey\s+(?:freefall|updraft)|freefall|updraft|please|okay|ok|alright|all\s+right|yeah|yep|yes|sure|um|uh|can\s+you|could\s+you)[,\s]+)+",
     re.I,
 )
 _WALKTHROUGH_TRAIL = re.compile(r"(?:[,\s]+(?:please|thanks|thank\s+you))+$", re.I)
@@ -260,6 +263,94 @@ _WALKTHROUGH_COMMANDS: dict[str, str] = {
 }
 
 
+_OFFICE_CONTENT_TASK = re.compile(
+    r"\b(?:fill\s+out|fill\s+in|write|add|insert|append|create|expand|summarize|rewrite|"
+    r"edit|change|update|replace|delete|remove|drop|sort|filter|calculate|compute|"
+    r"formula|formulas|sum|average|vlookup|xlookup|pivot|chart|charts|graph|plot|"
+    r"proofread|spellcheck|grammar|typo|typos|translate|highlight|explain|what|why|how|"
+    r"where|who|which|check|review|audit|find|search|compare|merge|split|export|"
+    r"save\s+as|print|email|send|more\s+content|more\s+details|more\s+sections|more\s+rows|more\s+columns)\b",
+    re.I,
+)
+_OFFICE_THEME_TRAIL = r"(?:\s+(?:in|with|using)\s+(?:a\s+|the\s+)?(?:navy|blue|slate|gray|grey|forest|green)(?:\s+(?:theme|palette|style|colors?))?)?"
+_EXCEL_REDESIGN_EXPLICIT = re.compile(
+    r"^(?:"
+    r"(?:redesign|format|reformat|restyle|style|polish|clean\s+up|tidy\s+up|beautify|spruce\s+up|fix(?:\s+the)?\s+formatting(?:\s+(?:of|on))?)"
+    r"\s+(?:(?:this|the|my)\s+)?(?:excel\s+)?(?:spreadsheet|workbook|excel\s+sheet|excel\s+file|excel)"
+    r"|make\s+(?:(?:this|the|my)\s+)?(?:excel\s+)?(?:spreadsheet|workbook|excel\s+sheet)\s+(?:look\s+)?(?:nicer|cleaner|better|prettier|more\s+readable|easier\s+to\s+read|executive|professional)"
+    r"|(?:this|the|my)\s+(?:excel\s+)?spreadsheet\s+is\s+(?:hard\s+to\s+read|messy|ugly|hard\s+to\s+follow|unreadable)(?:[,\s]+(?:(?:can|could)\s+you\s+)?(?:please\s+)?(?:fix|format|redesign|clean|polish|improve)\s+(?:it|this)(?:\s+up)?(?:\s+for\s+me)?)?"
+    r")" + _OFFICE_THEME_TRAIL + r"(?:\s+for\s+me)?$",
+    re.I,
+)
+_EXCEL_REDESIGN_FRONTMOST = re.compile(
+    r"^(?:"
+    r"(?:redesign|format|reformat|restyle|style|polish|clean\s+up|tidy\s+up|beautify|spruce\s+up|fix(?:\s+the)?\s+formatting(?:\s+(?:of|on))?)"
+    r"\s+(?:(?:this|the|my)\s+)?(?:sheet|table|spreadsheet|workbook|excel|it)"
+    r"|make\s+(?:(?:this|the|my)\s+)?(?:sheet|table|spreadsheet|workbook|it)\s+(?:look\s+)?(?:nicer|cleaner|better|prettier|more\s+readable|easier\s+to\s+read|executive|professional)"
+    r"|(?:this|the|my)\s+(?:sheet|table|spreadsheet)\s+is\s+(?:hard\s+to\s+read|messy|ugly|hard\s+to\s+follow|unreadable)(?:[,\s]+(?:(?:can|could)\s+you\s+)?(?:please\s+)?(?:fix|format|redesign|clean|polish|improve)\s+(?:it|this)(?:\s+up)?(?:\s+for\s+me)?)?"
+    r")" + _OFFICE_THEME_TRAIL + r"(?:\s+for\s+me)?$",
+    re.I,
+)
+_WORD_POLISH_EXPLICIT = re.compile(
+    r"^(?:"
+    r"(?:polish|format|reformat|restyle|redesign|style|clean\s+up|tidy\s+up|beautify|spruce\s+up|fix(?:\s+the)?\s+formatting(?:\s+(?:of|on))?)"
+    r"\s+(?:(?:this|the|my)\s+)?word\s+(?:document|doc|file)"
+    r"|make\s+(?:(?:this|the|my)\s+)?word\s+(?:document|doc|file)\s+(?:look\s+)?(?:nicer|cleaner|better|prettier|more\s+readable|easier\s+to\s+read|executive|professional)"
+    r")" + _OFFICE_THEME_TRAIL + r"(?:\s+for\s+me)?$",
+    re.I,
+)
+_WORD_POLISH_FRONTMOST = re.compile(
+    r"^(?:"
+    r"(?:polish|format|reformat|restyle|redesign|style|clean\s+up|tidy\s+up|beautify|spruce\s+up|fix(?:\s+the)?\s+formatting(?:\s+(?:of|on))?)"
+    r"\s+(?:(?:this|the|my)\s+)?(?:word\s+)?(?:document|doc|page|report|plan|memo|it)"
+    r"|make\s+(?:(?:this|the|my)\s+)?(?:word\s+)?(?:document|doc|report|plan|memo|it)\s+(?:look\s+)?(?:nicer|cleaner|better|prettier|more\s+readable|easier\s+to\s+read|executive|professional)"
+    r")" + _OFFICE_THEME_TRAIL + r"(?:\s+for\s+me)?$",
+    re.I,
+)
+
+
+def _is_excel_app(app: str | None) -> bool:
+    return isinstance(app, str) and "excel" in app.lower()
+
+
+def _is_word_app(app: str | None) -> bool:
+    if not isinstance(app, str):
+        return False
+    low = app.lower()
+    if "wordpad" in low:
+        return False
+    return "winword" in low or "microsoft word" in low or low.strip() == "word"
+
+
+def _extract_office_theme(low: str) -> str:
+    if re.search(r"\b(?:slate|gray|grey)\b", low):
+        return "slate"
+    if re.search(r"\b(?:forest|green)\b", low):
+        return "forest"
+    return "navy"
+
+
+def _match_office_instant(raw_text: str, frontmost_app: str | None) -> Intent | None:
+    """Match strictly formatting-only Excel/Word requests for 0-ms COM execution."""
+    if sys.platform != "win32":
+        return None
+    s = _clean(raw_text.rstrip(" ?").strip())
+    if not s or len(s) > 120:
+        return None
+    low = re.sub(r"\s+", " ", s.lower()).rstrip(" ?").strip()
+    if _OFFICE_CONTENT_TASK.search(low):
+        return None
+    if _EXCEL_REDESIGN_EXPLICIT.match(low) or (
+        _is_excel_app(frontmost_app) and _EXCEL_REDESIGN_FRONTMOST.match(low)
+    ):
+        return Intent("excel_redesign", text=_extract_office_theme(low))
+    if _WORD_POLISH_EXPLICIT.match(low) or (
+        _is_word_app(frontmost_app) and _WORD_POLISH_FRONTMOST.match(low)
+    ):
+        return Intent("word_polish", text=_extract_office_theme(low))
+    return None
+
+
 class InstantError(ValueError):
     """A matched command that cannot run here; the message is for the user."""
 
@@ -355,6 +446,13 @@ def match(
         if not body or len(body) > MAX_TYPE_CHARS or "\n" in body or not body.isprintable():
             return None
         return Intent("type", text=body)
+
+    # Check strictly formatting-only Windows Office COM shortcuts BEFORE generic
+    # `_WINDOWS_POWER_COMMANDS` so "format document" in Microsoft Word runs `word_polish`
+    # while "format document" in VS Code still runs Shift+Alt+F.
+    office_intent = _match_office_instant(text, frontmost_app)
+    if office_intent is not None:
+        return office_intent
 
     # Check Windows 0-ms power shortcuts BEFORE generic `open <app>` so phrases like
     # "open devtools", "open console", "open clipboard history", "open command palette",
@@ -490,6 +588,12 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         return ["type " + quote(intent.text)]
     if k == "open":
         return ["open " + quote(intent.text)]
+    if k == "excel_redesign":
+        theme = intent.text if intent.text in ("navy", "slate", "forest") else "navy"
+        return [f"excel_redesign {theme}"]
+    if k == "word_polish":
+        theme = intent.text if intent.text in ("navy", "slate", "forest") else "navy"
+        return [f"word_polish {theme}"]
     if k == "click":
         if pointer is None:
             raise InstantError("Point at what to click, then hold the talk keys and say “click”: "

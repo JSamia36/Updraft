@@ -378,3 +378,102 @@ def test_doctor_report_includes_microphone_and_office_bridge():
         assert "office_bridge" in names
         assert "office" in report
         assert report["office"]["available"] is True
+
+
+# ------------------------------------------------------------------ 4. v0.6.1 Instant Office Voice Shortcuts & Mode Routing
+def test_instant_office_shortcuts_strict_matching():
+    from freefall import instant
+    from freefall.brain.mode_router import route_mode
+
+    if sys.platform != "win32":
+        return
+
+    # Pure Excel formatting -> 0-ms excel_redesign
+    i1 = instant.match("Redesign this spreadsheet", frontmost_app="Chrome")
+    assert i1 is not None and i1.kind == "excel_redesign" and i1.text == "navy"
+    assert instant.plan(i1, 1280, 720) == ["excel_redesign navy"]
+
+    i2 = instant.match("Hey Updraft, format this sheet in forest theme", frontmost_app="EXCEL")
+    assert i2 is not None and i2.kind == "excel_redesign" and i2.text == "forest"
+    assert instant.plan(i2, 1280, 720) == ["excel_redesign forest"]
+
+    i3 = instant.match("This spreadsheet is hard to read, could you fix it for me?", frontmost_app="EXCEL")
+    assert i3 is not None and i3.kind == "excel_redesign" and i3.text == "navy"
+
+    i4 = instant.match("Make this excel sheet look cleaner in slate", frontmost_app="FreefallWindows")
+    assert i4 is not None and i4.kind == "excel_redesign" and i4.text == "slate"
+
+    # Pure Word formatting -> 0-ms word_polish
+    w1 = instant.match("Polish this Word document in slate", frontmost_app="Chrome")
+    assert w1 is not None and w1.kind == "word_polish" and w1.text == "slate"
+    assert instant.plan(w1, 1280, 720) == ["word_polish slate"]
+
+    w2 = instant.match("Format document", frontmost_app="WINWORD")
+    assert w2 is not None and w2.kind == "word_polish" and w2.text == "navy"
+
+    # VS Code "format document" MUST still map to Shift+Alt+F, NOT word_polish!
+    code_fmt = instant.match("Format document", frontmost_app="Code")
+    assert code_fmt is not None and code_fmt.kind == "press" and code_fmt.keys == ("shift", "option", "f")
+
+    # Content/data/explanation requests MUST NEVER be intercepted by 0-ms formatting shortcut!
+    assert instant.match("Can you fill out more of the document and make it look nicer please?", frontmost_app="WINWORD") is None
+    assert instant.match("Add a SUM formula and format this sheet", frontmost_app="EXCEL") is None
+    assert instant.match("Explain why this spreadsheet has errors", frontmost_app="EXCEL") is None
+    assert instant.match("Sort this spreadsheet by revenue", frontmost_app="EXCEL") is None
+    assert instant.match("Redesign this sheet and add a chart", frontmost_app="EXCEL") is None
+
+    # Mode router routes both pure and mixed redesign requests to Drive
+    mode1, _ = route_mode("This spreadsheet is hard to read, could you fix it for me?", frontmost_app="EXCEL", drive_consent=True)
+    assert mode1 == "drive"
+    mode2, _ = route_mode("Redesign this sheet and add a chart", frontmost_app="EXCEL", drive_consent=True)
+    assert mode2 == "drive"
+
+    # Walkthrough commands accept "Hey Updraft"
+    assert instant.match_walkthrough("Hey Updraft, next step") == "next"
+    assert instant.match_walkthrough("Updraft, got it") == "dismiss"
+
+
+def test_session_run_instant_office_speaks_rich_summary(monkeypatch):
+    if sys.platform != "win32":
+        return
+
+    import json
+
+    class _FakeWS:
+        def __init__(self):
+            self.sent: list[dict] = []
+
+        async def send(self, msg):
+            if isinstance(msg, str):
+                self.sent.append(json.loads(msg))
+
+    monkeypatch.setattr(
+        office,
+        "redesign_excel_sheet",
+        lambda theme="navy": {
+            "ok": True,
+            "summary": f"Redesigned Excel sheet 'Budget' with the {theme} executive theme (24 rows, 5 columns).",
+        },
+    )
+
+    async def run():
+        ws = _FakeWS()
+        s = Session(Config(provider="fake:demo", decider="local", confirmations=False), ws=ws)
+        s.modes = {"dry-run", "guide", "background", "drive"}
+        s.mode = "guide"
+        s.auto_mode = True
+        s.consent = True
+        s.state["frontmost_app"] = "EXCEL"
+        s.ring.push(Frame(b"jpg", 1280, 720, 0.1), seq=1)
+
+        info = await s.start("Redesign this spreadsheet in forest theme")
+        assert info["title"] == "Redesign this spreadsheet in forest theme"
+        assert s.job is not None
+        await s.job
+
+        says = [m["data"]["text"] for m in ws.sent if m["type"] == "say"]
+        assert any("Redesigned Excel sheet 'Budget'" in txt and "forest" in txt for txt in says)
+        assert any(m["type"] == "frame.request" for m in ws.sent)
+        assert s.stopped == set()
+
+    asyncio.run(run())
